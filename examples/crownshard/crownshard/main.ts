@@ -343,6 +343,7 @@ async function start() {
   let dangerZoneOn = false
   let combatLogOpen = false
   let weatherInspectorOpen = false
+  let battleToolsOpen = false
   let combatLogScroll = 0
   let combatLogSeenId = 0
   let lastCombatLogId = 0
@@ -1002,6 +1003,7 @@ async function start() {
     if (next !== 'battle') {
       combatLogOpen = false
       weatherInspectorOpen = false
+      battleToolsOpen = false
       combatLogScroll = 0
       scene.setGridCursor(null)
     } else if (state.battle) {
@@ -5590,21 +5592,23 @@ async function start() {
             ? `${ch.title} · R${battle.gauntletRound ?? 1}/${battle.gauntletMaxRounds}`
             : `${ch.title} · D${battle.difficulty}`
 
-    // Top-right toolbar (compact on phone & narrow tablets so top-left bar never collides; H1: tools stay directly accessible)
+    // Top-right toolbar (Cinematic Auto-Focus: compact 2–4 button bar + spring Tools popover)
+    const isEnemyPhase = battle.phase === 'enemy'
+    if (isEnemyPhase && battleToolsOpen) battleToolsOpen = false
     const tbIconS = isPhone ? 34 : 30
     const tinyPhone = mobilePortrait && w <= 395
-    const compactDesktopTb = !isPhone && narrow
     const camYawActual = scene.getCameraYawActual()
     const camHeading = cameraCardinalHeading(camYawActual)
-    const showUndoBtn = isPhone ? undoAvailable : (isPlayerTurn && Boolean(active && active.team === 'ally'))
+    const showUndoBtn = !isEnemyPhase && undoAvailable
     const isFastSpeed = battle.battleSpeed === 2
     const speedLabel = formatBattleSpeedLabel(battle.battleSpeed)
     const autoAvailable = battle.phase === 'player' || battle.phase === 'enemy'
     const autoOn = battle.autoBattle
+    const toolsActive = battleToolsOpen || dangerZoneOn || autoOn || combatLogOpen || showPerfPanel
     const toolbarItems: LayoutNode[] = [
       ...(showUndoBtn ? [
         boxNode({
-          id: 'cs-undo-move', style: { width: tinyPhone ? 34 : isPhone ? 46 : compactDesktopTb ? 56 : 74, height: tbIconS },
+          id: 'cs-undo-move', style: { width: tinyPhone ? 34 : isPhone ? 46 : 62, height: tbIconS },
           widget: {
             type: 'button',
             label: uiCopy(vp.isTouchPrimary, 'Undo Move (Z / Backspace)', 'Undo Move'),
@@ -5612,7 +5616,7 @@ async function start() {
             onPress: () => { performUndoMove() },
             draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawIconButton(ctx, rect, 'retreat', st, {
               active: undoAvailable,
-              label: tinyPhone ? undefined : !vp.showKeycaps || isPhone || compactDesktopTb ? 'Undo' : 'Undo Z',
+              label: tinyPhone ? undefined : !vp.showKeycaps || isPhone ? 'Undo' : 'Undo Z',
               color: undoAvailable ? COLOR.accentText : undefined
             })
           }
@@ -5620,7 +5624,7 @@ async function start() {
       ] : []),
       ...(advToolsUnlocked ? [
         boxNode({
-          id: 'cs-speed-toggle', style: { width: tinyPhone ? 34 : isPhone ? 42 : compactDesktopTb ? 44 : 56, height: tbIconS },
+          id: 'cs-speed-toggle', style: { width: tinyPhone ? 34 : isPhone ? 42 : 48, height: tbIconS },
           widget: {
             type: 'button',
             label: uiCopy(vp.isTouchPrimary, `Battle Speed ${speedLabel} (X)`, `Battle Speed ${speedLabel}`),
@@ -5628,126 +5632,38 @@ async function start() {
             onPress: () => { handleToggleBattleSpeed() },
             draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawIconButton(ctx, rect, 'fast-forward', st, {
               active: isFastSpeed,
-              label: tinyPhone ? undefined : !vp.showKeycaps || isPhone || compactDesktopTb ? speedLabel : `${speedLabel} X`,
+              label: tinyPhone ? undefined : speedLabel,
               color: isFastSpeed ? COLOR.accentText : '#d7e6ff'
-            })
-          }
-        }),
-        boxNode({
-          id: 'cs-auto-battle', style: { width: tinyPhone ? 34 : isPhone ? 54 : compactDesktopTb ? 58 : 72, height: tbIconS },
-          widget: {
-            type: 'button',
-            label: uiCopy(vp.isTouchPrimary, autoOn ? 'Stop Auto-Battle (B / Esc)' : 'Auto-Battle (B)', autoOn ? 'Stop Auto-Battle' : 'Auto-Battle'),
-            selected: autoOn,
-            disabled: !autoAvailable,
-            onPress: () => { handleToggleAutoBattle() },
-            draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawIconButton(ctx, rect, 'auto', st, {
-              active: autoOn,
-              label: tinyPhone ? undefined : !vp.showKeycaps || isPhone || compactDesktopTb ? (autoOn ? 'ON' : 'Auto') : (autoOn ? 'Auto ON' : 'Auto B'),
-              color: autoOn ? COLOR.accentText : '#9ef7d4'
-            })
-          }
-        }),
-        boxNode({
-          id: 'cs-danger-zone', style: { width: tinyPhone ? 34 : isPhone ? 34 : compactDesktopTb ? 44 : 64, height: tbIconS },
-          widget: {
-            type: 'button',
-            label: uiCopy(vp.isTouchPrimary, dangerZoneOn ? 'Hide Danger Zone (T)' : 'Show Danger Zone (T)', dangerZoneOn ? 'Hide Danger Zone' : 'Show Danger Zone'),
-            selected: dangerZoneOn,
-            onPress: toggleDangerZone,
-            draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawIconButton(ctx, rect, 'skull', st, {
-              active: dangerZoneOn,
-              label: !vp.showKeycaps || isPhone ? undefined : compactDesktopTb ? 'T' : 'Zone T',
-              color: dangerZoneOn ? COLOR.dangerLip : '#ff9ca6'
             })
           }
         })
       ] : []),
-      ...(isPhone ? [] : [
-        ...(compactDesktopTb ? [] : [
-          boxNode({
-            id: 'tb-cam-up', style: { width: tbIconS, height: tbIconS },
-            widget: {
-              type: 'button', label: uiCopy(vp.isTouchPrimary, 'Tilt Camera Up (ArrowUp)', 'Tilt Camera Up'),
-              onPress: () => { scene.tiltCamera(0.16); hudRev++ },
-              draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawIconButton(ctx, rect, 'chevron-up', st)
-            }
-          }),
-          boxNode({
-            id: 'tb-cam-dn', style: { width: tbIconS, height: tbIconS },
-            widget: {
-              type: 'button', label: uiCopy(vp.isTouchPrimary, 'Tilt Camera Down (ArrowDown)', 'Tilt Camera Down'),
-              onPress: () => { scene.tiltCamera(-0.16); hudRev++ },
-              draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawIconButton(ctx, rect, 'chevron-down', st)
-            }
-          })
-        ]),
+      ...(!isEnemyPhase ? [
         boxNode({
-          id: 'tb-cam-l', style: { width: !vp.showKeycaps || compactDesktopTb ? tbIconS : 42, height: tbIconS },
+          id: 'cs-battle-tools', style: { width: isPhone ? tbIconS : 56, height: tbIconS },
           widget: {
-            type: 'button', label: uiCopy(vp.isTouchPrimary, 'Rotate Camera Left 90° (Q)', 'Rotate Camera Left 90°'),
-            onPress: () => { scene.snapCameraYaw(-1); uiDirty = true; hudRev++ },
-            draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawIconButton(ctx, rect, 'rotate-left', st, {
-              label: !vp.showKeycaps || compactDesktopTb ? undefined : 'Q'
+            type: 'button',
+            label: battleToolsOpen ? 'Close Battle Tools' : 'Battle Tools',
+            selected: battleToolsOpen,
+            onPress: () => {
+              audio.unlock()
+              battleToolsOpen = !battleToolsOpen
+              if (battleToolsOpen) {
+                weatherInspectorOpen = false
+                mobileHandOpen = false
+              }
+              state.sounds.push({ kind: 'card', pitch: battleToolsOpen ? 1.14 : 0.94 })
+              uiDirty = true
+              hudRev++
+            },
+            draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawIconButton(ctx, rect, 'gauge', st, {
+              active: toolsActive,
+              label: isPhone ? undefined : 'Tools',
+              color: battleToolsOpen ? COLOR.accentText : undefined
             })
           }
-        }),
-        boxNode({
-          id: 'tb-cam-compass', style: { width: 32, height: tbIconS },
-          widget: {
-            type: 'button', label: uiCopy(vp.isTouchPrimary, `Camera Facing ${camHeading} — Reset North (0)`, `Camera Facing ${camHeading} — Reset North`),
-            onPress: () => { scene.setCameraYaw(0); uiDirty = true; hudRev++ },
-            draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawCameraCompassButton(ctx, rect, camYawActual, camHeading, st)
-          }
-        }),
-        boxNode({
-          id: 'tb-cam-r', style: { width: !vp.showKeycaps || compactDesktopTb ? tbIconS : 42, height: tbIconS },
-          widget: {
-            type: 'button', label: uiCopy(vp.isTouchPrimary, 'Rotate Camera Right 90° (E)', 'Rotate Camera Right 90°'),
-            onPress: () => { scene.snapCameraYaw(1); uiDirty = true; hudRev++ },
-            draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawIconButton(ctx, rect, 'rotate-right', st, {
-              label: !vp.showKeycaps || compactDesktopTb ? undefined : 'E'
-            })
-          }
-        }),
-        ...(compactDesktopTb ? [] : [
-          boxNode({
-            id: 'cs-perf', style: { width: 52, height: tbIconS },
-            widget: {
-              type: 'button', label: `${fpsShort} FPS`, selected: showPerfPanel, onPress: togglePerfOverlay,
-              draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawIconButton(ctx, rect, 'gauge', st, {
-                active: showPerfPanel,
-                label: fpsShort,
-                color: showPerfPanel ? COLOR.good : undefined
-              })
-            }
-          })
-        ])
-      ]),
-      boxNode({
-        id: 'cs-focus-mode', style: { width: tbIconS, height: tbIconS },
-        widget: {
-          type: 'button',
-          label: uiCopy(vp.isTouchPrimary, 'Focus Mode (H)', 'Focus Mode'),
-          onPress: () => {
-            audio.unlock()
-            focusMode = true
-            state.sounds.push({ kind: 'card', pitch: 1.12 })
-            uiDirty = true
-            hudRev++
-          },
-          draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawIconButton(ctx, rect, 'target', st)
-        }
-      }),
-      boxNode({
-        id: 'cs-music', style: { width: tbIconS, height: tbIconS },
-        widget: {
-          type: 'button', label: audio.isMusicEnabled() ? 'Music On' : 'Music Off', onPress: toggleMusic,
-          draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawIconButton(ctx, rect, 'music', st, {
-            active: audio.isMusicEnabled()
-          })
-        }
-      }),
+        })
+      ] : []),
       boxNode({
         id: 'cs-pause', style: { width: tbIconS, height: tbIconS },
         widget: {
@@ -5762,6 +5678,157 @@ async function start() {
       + Math.max(0, toolbarItems.length - 1) * tbGap
       + tbPadX * 2
     const topBarH = 42
+
+    // Spring-animated Battle Tools Popover (holds secondary controls off the main viewport)
+    const battleToolsPopoverNodes: LayoutNode[] = []
+    if (battleToolsOpen && !isEnemyPhase) {
+      const popBtnH = isPhone ? 34 : 30
+      const popW = isPhone ? 196 : 216
+      const popRows: LayoutNode[] = []
+      if (advToolsUnlocked) {
+        popRows.push(
+          row({ id: 'bt-tools-r1', style: { height: popBtnH, gap: 6 } }, [
+            boxNode({
+              id: 'cs-auto-battle', style: { grow: 1, height: popBtnH },
+              widget: {
+                type: 'button',
+                label: uiCopy(vp.isTouchPrimary, autoOn ? 'Stop Auto (B)' : 'Auto-Battle (B)', autoOn ? 'Stop Auto' : 'Auto-Battle'),
+                selected: autoOn,
+                disabled: !autoAvailable,
+                onPress: () => { handleToggleAutoBattle(); battleToolsOpen = false },
+                draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawIconButton(ctx, rect, 'auto', st, {
+                  active: autoOn,
+                  label: autoOn ? 'Auto ON' : 'Auto',
+                  color: autoOn ? COLOR.accentText : '#9ef7d4'
+                })
+              }
+            }),
+            boxNode({
+              id: 'cs-danger-zone', style: { grow: 1, height: popBtnH },
+              widget: {
+                type: 'button',
+                label: uiCopy(vp.isTouchPrimary, dangerZoneOn ? 'Hide Danger (T)' : 'Danger Zone (T)', dangerZoneOn ? 'Hide Danger' : 'Danger Zone'),
+                selected: dangerZoneOn,
+                onPress: toggleDangerZone,
+                draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawIconButton(ctx, rect, 'skull', st, {
+                  active: dangerZoneOn,
+                  label: 'Danger',
+                  color: dangerZoneOn ? COLOR.dangerLip : '#ff9ca6'
+                })
+              }
+            })
+          ]),
+          boxNode({
+            id: 'cs-combat-log-toggle', style: { height: popBtnH },
+            widget: {
+              type: 'button',
+              label: uiCopy(vp.isTouchPrimary, combatLogOpen ? 'Hide Log (L)' : `Combat Log (${battle.combatLog.length}) (L)`, combatLogOpen ? 'Hide Log' : `Combat Log (${battle.combatLog.length})`),
+              selected: combatLogOpen,
+              onPress: () => {
+                weatherInspectorOpen = false
+                battleToolsOpen = false
+                toggleCombatLog()
+              },
+              draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawButton(
+                ctx, rect, combatLogOpen ? 'Hide Combat Log' : `Combat Log (${battle.combatLog.length})`, st, { variant: 'secondary', icon: 'scroll', size: 11 }
+              )
+            }
+          })
+        )
+      }
+      popRows.push(
+        row({ id: 'bt-tools-r2', style: { height: popBtnH, gap: 6 } }, [
+          boxNode({
+            id: 'cs-focus-mode', style: { grow: 1, height: popBtnH },
+            widget: {
+              type: 'button',
+              label: uiCopy(vp.isTouchPrimary, 'Focus Mode (H)', 'Focus Mode'),
+              onPress: () => {
+                audio.unlock()
+                battleToolsOpen = false
+                focusMode = true
+                state.sounds.push({ kind: 'card', pitch: 1.12 })
+                uiDirty = true
+                hudRev++
+              },
+              draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawIconButton(ctx, rect, 'target', st, {
+                label: 'Focus'
+              })
+            }
+          }),
+          boxNode({
+            id: 'cs-music', style: { grow: 1, height: popBtnH },
+            widget: {
+              type: 'button', label: audio.isMusicEnabled() ? 'Music On' : 'Music Off', onPress: toggleMusic,
+              draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawIconButton(ctx, rect, 'music', st, {
+                active: audio.isMusicEnabled(),
+                label: audio.isMusicEnabled() ? 'Music' : 'Muted'
+              })
+            }
+          })
+        ])
+      )
+      if (!isPhone) {
+        popRows.push(
+          row({ id: 'bt-tools-cam', style: { height: popBtnH, gap: 5 } }, [
+            boxNode({
+              id: 'tb-cam-l', style: { grow: 1, height: popBtnH },
+              widget: {
+                type: 'button', label: 'Rotate Left (Q)',
+                onPress: () => { scene.snapCameraYaw(-1); uiDirty = true; hudRev++ },
+                draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawIconButton(ctx, rect, 'rotate-left', st, { label: 'Q' })
+              }
+            }),
+            boxNode({
+              id: 'tb-cam-compass', style: { width: 34, height: popBtnH },
+              widget: {
+                type: 'button', label: `Reset North (0)`,
+                onPress: () => { scene.setCameraYaw(0); uiDirty = true; hudRev++ },
+                draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawCameraCompassButton(ctx, rect, camYawActual, camHeading, st)
+              }
+            }),
+            boxNode({
+              id: 'tb-cam-r', style: { grow: 1, height: popBtnH },
+              widget: {
+                type: 'button', label: 'Rotate Right (E)',
+                onPress: () => { scene.snapCameraYaw(1); uiDirty = true; hudRev++ },
+                draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawIconButton(ctx, rect, 'rotate-right', st, { label: 'E' })
+              }
+            }),
+            boxNode({
+              id: 'cs-perf', style: { width: 52, height: popBtnH },
+              widget: {
+                type: 'button', label: `${fpsShort} FPS`, selected: showPerfPanel, onPress: togglePerfOverlay,
+                draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawIconButton(ctx, rect, 'gauge', st, {
+                  active: showPerfPanel,
+                  label: fpsShort,
+                  color: showPerfPanel ? COLOR.good : undefined
+                })
+              }
+            })
+          ])
+        )
+      }
+      battleToolsPopoverNodes.push(
+        column({
+          id: 'battle-tools-popover',
+          transition: { preset: 'pop', spring: 'snappy', scale: 0.94 },
+          style: {
+            anchor: 'top-right',
+            width: popW,
+            inset: [isPhone ? 6 : 8, topBarH + 12],
+            padding: 8,
+            gap: 6,
+            respectSafeArea: true
+          },
+          widget: {
+            type: 'panel',
+            blocksPointer: true,
+            draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => drawPanel(ctx, rect, { r: RADIUS.lg, lipH: 3 })
+          }
+        }, popRows)
+      )
+    }
 
     // Mobile Tactic Hand Toggle Button (keeps battlefield spacious on phones!)
     const handCount = battle.hand.length
@@ -5902,6 +5969,36 @@ async function start() {
           startBtn
         ])
       }
+    } else if (isEnemyPhase) {
+      // Cinematic Enemy-Turn Auto-Duck (all viewports): swap full dock for a minimal floating acting pill
+      dockH = 38
+      const enemyLabel = active && active.team === 'enemy' ? `${active.name} — Acting` : 'Enemy Turn'
+      dockNode = boxNode({
+        id: 'battle-enemy-acting-pill',
+        transition: { preset: 'slideUp', spring: 'snappy', distance: 20 },
+        style: {
+          anchor: 'bottom',
+          width: Math.min(w - 28, 260),
+          height: dockH,
+          inset: isPhone ? 8 : 12,
+          respectSafeArea: true
+        },
+        widget: {
+          type: 'panel',
+          blocksPointer: false,
+          draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => {
+            drawPanel(ctx, rect, { r: 19, lipH: 2, fill: '#2a1426e8', fillBot: '#180c18f0' })
+            drawText(ctx, `⚔  ${enemyLabel}`, rect.x + rect.width * 0.5, rect.y + rect.height * 0.5 + 4, {
+              size: 11.5,
+              weight: 900,
+              color: '#ffb4c2',
+              align: 'center',
+              maxW: rect.width - 24,
+              display: true
+            })
+          }
+        }
+      })
     } else if (mobilePortrait) {
       const topRowH = 54
       const skillRowH = 52
@@ -5920,6 +6017,7 @@ async function start() {
 
       dockNode = column({
         id: 'battle-dock',
+        transition: { preset: 'slideUp', spring: 'sheet', distance: 28 },
         style: { anchor: 'bottom', width: w - 12, height: dockH, inset: 6, padding: 7, gap: 6, respectSafeArea: true },
         widget: {
           type: 'panel',
@@ -5996,6 +6094,7 @@ async function start() {
       const safeHoriz = vp.safeArea.left + vp.safeArea.right
       dockNode = row({
         id: 'battle-dock',
+        transition: { preset: 'slideUp', spring: 'sheet', distance: 28 },
         style: { anchor: 'bottom', width: Math.min(w - Math.max(14, safeHoriz + 12), 820), height: dockH, inset: 6, padding: 7, gap: 6, align: 'center', respectSafeArea: true },
         widget: {
           type: 'panel',
@@ -6034,19 +6133,15 @@ async function start() {
         })
       ])
     } else {
-      dockH = h < 580 ? 136 : 150
-      const innerH = dockH - 16
-      const skillRowH = Math.floor((innerH - 6) * 0.5)
-      const skillW = narrow ? 196 : 236
-      const skillTiles = buildSkillTiles(skillRowH)
-      const skillBlock: LayoutNode = skillTiles.length === 4
-        ? column({ id: 'dock-skills', style: { width: skillW, height: innerH, gap: 6 } }, [
-            row({ id: 'dock-sk-r1', style: { height: skillRowH, gap: 6 } }, [skillTiles[0], skillTiles[1]]),
-            row({ id: 'dock-sk-r2', style: { height: skillRowH, gap: 6 } }, [skillTiles[2], skillTiles[3]])
-          ])
-        : boxNode({
+      // Compact single-row floating action dock on desktop (Tactic Hand opens cleanly via Cards spring drawer)
+      dockH = 84
+      const innerH = 68
+      const skillTiles = buildSkillTiles(innerH)
+      const skillRowContent: LayoutNode[] = skillTiles.length > 0
+        ? skillTiles
+        : [boxNode({
             id: 'sk-enemy-wait',
-            style: { width: skillW, height: innerH },
+            style: { grow: 1, height: innerH },
             widget: {
               type: 'panel',
               draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => drawEmptyNote(
@@ -6056,21 +6151,22 @@ async function start() {
                 COLOR.enemy
               )
             }
-          })
+          })]
 
-      const dockW = Math.min(w - 20, 1180)
+      const dockW = Math.min(w - 20, 880)
       dockNode = row({
         id: 'battle-dock',
+        transition: { preset: 'slideUp', spring: 'sheet', distance: 30 },
         style: { anchor: 'bottom', width: dockW, height: dockH, inset: 10, padding: 8, gap: 8, align: 'center', respectSafeArea: true },
         widget: {
           type: 'panel',
           blocksPointer: true,
-          draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => drawPanel(ctx, rect, { r: RADIUS.xl, lipH: 5 })
+          draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => drawPanel(ctx, rect, { r: RADIUS.xl, lipH: 4 })
         }
       }, [
         boxNode({
           id: 'dock-hero-plate',
-          style: { width: narrow ? 174 : 212, height: innerH },
+          style: { width: narrow ? 168 : 196, height: innerH },
           widget: {
             type: 'panel',
             draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => drawUnitCard(
@@ -6080,17 +6176,17 @@ async function start() {
         }),
         boxNode({
           id: 'dock-ap',
-          style: { width: narrow ? 42 : 48, height: innerH },
+          style: { width: 40, height: innerH },
           widget: {
             type: 'panel',
             draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => drawApMeter(ctx, rect, battle.ap, battle.maxAp)
           }
         }),
-        skillBlock,
-        row({ id: 'dock-hand', style: { grow: 1, height: innerH, gap: 8 } }, buildHandNodes(innerH)),
+        row({ id: 'dock-skills', style: { grow: 1, height: innerH, gap: 6 } }, skillRowContent),
+        buildCardsToggle(narrow ? 82 : 94, innerH),
         boxNode({
           id: 'cs-end-turn',
-          style: { width: narrow ? 96 : 112, height: innerH },
+          style: { width: narrow ? 92 : 106, height: innerH },
           widget: {
             type: 'button',
             label: !isPlayerTurn ? 'Enemy...' : facingPickerButtonMeta ? `Confirm Face ${facingPickerButtonMeta.facing.toUpperCase()}` : ctBonus > 0 ? `Wait (+${ctBonus} CT)` : 'End Turn',
@@ -6103,9 +6199,9 @@ async function start() {
       ])
     }
 
-    // Floating Tactic Hand Drawer on Phones (shows full-size readable cards!)
+    // Floating Tactic Hand Drawer (shared on both desktop & mobile — springs up cleanly on demand!)
     const phoneHandNodes: LayoutNode[] = []
-    if (isPhone && mobileHandOpen) {
+    if (!isEnemyPhase && mobileHandOpen) {
       const cardH = mobileLandscape ? 122 : 128
       const cards = buildHandNodes(cardH)
       const drawerW = mobilePortrait ? w - 12 : Math.min(w - 24, 560)
@@ -6320,7 +6416,8 @@ async function start() {
         ? [6, 8]
         : [8, topBarH + 12]
     const showFullTimeline = !usePhoneTurnPill || turnTimelineExpanded
-    const showHintPill = !activeForecast && !mobileHandOpen && !inspectedTileCell && (!isPhone || statusImportant)
+    // Auto-hide hint ribbon during idle player turns; show only for active modal states (Facing, OA, Deploy, Armed Skill/Card)
+    const showHintPill = !isEnemyPhase && !activeForecast && !mobileHandOpen && !inspectedTileCell && statusImportant
 
     const objText = getObjectiveProgressText(battle)
     const objUrgent = Boolean(
@@ -6328,14 +6425,15 @@ async function start() {
       (battle.objective.turnLimit !== undefined && battle.objective.turnLimit - battle.objective.roundsElapsed <= 2)
     )
     const edgeX = isPhone ? 6 : 8
-    const objBadgeH = isPhone ? 26 : 30
-    const objBadgeW = mobilePortrait ? Math.min(w - 24, 240) : mobileLandscape ? 208 : 264
-    const hasChallengeBadge = battle.difficultyTier !== 'normal' || battle.mutators.length > 0
+    const objBadgeH = isPhone ? 28 : 32
+    const objBadgeW = mobilePortrait ? Math.min(w - toolbarW - 24, 210) : mobileLandscape ? 204 : 244
+    const hasChallengeBadge = !isEnemyPhase && battle.phase === 'deploy' && (battle.difficultyTier !== 'normal' || battle.mutators.length > 0)
     const challengeBadgeH = isPhone ? 24 : 27
     const activeEndlessBlessings = battle.endlessWave > 0 ? (battle.endlessBlessings ?? []) : []
-    const hasEndlessBlessingsHud = activeEndlessBlessings.length > 0
+    const hasEndlessBlessingsHud = !isEnemyPhase && battle.phase === 'deploy' && activeEndlessBlessings.length > 0
     const endlessBlessingsH = isPhone ? 24 : 27
-    const stageMechanicHud = getAct1StageMechanicStatus(battle)
+    const rawStageMechanicHud = getAct1StageMechanicStatus(battle)
+    const stageMechanicHud = rawStageMechanicHud?.urgent ? rawStageMechanicHud : null
     const stageMechanicH = isPhone ? 24 : 26
     const bossTelegraphHud = formatBossTelegraphHudSummary(battle.bossTelegraphs, isPhone)
     const bossTelegraphH = isPhone ? 26 : 30
@@ -6343,22 +6441,14 @@ async function start() {
       ? Math.min(w - 16, 268)
       : mobileLandscape
         ? Math.min(w - 24, 248)
-        : Math.min(w - 24, 336)
+        : Math.min(w - 24, 320)
     const autoPillH = isPhone ? 24 : 26
 
-    // Single unified top-left vertical stack cursor so Objective, Boss Telegraphs, Stage Mechanic, Challenge,
-    // Blessings, Auto-Battle, Combat Log, and Discovery Tips NEVER overlap each other or the turn timeline!
-    let leftStackY = usePhoneTurnPill
-      ? (showFullTimeline
-          ? timelineInset[1] + tokenH + 16
-          : singleTopRow
-            ? edgeX + topBarH + 6
-            : phonePillInset[1] + phonePillH + 6)
-      : singleTopRow
-        ? edgeX + topBarH + 6
-        : timelineInset[1] + tokenH + 20
+    // Clean top-left stack: Objective sits directly at top-left (Chapter+Gold removed from battle),
+    // with Weather pill compactly underneath and secondary pills tucked into Tools or Deploy.
+    let leftStackY = edgeX
     const objBadgeY = leftStackY
-    leftStackY += objBadgeH + 6
+    if (!isEnemyPhase) leftStackY += objBadgeH + 6
     const bossTelegraphY = leftStackY
     if (bossTelegraphHud) leftStackY += bossTelegraphH + 6
     const stageMechanicY = leftStackY
@@ -6370,25 +6460,21 @@ async function start() {
     const autoPillY = leftStackY
     if (battle.autoBattle) leftStackY += autoPillH + 6
 
-    // Collapsible Combat Log toggle + translucent drawer (starts collapsed; hidden on Battle 1 via advToolsUnlocked)
+    // Combat Log is now opened via Tools popover (or L hotkey); Weather pill sits cleanly under Objective
     const combatLogEntries = battle.combatLog
     const latestLogId = combatLogEntries.length > 0 ? combatLogEntries[combatLogEntries.length - 1].id : 0
     if (combatLogOpen) {
       combatLogSeenId = latestLogId
     }
-    const combatLogUnread = combatLogOpen
-      ? 0
-      : combatLogEntries.reduce((cnt, e) => (e.id > combatLogSeenId ? cnt + 1 : cnt), 0)
     const logEdgeX = edgeX
-    const logToggleH = isPhone ? 30 : 28
-    const logToggleW = advToolsUnlocked ? (isPhone ? 90 : 112) : 0
+    const logToggleH = isPhone ? 28 : 26
     const logToggleY = leftStackY
-    const weatherPillX = advToolsUnlocked ? (logEdgeX + logToggleW + 6) : logEdgeX
+    const weatherPillX = logEdgeX
     const weatherPillW = isPhone
-      ? Math.min(126, Math.max(84, w - weatherPillX - 16))
-      : Math.min(238, Math.max(122, w - weatherPillX - 352))
-    const showWeatherDetail = weatherInspectorOpen && !combatLogOpen && !mobileHandOpen
-    leftStackY += logToggleH + 6
+      ? Math.min(134, Math.max(92, w - weatherPillX - 16))
+      : Math.min(196, Math.max(122, objBadgeW))
+    const showWeatherDetail = !isEnemyPhase && weatherInspectorOpen && !combatLogOpen && !mobileHandOpen
+    if (!isEnemyPhase) leftStackY += logToggleH + 6
     const weatherDetailY = leftStackY
     const weatherDetailH = isPhone ? 90 : 94
     const weatherDetailW = isPhone
@@ -6488,26 +6574,10 @@ async function start() {
     }
 
     return overlay({ id: 'root', style: { anchor: 'fill' } }, [
-      // Top-left chapter + gold capsule
-      boxNode({
-        id: 'top-left-bar',
-        style: {
-          anchor: 'top-left',
-          width: topLeftW,
-          height: topBarH,
-          inset: isPhone ? 6 : 8,
-          respectSafeArea: true
-        },
-        widget: {
-          type: 'panel',
-          blocksPointer: true,
-          draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => drawBattleInfo(ctx, rect, chapterShort, state.campaign.gold)
-        }
-      }),
-
-      // Mission Objective Tracker Badge right below top-left chapter bar (or below timeline when 2-row)
-      boxNode({
+      // Mission Objective Tracker Badge at top-left (ducks out during enemy turns)
+      ...(!isEnemyPhase ? [boxNode({
         id: 'battle-objective-badge',
+        transition: { preset: 'slideDown', spring: 'snappy', distance: 12 },
         style: {
           anchor: 'top-left',
           width: objBadgeW,
@@ -6526,7 +6596,7 @@ async function start() {
             compact: isPhone
           })
         }
-      }),
+      })] : []),
 
       // Active Boss AoE Telegraph Warning Pill (glowing mobile-safe banner below objective badge)
       ...(bossTelegraphHud ? [boxNode({
@@ -7083,42 +7153,10 @@ async function start() {
               }
             })] : []),
 
-      // Compact Collapsible Combat Log toggle button (hidden on Battle 1 via advToolsUnlocked)
-      ...(advToolsUnlocked ? [boxNode({
-        id: 'cs-combat-log-toggle',
-        style: {
-          anchor: 'top-left',
-          width: logToggleW,
-          height: logToggleH,
-          inset: [logEdgeX, logToggleY],
-          respectSafeArea: true
-        },
-        widget: {
-          type: 'button',
-          label: uiCopy(
-            vp.isTouchPrimary,
-            combatLogOpen ? 'Hide Combat Log (L)' : `Combat Log (${combatLogEntries.length}) (L)`,
-            combatLogOpen ? 'Hide Combat Log' : `Combat Log (${combatLogEntries.length})`
-          ),
-          selected: combatLogOpen,
-          onPress: () => {
-            weatherInspectorOpen = false
-            toggleCombatLog()
-          },
-          draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawCombatLogToggleButton(ctx, rect, st, {
-            open: combatLogOpen,
-            unreadCount: combatLogUnread,
-            totalCount: combatLogEntries.length,
-            compact: isPhone,
-            hideKeycap: !vp.showKeycaps,
-            isTouch: vp.isTouchPrimary
-          })
-        }
-      })] : []),
-
-      // Sleek tappable Weather & Time-of-Day HUD pill beside Combat Log (never overlaps Turn Order, Pause, Objective, or Forecast)
-      boxNode({
+      // Compact tappable Weather & Time-of-Day pill (ducks out during enemy turns; Combat Log moved into Tools)
+      ...(!isEnemyPhase ? [boxNode({
         id: 'cs-weather-pill',
+        transition: { preset: 'fade', spring: 'snappy' },
         style: {
           anchor: 'top-left',
           width: weatherPillW,
@@ -7135,6 +7173,7 @@ async function start() {
             weatherInspectorOpen = !weatherInspectorOpen
             if (weatherInspectorOpen) {
               combatLogOpen = false
+              battleToolsOpen = false
             }
             state.sounds.push({ kind: 'card', pitch: weatherInspectorOpen ? 1.16 : 0.94 })
             uiDirty = true
@@ -7149,7 +7188,7 @@ async function start() {
             st
           )
         }
-      }),
+      })] : []),
 
       // Compact tap-to-inspect Weather rules popover (auto-clamped inside viewport bounds)
       ...(showWeatherDetail ? [boxNode({
@@ -7242,6 +7281,7 @@ async function start() {
         })]
       })(),
 
+      ...battleToolsPopoverNodes,
       ...combatLogPanelNodes,
       ...forecastNodes,
       ...phoneHandNodes,
@@ -10543,7 +10583,7 @@ async function start() {
   // WORLD-SPACE BATTLE HUD (HP BARS, FLOATING DAMAGE, TERRAIN PILL, BANNER)
   // =========================================================================
 
-  function paintHud(g: HudPainter) {
+  function paintHud(g: HudPainter, ctx: CanvasRenderingContext2D) {
     const battle = state.battle
     if (screen !== 'battle' || !battle) return
 
@@ -10631,93 +10671,110 @@ async function start() {
       }
       if (!u.alive) continue
       if (isEnemyShrouded(battle, u)) continue
-      const projected = scene.project(u.x, u.y + (u.isBoss ? 2.25 : 1.88), u.z, g.width, g.height)
+      const projected = scene.project(u.x, u.y + (u.isBoss ? 2.28 : 1.92), u.z, g.width, g.height)
       if (!projected) continue
       const isActive = u.uid === battle.activeUnitUid
       const isSpotlight = u.uid === hoveredTurnUnitUid
-      const bw = u.isBoss ? 90 : 66
+      const isHoveredOrSelected = Boolean((hoveredEnemy && hoveredEnemy.uid === u.uid) || u.uid === battle.selectedUnitUid)
+      const isEnemyTurn = battle.phase === 'enemy'
+      const isBossPhase2 = u.isBoss && (u.bossPhase ?? 1) >= 2
+      const showFullPlate = isActive || isSpotlight || isHoveredOrSelected || (u.isBoss && !isEnemyTurn) || isBossPhase2
+
+      const bw = u.isBoss ? (showFullPlate ? 86 : 64) : (showFullPlate ? 62 : 44)
+      const barH = showFullPlate ? 7 : 5
       const bx = Math.round(projected.x - bw / 2)
-      const by = Math.round(projected.y - 16)
+      const by = Math.round(projected.y - 14)
       const hpRatio = Math.max(0, Math.min(1, u.hp / Math.max(1, u.maxHp)))
 
-      const shortName = u.team === 'ally' ? (u.name.split(' ').pop() ?? u.name) : u.name
-      const isBossPhase2 = u.isBoss && (u.bossPhase ?? 1) >= 2
-      const tag = u.team === 'ally' && u.stars > 1
-        ? `${shortName} T${u.stars}`
-        : isBossPhase2
-          ? `${shortName} · P2`
-          : shortName
-      const spotRank = isSpotlight && hoveredTurnSlotIdx >= 0 ? (hoveredTurnSlotIdx === 0 ? ' · NOW' : ` · #${hoveredTurnSlotIdx + 1}`) : ''
-      const fullTag = `${tag}${spotRank}`
-      const nameW = Math.max(bw + 8, fullTag.length * 6.8 + 16)
-      if (isSpotlight || isActive || isBossPhase2) {
-        g.panel(Math.round(projected.x - nameW / 2), by - 21, Math.round(nameW), 17, {
-          fill: isSpotlight ? (u.team === 'ally' ? '#1b4768' : '#572230') : isBossPhase2 ? '#5c1430' : '#2b3a63',
-          stroke: isSpotlight ? (u.team === 'ally' ? '#7cf0ff' : '#ff9c6e') : COLOR.accent,
+      // Only show nameplate pill on the active, hovered/selected, spotlighted, or phase-2 boss unit
+      if (showFullPlate) {
+        const shortName = u.team === 'ally' ? (u.name.split(' ').pop() ?? u.name) : u.name
+        const tag = u.team === 'ally' && u.stars > 1
+          ? `${shortName} T${u.stars}`
+          : isBossPhase2
+            ? `${shortName} · P2`
+            : shortName
+        const spotRank = isSpotlight && hoveredTurnSlotIdx >= 0 ? (hoveredTurnSlotIdx === 0 ? ' · NOW' : ` · #${hoveredTurnSlotIdx + 1}`) : ''
+        const fullTag = `${tag}${spotRank}`
+        const nameW = Math.max(bw + 6, fullTag.length * 6.5 + 14)
+        g.panel(Math.round(projected.x - nameW / 2), by - 20, Math.round(nameW), 16, {
+          fill: isSpotlight ? (u.team === 'ally' ? '#1b4768e6' : '#572230e6') : isBossPhase2 ? '#5c1430e6' : '#1b2745e0',
+          stroke: isSpotlight ? (u.team === 'ally' ? '#7cf0ff' : '#ff9c6e') : isActive ? COLOR.accent : u.team === 'ally' ? '#5cb8ff88' : '#ff5e6e88',
           radius: 8
         })
+        g.text(fullTag, projected.x, by - 16.5, {
+          fill: isSpotlight ? '#ffffff' : isBossPhase2 ? '#ffe078' : isActive ? COLOR.accentHi : u.team === 'ally' ? '#f2f7ff' : '#ffd2d6',
+          size: 10,
+          weight: 900,
+          align: 'center'
+        })
       }
-      g.text(fullTag, projected.x, by - 16.5, {
-        fill: '#080c18',
-        size: isSpotlight || isActive || isBossPhase2 ? 11 : 10.5,
-        weight: 900,
-        align: 'center'
-      })
-      g.text(fullTag, projected.x, by - 18, {
-        fill: isSpotlight ? '#ffffff' : isBossPhase2 ? '#ffe078' : isActive ? COLOR.accentHi : u.team === 'ally' ? '#ffffff' : '#ffd2d6',
-        size: isSpotlight || isActive || isBossPhase2 ? 11 : 10.5,
-        weight: 900,
-        align: 'center'
-      })
 
-      // Chunky dark-outlined tactical HP + Shield + CT gauge
-      g.panel(bx - 2, by - 2, bw + 4, 13, {
-        fill: '#0b1020',
-        stroke: isSpotlight ? (u.team === 'ally' ? '#7cf0ff' : '#ff9c6e') : isBossPhase2 ? COLOR.accent : isActive ? COLOR.accent : u.team === 'ally' ? '#5cb8ff' : '#ff5e6e',
-        radius: 5
+      // Clean HP + Shield (+ CT on focused unit only)
+      ctx.save()
+      if (!showFullPlate && isEnemyTurn) ctx.globalAlpha *= 0.72
+      const frameH = showFullPlate ? barH + 5 : barH + 2
+      g.panel(bx - 1, by - 1, bw + 2, frameH, {
+        fill: '#0b1020d8',
+        stroke: isSpotlight ? (u.team === 'ally' ? '#7cf0ff' : '#ff9c6e') : isBossPhase2 ? COLOR.accent : isActive ? COLOR.accent : showFullPlate ? (u.team === 'ally' ? '#5cb8ff' : '#ff5e6e') : '#1c2744',
+        radius: 4
       })
-      g.panel(bx, by, bw, 7, { fill: '#18213b', radius: 3 })
+      g.panel(bx, by, bw, barH, { fill: '#18213b', radius: 2.5 })
       const fillW = Math.round(bw * hpRatio)
       if (fillW > 0) {
         const hpFill = u.team === 'enemy' ? COLOR.enemy : hpRatio <= 0.3 ? COLOR.danger : hpRatio <= 0.6 ? '#ffba42' : COLOR.good
-        g.panel(bx, by, fillW, 7, { fill: hpFill, radius: 3 })
-        g.panel(bx + 1, by + 1, Math.max(2, fillW - 2), 2, { fill: '#ffffff44', radius: 1 })
+        g.panel(bx, by, fillW, barH, { fill: hpFill, radius: 2.5 })
+        if (showFullPlate) {
+          g.panel(bx + 1, by + 1, Math.max(2, fillW - 2), 2, { fill: '#ffffff3c', radius: 1 })
+        }
       }
       if (u.shield > 0) {
         const shRatio = Math.min(1, u.shield / Math.max(1, u.maxHp))
-        g.panel(bx, by + 4, Math.max(5, Math.round(bw * shRatio)), 3, { fill: COLOR.ap, radius: 1.5 })
+        g.panel(bx, by + Math.max(2, barH - 3), Math.max(4, Math.round(bw * shRatio)), 2.5, { fill: COLOR.ap, radius: 1 })
       }
-      const ctRatio = Math.max(0, Math.min(1, u.ct / 100))
-      const ctW = Math.round(bw * ctRatio)
-      if (ctW > 0) {
-        g.panel(bx, by + 8, ctW, 2, { fill: COLOR.accentHi, radius: 1 })
+      if (showFullPlate) {
+        const ctRatio = Math.max(0, Math.min(1, u.ct / 100))
+        const ctW = Math.round(bw * ctRatio)
+        if (ctW > 0) g.panel(bx, by + barH + 1, ctW, 2, { fill: COLOR.accentHi, radius: 1 })
       }
 
-      const statuses: string[] = []
-      if (u.tauntTurns > 0) statuses.push('TAUNT')
-      if (u.hasteTurns > 0) statuses.push('HASTE')
-      if (u.poisonStacks > 0) statuses.push(`PSN x${u.poisonStacks}`)
-      if (u.burnTurns > 0) statuses.push('BURN')
-      if (u.slowTurns > 0) statuses.push('SLOW')
-      if (u.stunTurns > 0) statuses.push('STUN')
-      if (u.empowerTurns > 0) statuses.push('BUFF')
-      if (statuses.length) {
-        const stText = statuses.join(' ')
-        const sw = stText.length * 6.4 + 12
-        g.panel(Math.round(projected.x - sw / 2), by + 13, Math.round(sw), 15, { fill: '#1a2442', stroke: COLOR.accent, radius: 7 })
-        g.text(stText, projected.x, by + 15.5, { fill: COLOR.accentHi, size: 8.5, weight: 900, align: 'center' })
+      // Compact colored status dots instead of wide text pills covering the character model
+      const statusDots: string[] = []
+      if (u.burnTurns > 0) statusDots.push('#fb923c')
+      if (u.poisonStacks > 0) statusDots.push('#4ade80')
+      if (u.slowTurns > 0) statusDots.push('#38bdf8')
+      if (u.stunTurns > 0) statusDots.push('#c084fc')
+      if (u.empowerTurns > 0) statusDots.push('#facc15')
+      if (u.hasteTurns > 0) statusDots.push('#2dd4bf')
+      if (u.tauntTurns > 0) statusDots.push('#fb7185')
+      if (statusDots.length) {
+        const dotS = 5
+        const dotGap = 3
+        const totalW = statusDots.length * dotS + (statusDots.length - 1) * dotGap
+        const startX = Math.round(projected.x - totalW / 2)
+        const dotY = by + frameH + 2
+        for (let i = 0; i < statusDots.length; i++) {
+          g.panel(startX + i * (dotS + dotGap), dotY, dotS, dotS, {
+            fill: statusDots[i],
+            stroke: '#090d1a',
+            radius: 3
+          })
+        }
       }
+      ctx.restore()
+
+      // Flank/Backstab threat badge sits cleanly ABOVE the HP bar (only when Danger Zone / enemy inspection is active)
       const flankRisk = u.team === 'ally' ? allyFlankRisk.get(u.uid) : undefined
       if (flankRisk) {
-        const warnText = flankRisk === 'back' ? 'BACKSTAB!' : 'FLANK!'
-        const ww = warnText.length * 6.4 + 14
-        const wyOff = statuses.length ? 30 : 13
-        g.panel(Math.round(projected.x - ww / 2), by + wyOff, Math.round(ww), 15, {
-          fill: flankRisk === 'back' ? '#5e1438' : '#4a320c',
+        const warnText = flankRisk === 'back' ? 'BACK!' : 'FLANK'
+        const ww = warnText.length * 6 + 12
+        const wy = showFullPlate ? by - 36 : by - 18
+        g.panel(Math.round(projected.x - ww / 2), wy, Math.round(ww), 14, {
+          fill: flankRisk === 'back' ? '#5e1438e8' : '#4a320ce8',
           stroke: flankRisk === 'back' ? '#ff5ca8' : '#ffd15c',
           radius: 7
         })
-        g.text(warnText, projected.x, by + wyOff + 2.5, {
+        g.text(warnText, projected.x, wy + 2.5, {
           fill: flankRisk === 'back' ? '#ffd6ec' : '#fff0b3',
           size: 8.5,
           weight: 900,
@@ -10726,69 +10783,154 @@ async function start() {
       }
     }
 
-    for (const fn of battle.floatingNumbers) {
-      const p = scene.project(fn.x, fn.y, fn.z, g.width, g.height)
+    // Clear-zone floating combat popups: lifted above the HP bar lane, de-overlapped per cell,
+    // with spring-pop scale and distinct pill badges for CRIT/FLANK/status tags.
+    const cellPopupSlots = new Map<string, number>()
+    const orderedFloats = battle.floatingNumbers.slice().sort((a, b) => {
+      const aNum = /^[-+]\d/.test(a.text) ? 0 : 1
+      const bNum = /^[-+]\d/.test(b.text) ? 0 : 1
+      return aNum - bNum || a.id - b.id
+    })
+    for (const fn of orderedFloats) {
+      const p = scene.project(fn.x, fn.y + 0.55, fn.z, g.width, g.height)
       if (!p) continue
-      g.text(fn.text, p.x, p.y + 2, { fill: '#090d1a', size: 17, weight: 900, align: 'center' })
-      g.text(fn.text, p.x, p.y, { fill: fn.color, size: 17, weight: 900, align: 'center' })
+      const key = `${Math.round(fn.x * 1.4)},${Math.round(fn.z * 1.4)}`
+      const slot = cellPopupSlots.get(key) ?? 0
+      cellPopupSlots.set(key, slot + 1)
+
+      const lifeT = Math.max(0, Math.min(1, fn.age / Math.max(0.05, fn.duration)))
+      const alpha = lifeT > 0.72 ? Math.max(0, (1 - lifeT) / 0.28) : Math.min(1, lifeT / 0.08)
+      const popScale = lifeT < 0.14
+        ? 0.72 + 0.42 * Math.sin((lifeT / 0.14) * (Math.PI * 0.7))
+        : 1
+      const px = p.x + (slot % 2 === 1 ? 6 : slot >= 2 ? -6 : 0)
+      const py = p.y - slot * 22 - lifeT * 14
+      const isNumeric = /^[-+]\d/.test(fn.text)
+
+      ctx.save()
+      ctx.globalAlpha *= alpha
+      ctx.translate(px, py)
+      ctx.scale(popScale, popScale)
+      if (isNumeric) {
+        const fontSize = fn.text.startsWith('-') && fn.color.toLowerCase().includes('ff') ? 20 : 18
+        ctx.font = `900 ${fontSize}px "Avenir Next", system-ui, sans-serif`
+        ctx.textAlign = 'center'
+        ctx.textBaseline = 'middle'
+        ctx.lineWidth = 4
+        ctx.strokeStyle = '#080c18'
+        ctx.strokeText(fn.text, 0, 0)
+        ctx.fillStyle = fn.color
+        ctx.fillText(fn.text, 0, 0)
+      } else {
+        const tag = fn.text.toUpperCase()
+        const pw = Math.max(44, Math.round(tag.length * 6.2 + 14))
+        const ph = 17
+        ctx.beginPath()
+        if (typeof ctx.roundRect === 'function') ctx.roundRect(-pw / 2, -ph / 2, pw, ph, 8.5)
+        else ctx.rect(-pw / 2, -ph / 2, pw, ph)
+        ctx.fillStyle = '#12182de8'
+        ctx.fill()
+        ctx.lineWidth = 1.4
+        ctx.strokeStyle = fn.color
+        ctx.stroke()
+        ctx.font = '900 9.5px "Avenir Next", system-ui, sans-serif'
+        ctx.textAlign = 'center'
+        ctx.textBaseline = 'middle'
+        ctx.fillStyle = fn.color
+        ctx.fillText(tag, 0, 0.5)
+      }
+      ctx.restore()
     }
 
-    // World-space Wait-to-Face directional arrow badges & live exposure warnings
+    // Diegetic Ground Facing Compass Ring (zero text pills covering the character model!)
     if (battle.facingPicker && battle.phase === 'player') {
       const pickerUnit = getUnitByUid(battle, battle.facingPicker.unitUid)
       if (pickerUnit && pickerUnit.alive) {
         const exposures = evaluateAllFacingExposures(battle, pickerUnit.uid)
+        const previewExp = exposures[battle.facingPicker.previewFacing]
+        const ringColor = previewExp.level === 'back'
+          ? COLOR.danger
+          : previewExp.level === 'flank'
+            ? '#ffaa2b'
+            : COLOR.good
+
+        // Translucent ground compass ring around hero's feet
+        ctx.save()
+        ctx.beginPath()
+        const ringSegs = 20
+        const ringR = 0.62
+        let started = false
+        for (let i = 0; i <= ringSegs; i++) {
+          const a = (i / ringSegs) * Math.PI * 2
+          const rp = scene.project(
+            pickerUnit.x + Math.cos(a) * ringR,
+            pickerUnit.y + 0.08,
+            pickerUnit.z + Math.sin(a) * ringR,
+            g.width,
+            g.height
+          )
+          if (!rp) continue
+          if (!started) { ctx.moveTo(rp.x, rp.y); started = true }
+          else ctx.lineTo(rp.x, rp.y)
+        }
+        ctx.closePath()
+        ctx.strokeStyle = ringColor
+        ctx.globalAlpha = 0.72
+        ctx.lineWidth = 2.4
+        ctx.stroke()
+        ctx.restore()
+
+        const centerP = scene.project(pickerUnit.x, pickerUnit.y + 0.08, pickerUnit.z, g.width, g.height)
         for (const dir of FACING_DIRS) {
           const [ax, ay, az] = facingPickerAnchor(battle, pickerUnit, dir)
-          const p = scene.project(ax, ay + 0.22, az, g.width, g.height)
-          if (!p) continue
+          const p = scene.project(ax, ay + 0.08, az, g.width, g.height)
+          if (!p || !centerP) continue
           const exp = exposures[dir]
           const isSel = battle.facingPicker.previewFacing === dir
-          const dirChar = dir.toUpperCase()
-          const tag = exp.level === 'back'
-            ? `${dirChar} · BACK!`
-            : exp.level === 'flank'
-              ? `${dirChar} · FLANK`
-              : isSel
-                ? `${dirChar} · SAFE`
-                : dirChar
-          const pw = Math.max(isSel ? 54 : 26, Math.round(tag.length * 6.5 + 14))
-          const ph = isSel ? 21 : 18
-          const fill = exp.level === 'back'
-            ? (isSel ? '#6e1622' : '#4a121de6')
-            : exp.level === 'flank'
-              ? (isSel ? '#66410c' : '#472f0de6')
-              : (isSel ? '#124a3de6' : '#1b2848e0')
-          const stroke = exp.level === 'back'
+          const col = exp.level === 'back'
             ? COLOR.danger
             : exp.level === 'flank'
               ? '#ffaa2b'
               : isSel
                 ? COLOR.good
-                : COLOR.borderHi
-          const textColor = exp.level === 'back'
-            ? '#ffd0d4'
-            : exp.level === 'flank'
-              ? '#ffe2a6'
-              : isSel
-                ? '#c8ffe8'
-                : '#e6f2ff'
-          const bx = Math.round(p.x - pw / 2)
-          const by = Math.round(p.y - ph / 2)
-          g.panel(bx, by, pw, ph, { fill, stroke, radius: Math.round(ph / 2) })
-          g.text(tag, p.x, by + (isSel ? 5 : 3.5), { fill: textColor, size: isSel ? 10 : 9.5, weight: 900, align: 'center' })
-        }
-        const centerP = scene.project(pickerUnit.x, pickerUnit.y + 0.14, pickerUnit.z, g.width, g.height)
-        if (centerP) {
-          const cTag = 'CONFIRM'
-          const cw = 64
-          const ch = 18
-          g.panel(Math.round(centerP.x - cw / 2), Math.round(centerP.y + 6), cw, ch, {
-            fill: '#2b3a63e8',
-            stroke: COLOR.accent,
-            radius: 9
-          })
-          g.text(cTag, centerP.x, Math.round(centerP.y + 10), { fill: COLOR.accentHi, size: 9, weight: 900, align: 'center' })
+                : '#8cb4ff'
+          const ang = Math.atan2(p.y - centerP.y, p.x - centerP.x)
+          const sz = isSel ? 11 : 7
+          ctx.save()
+          ctx.translate(p.x, p.y)
+          ctx.rotate(ang)
+          ctx.beginPath()
+          ctx.moveTo(sz, 0)
+          ctx.lineTo(-sz * 0.75, -sz * 0.7)
+          ctx.lineTo(-sz * 0.35, 0)
+          ctx.lineTo(-sz * 0.75, sz * 0.7)
+          ctx.closePath()
+          ctx.fillStyle = col
+          ctx.globalAlpha = isSel ? 0.96 : 0.62
+          ctx.fill()
+          ctx.lineWidth = isSel ? 1.8 : 1.2
+          ctx.strokeStyle = '#090d1a'
+          ctx.stroke()
+          ctx.restore()
+
+          // Only show a single compact risk chip on the actively previewed direction if exposed
+          if (isSel && exp.level !== 'safe') {
+            const tag = exp.level === 'back' ? 'BACK!' : 'FLANK'
+            const pw = tag.length * 6 + 12
+            const bx = Math.round(p.x - pw / 2)
+            const by = Math.round(p.y - 24)
+            g.panel(bx, by, pw, 15, {
+              fill: exp.level === 'back' ? '#5e1422e8' : '#57370ce8',
+              stroke: col,
+              radius: 7.5
+            })
+            g.text(tag, p.x, by + 3, {
+              fill: exp.level === 'back' ? '#ffd0d4' : '#ffe2a6',
+              size: 8.5,
+              weight: 900,
+              align: 'center'
+            })
+          }
         }
       }
     }
