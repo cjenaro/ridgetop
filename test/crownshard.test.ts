@@ -387,6 +387,7 @@ test('World Map enforces prerequisite locks, bifurcations, coming-soon gating, a
   }
 
   // First clear of Border Watch grants one-time Watchman Plate + Knight + first-clear gold
+  // and keeps the opening spine linear (only Millers' Ford opens next — no Battle-1 bifurcation!)
   const firstReward = winStage('border_watch')
   assert.equal(firstReward.firstClear, true)
   assert.equal(firstReward.specialRewardsClaimed, true)
@@ -394,9 +395,9 @@ test('World Map enforces prerequisite locks, bifurcations, coming-soon gating, a
   assert.equal(firstReward.equipCard?.equipId, 'iron_plate')
   assert.equal(firstReward.heroCard?.heroId, 'knight')
   assert.equal(isStageCleared(state.campaign, 'border_watch'), true)
-  assert.equal(isStageUnlocked(state.campaign, 'sunken_bridge'), true)
   assert.equal(isStageUnlocked(state.campaign, 'miller_ford'), true)
-  assert.equal(isStageUnlocked(state.campaign, 'oakhaven_market'), true, 'Oakhaven City unlocks after clearing Border Watch')
+  assert.equal(isStageUnlocked(state.campaign, 'sunken_bridge'), false, 'Sunken Bridge waits for Millers\' Ford')
+  assert.equal(isStageUnlocked(state.campaign, 'oakhaven_market'), false, 'Oakhaven City stays locked until Sunken Bridge is cleared')
   assert.equal(isStageUnlocked(state.campaign, 'gloomwood_heart'), false, 'Later regional expansion nodes stay locked until prerequisite stages are cleared')
 
   // Replaying Border Watch awards replayGold and does NOT re-award both one-time specials!
@@ -407,20 +408,36 @@ test('World Map enforces prerequisite locks, bifurcations, coming-soon gating, a
   const dropCount = (replayReward.equipCard ? 1 : 0) + (replayReward.heroCard ? 1 : 0) + (replayReward.tacticCard ? 1 : 0)
   assert.equal(dropCount, 1, 'Replay victory should award exactly one repeatable drop')
 
-  // Clearing Sunken Bridge unlocks BOTH bifurcated routes (Sunwell Glade AND Lantern Crypt) + 4th squad slot!
+  // Battle 2 (Millers' Ford) advances linearly to Sunken Bridge (Battle 3)
+  winStage('miller_ford')
+  assert.equal(isStageUnlocked(state.campaign, 'sunken_bridge'), true)
+  assert.equal(isStageUnlocked(state.campaign, 'oakhaven_market'), false)
+
+  // Clearing Sunken Bridge unlocks the 4th squad slot, 1 clear Story node (Lantern Crypt),
+  // and the first two side-road entries (Oakhaven City & Briar Hollow)
   const bridgeReward = winStage('sunken_bridge')
   assert.equal(bridgeReward.unlockedSlot4, true)
   assert.equal(maxSquadSize(state.campaign), 4)
-  assert.equal(isStageUnlocked(state.campaign, 'sunwell_glade'), true)
   assert.equal(isStageUnlocked(state.campaign, 'lantern_crypt'), true)
+  assert.equal(isStageUnlocked(state.campaign, 'oakhaven_market'), true)
+  assert.equal(isStageUnlocked(state.campaign, 'briar_hollow'), true)
+  assert.equal(isStageUnlocked(state.campaign, 'sunwell_glade'), false, 'Sunwell Glade follows Briar Hollow sequentially')
   assert.equal(isStageUnlocked(state.campaign, 'frostspire_pass'), false)
 
-  // Taking ONLY the North bifurcation (Sunwell Glade) unlocks Frostspire Pass via unlockMode: 'any'
-  // while Cursed Vault (which requires Lantern Crypt) remains locked!
+  // Taking the Silverfen side road (Briar Hollow -> Sunwell Glade) recruits Cleric without bypassing Lantern Crypt
+  winStage('briar_hollow')
+  assert.equal(isStageUnlocked(state.campaign, 'sunwell_glade'), true)
   const gladeReward = winStage('sunwell_glade')
   assert.equal(gladeReward.heroCard?.heroId, 'cleric')
-  assert.equal(isStageUnlocked(state.campaign, 'frostspire_pass'), true)
+  assert.equal(isStageUnlocked(state.campaign, 'sunken_monastery'), true)
+  assert.equal(isStageUnlocked(state.campaign, 'frostspire_pass'), false, 'Main story continues through Lantern Crypt')
   assert.equal(isStageUnlocked(state.campaign, 'cursed_vault'), false)
+
+  // Advancing the main story spine through Lantern Crypt unlocks Frostspire Pass + Catacombs side road (Whispering Barrow)
+  winStage('lantern_crypt')
+  assert.equal(isStageUnlocked(state.campaign, 'frostspire_pass'), true)
+  assert.equal(isStageUnlocked(state.campaign, 'whispering_barrow'), true)
+  assert.equal(isStageUnlocked(state.campaign, 'cursed_vault'), false, 'Cursed Vault follows Whispering Barrow sequentially')
 })
 
 test('Move+Attack in one click approaches optimal tile and executes Strike or Skill on arrival', () => {

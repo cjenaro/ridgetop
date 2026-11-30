@@ -781,8 +781,8 @@ test('Wave 8A QA regressions: Phoenix Grace forced-movement, OA/Counter/Pincer b
 
   // 4. Clearing a Dynamic World Event does not pollute anchor stage Mastery
   const evState = createInitialState(777)
-  evState.campaign.clearedStageIds.push(CHAPTERS[0].id)
-  evState.campaign.battlesWon = 1
+  evState.campaign.clearedStageIds.push('border_watch', 'miller_ford', 'sunken_bridge')
+  evState.campaign.battlesWon = 3
   let ambushId: string | null = null
   for (let i = 0; i < 12 && !ambushId; i++) {
     evState.campaign.battlesWon += 1

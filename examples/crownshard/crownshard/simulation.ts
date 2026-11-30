@@ -67,23 +67,27 @@ export type {
 } from './codex.ts'
 import {
   BOSS_REMATCH_REWARD_SCALE, EARLY_STANDARD_ONLY_STAGE_IDS,
+  MAIN_STORY_STAGE_IDS, WORLD_EVENTS_MIN_CLEARED_STAGES,
   areAdvancedBattleToolsUnlocked, areMutatorsUnlockedForStage, areSecondaryCurrenciesVisible,
-  buildBossRematchEnemies, getAllowedChallengeTiers, getCampaignWins, getUnlockedCampTabs,
+  areWorldEventsUnlocked, buildBossRematchEnemies, getAllowedChallengeTiers, getCampaignWins,
+  getUnlockedCampTabs, getWorldMapStageVisibility,
   isBossArchetypeId, isBossRematchSkirmish, isBulkSalvageUnlocked, isCampTabUnlocked,
-  isCampUnlocked, isCodexUnlocked, isGearTemperingUnlocked, isMasteryUnlocked,
-  isSquadBondsUnlocked, isStageBossEncounter, isWorldMapRevealed,
+  isCampUnlocked, isCodexUnlocked, isGearTemperingUnlocked, isMainStoryRoad, isMainStoryStage,
+  isMasteryUnlocked, isSquadBondsUnlocked, isStageBossEncounter, isWorldMapRevealed,
   shouldLaunchDirectlyIntoBattle1
 } from './progression-unlocks.ts'
 export {
   BOSS_REMATCH_REWARD_SCALE, EARLY_STANDARD_ONLY_STAGE_IDS,
+  MAIN_STORY_STAGE_IDS, WORLD_EVENTS_MIN_CLEARED_STAGES,
   areAdvancedBattleToolsUnlocked, areMutatorsUnlockedForStage, areSecondaryCurrenciesVisible,
-  buildBossRematchEnemies, getAllowedChallengeTiers, getCampaignWins, getUnlockedCampTabs,
+  areWorldEventsUnlocked, buildBossRematchEnemies, getAllowedChallengeTiers, getCampaignWins,
+  getUnlockedCampTabs, getWorldMapStageVisibility,
   isBossArchetypeId, isBossRematchSkirmish, isBulkSalvageUnlocked, isCampTabUnlocked,
-  isCampUnlocked, isCodexUnlocked, isGearTemperingUnlocked, isMasteryUnlocked,
-  isSquadBondsUnlocked, isStageBossEncounter, isWorldMapRevealed,
+  isCampUnlocked, isCodexUnlocked, isGearTemperingUnlocked, isMainStoryRoad, isMainStoryStage,
+  isMasteryUnlocked, isSquadBondsUnlocked, isStageBossEncounter, isWorldMapRevealed,
   shouldLaunchDirectlyIntoBattle1
 }
-export type { CampTabId } from './progression-unlocks.ts'
+export type { CampTabId, WorldMapStageVisibility } from './progression-unlocks.ts'
 import {
   COMBAT_LOG_ACCENT, COMBAT_LOG_CATEGORIES, MAX_COMBAT_LOG_ENTRIES, appendCombatLog,
   formatCombatLogLine, formatComboLog, formatDamageLog, formatHazardLog, formatHealLog,
@@ -655,6 +659,8 @@ export function getStageUnlockHint(stage: ChapterSpec): string {
 
 export function getNextRecommendedStage(campaign: CampaignState): ChapterSpec {
   const unlockedUnclear = PLAYABLE_CHAPTERS.filter(ch => isStageUnlocked(campaign, ch) && !isStageCleared(campaign, ch.id))
+  const mainStoryNext = unlockedUnclear.find(ch => isMainStoryStage(ch))
+  if (mainStoryNext) return mainStoryNext
   const storyNext = unlockedUnclear.find(ch => ch.kind === 'story' || ch.kind === 'boss')
   if (storyNext) return storyNext
   if (unlockedUnclear.length > 0) return unlockedUnclear[0]
@@ -672,7 +678,7 @@ export function computeSquadPower(campaign: CampaignState): number {
 
 export function maxSquadSize(campaign: CampaignState): number {
   const slot4Cleared = CHAPTERS.some(ch => ch.unlocksSlot4 && isStageCleared(campaign, ch.id))
-  return slot4Cleared || campaign.chaptersCleared >= 2 ? 4 : 3
+  return slot4Cleared || campaign.chaptersCleared >= 3 ? 4 : 3
 }
 
 export function getEquipmentByUid(campaign: CampaignState, uid: string | null): OwnedEquipCard | undefined {

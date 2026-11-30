@@ -133,19 +133,32 @@ function makeStateWithEventKind(kind: WorldEventKind): {
   throw new Error(`Could not spawn event kind ${kind}`)
 }
 
-test('Deterministic spawning along cleared roads only — zero spawns before clearing Stage 1', () => {
+test('Deterministic spawning along cleared roads only — gated behind the 3-battle opening spine', () => {
   const fresh = createInitialState(1337)
   assert.equal(fresh.campaign.clearedStageIds.length, 0)
   assert.deepEqual(getEligibleWorldEventRoads(fresh.campaign), [])
   const beforeClear = tickWorldMapEvents(fresh.campaign)
   assert.equal(beforeClear.spawned.length, 0)
-  assert.equal(fresh.campaign.worldEvents.length, 0, 'Zero events must spawn before Stage 1 is cleared')
+  assert.equal(fresh.campaign.worldEvents.length, 0, 'Zero events must spawn before opening spine is cleared')
 
-  // Win Stage 1 in an actual battle -> tickWorldMapEvents runs automatically on victory
+  // Win Stage 1 in an actual battle -> world events stay quiet during opening spine (< 3 cleared stages)
   startChapterBattle(fresh, 0, 0)
   winActiveBattle(fresh)
   assert.deepEqual(fresh.campaign.clearedStageIds, ['border_watch'])
   assert.equal(fresh.campaign.battlesWon, 1)
+  assert.equal(fresh.campaign.worldEvents.length, 0, 'Zero events must spawn after only 1 cleared stage')
+
+  // Win Stage 2 (Millers' Ford) -> still quiet at 2 cleared stages
+  startChapterBattle(fresh, CHAPTER_BY_ID.miller_ford.index, 0)
+  winActiveBattle(fresh)
+  assert.deepEqual(fresh.campaign.clearedStageIds, ['border_watch', 'miller_ford'])
+  assert.equal(fresh.campaign.worldEvents.length, 0, 'Zero events must spawn after only 2 cleared stages')
+
+  // Win Stage 3 (Sunken Bridge) -> world opens up and tickWorldMapEvents spawns road events automatically
+  startChapterBattle(fresh, CHAPTER_BY_ID.sunken_bridge.index, 0)
+  winActiveBattle(fresh)
+  assert.deepEqual(fresh.campaign.clearedStageIds, ['border_watch', 'miller_ford', 'sunken_bridge'])
+  assert.equal(fresh.campaign.battlesWon, 3)
   assert.ok(fresh.campaign.worldEvents.length >= 1 && fresh.campaign.worldEvents.length <= MAX_WORLD_EVENTS)
 
   const clearedSet = new Set(fresh.campaign.clearedStageIds)
@@ -167,8 +180,8 @@ test('Deterministic spawning along cleared roads only — zero spawns before cle
   // Exact determinism check for identical (seed, battlesWon, clearedStageIds)
   const a = createInitialState(9001)
   const b = createInitialState(9001)
-  a.campaign.clearedStageIds = ['border_watch', 'miller_ford']
-  b.campaign.clearedStageIds = ['border_watch', 'miller_ford']
+  a.campaign.clearedStageIds = ['border_watch', 'miller_ford', 'sunken_bridge']
+  b.campaign.clearedStageIds = ['border_watch', 'miller_ford', 'sunken_bridge']
   a.campaign.battlesWon = 4
   b.campaign.battlesWon = 4
   const seedBefore = a.campaign.seed

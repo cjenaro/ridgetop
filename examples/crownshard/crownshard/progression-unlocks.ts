@@ -18,6 +18,29 @@ import type {
 
 export type CampTabId = 'squad' | 'armory' | 'deck' | 'forge' | 'packs'
 
+export type WorldMapStageVisibility = 'active' | 'frontier' | 'hidden'
+
+/** Minimum cleared stages before dynamic World Map road events begin spawning. */
+export const WORLD_EVENTS_MIN_CLEARED_STAGES = 3
+
+/** Ordered main story spine (Act I through Endgame). All other nodes branch off as side roads. */
+export const MAIN_STORY_STAGE_IDS: readonly string[] = [
+  'border_watch',
+  'miller_ford',
+  'sunken_bridge',
+  'lantern_crypt',
+  'frostspire_pass',
+  'obsidian_gate',
+  'eclipse_throne',
+  'mirage_oasis',
+  'sunken_obelisk',
+  'dune_sovereign',
+  'tempest_spire',
+  'skybreak_bastion',
+  'obsidian_rift',
+  'first_sun_sanctum'
+]
+
 /** Reduced replay gold multiplier (60%) when re-battling a cleared boss stage as a boss-less skirmish. */
 export const BOSS_REMATCH_REWARD_SCALE = 0.6
 
@@ -60,6 +83,65 @@ export function isWorldMapRevealed(
   campaign: Pick<CampaignState, 'clearedStageIds'>
 ): boolean {
   return campaign.clearedStageIds.length >= 1
+}
+
+/** Dynamic World Map road events unlock once the 3-battle opening spine is cleared. */
+export function areWorldEventsUnlocked(
+  campaign: Pick<CampaignState, 'clearedStageIds'>
+): boolean {
+  return campaign.clearedStageIds.length >= WORLD_EVENTS_MIN_CLEARED_STAGES
+}
+
+/** True when a stage lies on the primary campaign story highway. */
+export function isMainStoryStage(stageOrId: string | ChapterSpec): boolean {
+  const id = typeof stageOrId === 'string' ? stageOrId : stageOrId.id
+  return MAIN_STORY_STAGE_IDS.includes(id)
+}
+
+/** True when a road edge connects two consecutive hubs on the main story highway. */
+export function isMainStoryRoad(fromStageId: string, toStageId: string): boolean {
+  return MAIN_STORY_STAGE_IDS.includes(fromStageId) && MAIN_STORY_STAGE_IDS.includes(toStageId)
+}
+
+function isStageUnlockedFromClearedIds(clearedStageIds: readonly string[], stage: ChapterSpec): boolean {
+  if (stage.comingSoon) return false
+  if (stage.requires.length === 0) return true
+  if (stage.unlockMode === 'any') {
+    return stage.requires.some(reqId => clearedStageIds.includes(reqId))
+  }
+  return stage.requires.every(reqId => clearedStageIds.includes(reqId))
+}
+
+/**
+ * Progressive World Map visibility:
+ * - `'active'`: cleared or currently unlocked stages
+ * - `'frontier'`: locked stages 1 hop beyond an unlocked/cleared stage (or currently selected)
+ * - `'hidden'`: distant locked stages kept off-radar until the campaign approaches them
+ */
+export function getWorldMapStageVisibility(
+  campaign: Pick<CampaignState, 'clearedStageIds' | 'selectedStageId'>,
+  stageOrId: string | ChapterSpec
+): WorldMapStageVisibility {
+  const stage = typeof stageOrId === 'string' ? CHAPTER_BY_ID[stageOrId] : stageOrId
+  if (!stage) return 'hidden'
+  const cleared = campaign.clearedStageIds
+  if (cleared.includes(stage.id) || isStageUnlockedFromClearedIds(cleared, stage)) {
+    return 'active'
+  }
+  if (campaign.selectedStageId === stage.id) {
+    return 'frontier'
+  }
+  if (stage.comingSoon) {
+    return 'hidden'
+  }
+  for (let i = 0; i < stage.requires.length; i++) {
+    const parent = CHAPTER_BY_ID[stage.requires[i]]
+    if (!parent) continue
+    if (cleared.includes(parent.id) || isStageUnlockedFromClearedIds(cleared, parent)) {
+      return 'frontier'
+    }
+  }
+  return 'hidden'
 }
 
 /** Camp unlocks after clearing Battle 1. */

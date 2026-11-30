@@ -1,4 +1,5 @@
 import { CHAPTERS, CHAPTER_BY_ID, WORLD_REGIONS } from './data.ts'
+import { isMainStoryRoad } from './progression-unlocks.ts'
 import type { ChapterSpec, LandmarkKind, WorldRegionId } from './types.ts'
 
 export type DioramaVec3 = [number, number, number]
@@ -169,6 +170,7 @@ export interface DioramaRoadSegment {
   readonly fromStageId: string
   readonly toStageId: string
   readonly isSeaRoute: boolean
+  readonly isStoryRoad: boolean
   readonly stones: readonly DioramaRoadStone[]
 }
 
@@ -1104,9 +1106,12 @@ export function buildDioramaRoadSegments(): readonly DioramaRoadSegment[] {
       const fromIsland = islandIndexAtNorm(from.mapX, from.mapY)
       const toIsland = islandIndexAtNorm(to.mapX, to.mapY)
       const isSeaRoute = fromIsland !== toIsland
+      const isStoryRoad = isMainStoryRoad(from.id, to.id)
 
-      // Compact disciplined stepping-stone count (2..4 stones per edge) to keep batch counts light
-      const stoneCount = clampNum(Math.round(dist * 0.72), 2, 4)
+      // Story highway uses denser, bolder stepping stones; side trails are slimmer and sparser
+      const stoneCount = isStoryRoad
+        ? clampNum(Math.round(dist * 0.88), 3, 5)
+        : clampNum(Math.round(dist * 0.62), 2, 4)
       const stones: DioramaRoadStone[] = []
       for (let s = 1; s <= stoneCount; s++) {
         const t = s / (stoneCount + 1)
@@ -1122,7 +1127,9 @@ export function buildDioramaRoadSegments(): readonly DioramaRoadSegment[] {
         stones.push({
           position: [sx, elev, sz],
           yaw,
-          scale: onOcean ? [0.22, 0.08, 0.34] : [0.28, 0.07, 0.38],
+          scale: onOcean
+            ? (isStoryRoad ? [0.26, 0.09, 0.40] : [0.20, 0.07, 0.30])
+            : (isStoryRoad ? [0.34, 0.08, 0.44] : [0.22, 0.06, 0.30]),
           isSea: onOcean || isSeaRoute
         })
       }
@@ -1131,6 +1138,7 @@ export function buildDioramaRoadSegments(): readonly DioramaRoadSegment[] {
         fromStageId: from.id,
         toStageId: to.id,
         isSeaRoute,
+        isStoryRoad,
         stones
       })
     }

@@ -1,3 +1,4 @@
+import { areWorldEventsUnlocked } from './progression-unlocks.ts'
 import {
   CHAPTERS,
   CHAPTER_BY_ID,
@@ -574,7 +575,7 @@ export function tickWorldMapEvents(campaign: CampaignState): WorldEventTickResul
   campaign.worldEvents = surviving
 
   const spawned: WorldMapEvent[] = []
-  if (campaign.clearedStageIds.length < 1 || campaign.worldEvents.length >= MAX_WORLD_EVENTS) {
+  if (!areWorldEventsUnlocked(campaign) || campaign.worldEvents.length >= MAX_WORLD_EVENTS) {
     return { expiredIds, spawned, active: campaign.worldEvents }
   }
 

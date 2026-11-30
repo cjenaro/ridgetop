@@ -763,6 +763,7 @@ export interface WorldMap3DRenderOpts {
   readonly recommendedStageId?: string
   readonly clearedIds: ReadonlySet<string>
   readonly unlockedIds: ReadonlySet<string>
+  readonly visibleStageIds?: ReadonlySet<string>
   readonly mastered3StarIds?: ReadonlySet<string>
   readonly selectedEventId?: string | null
   readonly events?: readonly WorldMapEvent[]
@@ -773,7 +774,8 @@ const C_WM_OCEAN_BASIN = color('1e4d70')
 const C_WM_WOOD_DARK = color('3b2316')
 const C_WM_WOOD_RIM = color('6e4226')
 const C_WM_BRASS = color('d9ab48')
-const C_WM_ROAD_LAND = color('d1bc96')
+const C_WM_ROAD_STORY = color('e8c470')
+const C_WM_ROAD_LAND = color('b8a98e')
 const C_WM_ROAD_SEA = color('85d4f5')
 const C_WM_PIN_SELECTED = color('ffe870')
 const C_WM_PIN_FRONTIER = color('ffbe3b')
@@ -825,7 +827,7 @@ function buildWorldMapDioramaBatches(): InstanceBatch[] {
   const caps = instances(tileCapMesh, 260)
   const bases = instances(tileBaseMesh, 16)
   const bevels = instances(softBevel, 80)
-  const crisps = instances(crispBevel, 180)
+  const crisps = instances(crispBevel, 240)
   const cones = instances(smoothCone, 76)
   const cyls = instances(smoothCyl, 48)
   const arches = instances(archProp, 20)
@@ -973,7 +975,7 @@ function buildWorldMapDioramaBatches(): InstanceBatch[] {
     addStageArchitecture(landmarks.stages[i])
   }
 
-  // 5. Road cobblestone stepping stones along the stage dependency graph
+  // 5. Road cobblestone stepping stones along the stage dependency graph (golden highway vs side trails)
   for (let i = 0; i < roads.length; i++) {
     const seg = roads[i]
     for (let j = 0; j < seg.stones.length; j++) {
@@ -982,8 +984,8 @@ function buildWorldMapDioramaBatches(): InstanceBatch[] {
         stone.position,
         stone.scale,
         stone.yaw,
-        stone.isSea ? C_WM_ROAD_SEA : C_WM_ROAD_LAND,
-        stone.isSea ? 0.48 : 0.08
+        stone.isSea ? C_WM_ROAD_SEA : seg.isStoryRoad ? C_WM_ROAD_STORY : C_WM_ROAD_LAND,
+        stone.isSea ? 0.48 : seg.isStoryRoad ? 0.24 : 0.06
       )
     }
   }
@@ -3876,6 +3878,7 @@ export function createCrownshardScene(renderer: LowPolyRenderer) {
       const ch = CHAPTERS[i]
       const lm = landmarks.stages[i]
       if (!lm) continue
+      if (opts.visibleStageIds && !opts.visibleStageIds.has(ch.id)) continue
       const [sx, sy, sz] = lm.position
       const unlocked = opts.unlockedIds.has(ch.id)
       const cleared = opts.clearedIds.has(ch.id)

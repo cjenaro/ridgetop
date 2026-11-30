@@ -8883,6 +8883,8 @@ export function drawWorldMapNode(
     compact?: boolean
     showLabel?: boolean
     zoom?: number
+    isNextStory?: boolean
+    isSideQuest?: boolean
   },
   st: CanvasWidgetDrawState
 ) {
@@ -8918,17 +8920,25 @@ export function drawWorldMapNode(
 
   ctx.save()
 
-  // Pulsing beacon halo on unlocked frontier nodes & selected node
+  // Pulsing beacon halo on unlocked frontier nodes & selected node (golden for main story, calmer sky-teal for side roads)
   if (frontier || opts.selected) {
-    const pulse = 1 + Math.sin(opts.time * 4.5 + stage.index) * 0.12
+    const isSide = Boolean(opts.isSideQuest) && !opts.isNextStory
+    const pulseAmp = isSide ? 0.06 : 0.12
+    const pulse = 1 + Math.sin(opts.time * (isSide ? 3.2 : 4.5) + stage.index) * pulseAmp
     ctx.beginPath()
-    ctx.arc(cx, cy, (r + 7.5) * pulse, 0, Math.PI * 2)
+    ctx.arc(cx, cy, (r + (isSide ? 5.5 : 7.5)) * pulse, 0, Math.PI * 2)
     ctx.fillStyle = opts.selected
       ? 'rgba(255, 232, 128, 0.36)'
-      : stage.kind === 'boss' ? 'rgba(255, 82, 102, 0.28)' : 'rgba(255, 200, 59, 0.26)'
+      : isSide
+        ? 'rgba(110, 210, 240, 0.20)'
+        : stage.kind === 'boss' ? 'rgba(255, 82, 102, 0.28)' : 'rgba(255, 200, 59, 0.28)'
     ctx.fill()
-    ctx.strokeStyle = opts.selected ? COLOR.accentHi : frontier ? COLOR.accent : biomeCol.ring
-    ctx.lineWidth = opts.selected ? 2.6 : 1.8
+    ctx.strokeStyle = opts.selected
+      ? COLOR.accentHi
+      : isSide
+        ? '#73c9e8'
+        : frontier ? COLOR.accent : biomeCol.ring
+    ctx.lineWidth = opts.selected ? 2.6 : isSide ? 1.5 : 2.0
     ctx.stroke()
   }
 

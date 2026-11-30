@@ -194,10 +194,17 @@ test('Oakhaven Guild Exchange enforces unlock gating, Guild Patron 20% discount,
   const lockedRes = buyOakhavenDeal(state, 'dust_satchel')
   assert.equal(lockedRes.ok, false)
 
-  // Clearing Border Watch unlocks Oakhaven City & Guild Exchange at base prices (no Patron discount yet)
-  state.campaign.clearedStageIds.push('border_watch')
-  state.campaign.chaptersCleared = 1
-  state.campaign.battlesWon = 1
+  // Locked during the 3-battle opening spine (Border Watch -> Millers' Ford -> Sunken Bridge)
+  state.campaign.clearedStageIds.push('border_watch', 'miller_ford')
+  state.campaign.chaptersCleared = 2
+  state.campaign.battlesWon = 2
+  assert.equal(isStageUnlocked(state.campaign, OAKHAVEN_STAGE_ID), false)
+  assert.equal(isOakhavenExchangeUnlocked(state.campaign), false)
+
+  // Clearing Sunken Bridge (Battle 3) opens Oakhaven City & Guild Exchange at base prices (no Patron discount yet)
+  state.campaign.clearedStageIds.push('sunken_bridge')
+  state.campaign.chaptersCleared = 3
+  state.campaign.battlesWon = 3
   assert.equal(isStageUnlocked(state.campaign, OAKHAVEN_STAGE_ID), true)
   assert.equal(isOakhavenExchangeUnlocked(state.campaign), true)
   assert.equal(hasOakhavenPatronDiscount(state.campaign), false)

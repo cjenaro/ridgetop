@@ -16,21 +16,26 @@ import {
   areAdvancedBattleToolsUnlocked,
   areMutatorsUnlockedForStage,
   areSecondaryCurrenciesVisible,
+  areWorldEventsUnlocked,
   buildBossRematchEnemies,
   getAllowedChallengeTiers,
   getUnlockedCampTabs,
+  getWorldMapStageVisibility,
   isBossRematchSkirmish,
   isBulkSalvageUnlocked,
   isCampTabUnlocked,
   isCampUnlocked,
   isCodexUnlocked,
   isGearTemperingUnlocked,
+  isMainStoryRoad,
+  isMainStoryStage,
   isMasteryUnlocked,
   isSquadBondsUnlocked,
   isStageBossEncounter,
   isWorldMapRevealed,
   shouldLaunchDirectlyIntoBattle1
 } from '../examples/crownshard/crownshard/progression-unlocks.ts'
+import { buildDioramaRoadSegments } from '../examples/crownshard/crownshard/world-map-3d.ts'
 import {
   createInitialState,
   refreshHighlights,
@@ -294,6 +299,61 @@ test('Codex Hero and Gear discovery masking unlocks by ownership, starter status
   // Bulk helpers return all entries with discovered/masked flags
   assert.equal(getHeroCodexEntries(state.campaign).length, 8)
   assert.ok(getEquipCodexEntries(state.campaign).every(e => typeof e.discovered === 'boolean' && e.masked === !e.discovered))
+})
+
+test('main story spine, progressive world map visibility, world event gating, and story road hierarchy', () => {
+  const state = createInitialState(7711)
+  const c = state.campaign
+
+  // World events stay gated until 3 cleared stages
+  assert.equal(areWorldEventsUnlocked(c), false)
+  c.clearedStageIds = ['border_watch']
+  assert.equal(areWorldEventsUnlocked(c), false)
+
+  // After Battle 1: only border_watch & miller_ford are active, sunken_bridge is 1-hop frontier, distant nodes hidden
+  assert.equal(getWorldMapStageVisibility(c, 'border_watch'), 'active')
+  assert.equal(getWorldMapStageVisibility(c, 'miller_ford'), 'active')
+  assert.equal(getWorldMapStageVisibility(c, 'sunken_bridge'), 'frontier')
+  assert.equal(getWorldMapStageVisibility(c, 'oakhaven_market'), 'hidden')
+  assert.equal(getWorldMapStageVisibility(c, 'briar_hollow'), 'hidden')
+  assert.equal(getWorldMapStageVisibility(c, 'eclipse_throne'), 'hidden')
+
+  // After Battle 2: still linear, world events still gated
+  c.clearedStageIds = ['border_watch', 'miller_ford']
+  assert.equal(areWorldEventsUnlocked(c), false)
+  assert.equal(getWorldMapStageVisibility(c, 'sunken_bridge'), 'active')
+  assert.equal(getWorldMapStageVisibility(c, 'lantern_crypt'), 'frontier')
+  assert.equal(getWorldMapStageVisibility(c, 'oakhaven_market'), 'frontier')
+  assert.equal(getWorldMapStageVisibility(c, 'briar_hollow'), 'frontier')
+  assert.equal(getWorldMapStageVisibility(c, 'frostspire_pass'), 'hidden')
+
+  // After Battle 3 (Sunken Bridge): world opens up — 1 story node + 2 side roads active + world events unlock
+  c.clearedStageIds = ['border_watch', 'miller_ford', 'sunken_bridge']
+  assert.equal(areWorldEventsUnlocked(c), true)
+  assert.equal(getWorldMapStageVisibility(c, 'lantern_crypt'), 'active')
+  assert.equal(getWorldMapStageVisibility(c, 'oakhaven_market'), 'active')
+  assert.equal(getWorldMapStageVisibility(c, 'briar_hollow'), 'active')
+  assert.equal(getWorldMapStageVisibility(c, 'sunwell_glade'), 'frontier')
+  assert.equal(getWorldMapStageVisibility(c, 'frostspire_pass'), 'frontier')
+  assert.equal(getWorldMapStageVisibility(c, 'eclipse_throne'), 'hidden')
+
+  // Main story spine vs side road classification
+  assert.equal(isMainStoryStage('border_watch'), true)
+  assert.equal(isMainStoryStage('miller_ford'), true)
+  assert.equal(isMainStoryStage('sunken_bridge'), true)
+  assert.equal(isMainStoryStage('lantern_crypt'), true)
+  assert.equal(isMainStoryStage('oakhaven_market'), false)
+  assert.equal(isMainStoryStage('briar_hollow'), false)
+  assert.equal(isMainStoryRoad('border_watch', 'miller_ford'), true)
+  assert.equal(isMainStoryRoad('miller_ford', 'sunken_bridge'), true)
+  assert.equal(isMainStoryRoad('sunken_bridge', 'oakhaven_market'), false)
+
+  // Diorama road segments tag story highway vs side trails
+  const roads = buildDioramaRoadSegments()
+  const storySeg = roads.find(r => r.fromStageId === 'border_watch' && r.toStageId === 'miller_ford')
+  const sideSeg = roads.find(r => r.fromStageId === 'sunken_bridge' && r.toStageId === 'briar_hollow')
+  assert.ok(storySeg && storySeg.isStoryRoad === true, 'border_watch -> miller_ford must be a main story road')
+  assert.ok(sideSeg && sideSeg.isStoryRoad === false, 'sunken_bridge -> briar_hollow must be a side road')
 })
 
 test('progression-unlocks.ts is browser-global-free and compiles cleanly via compileTsToGd', () => {

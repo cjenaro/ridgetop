@@ -44,8 +44,8 @@ import {
   getBestiaryEntries, getChapterObjectiveSummary, getClaimableMasteryMilestones, getCodexProgress, getCoverHp, getCraftableEquipment, getCraftableHeroes, getCrownlessDeepFloorSpec, getEffectiveHeroSkill, getEffectiveHeroTitle, getEquipCodexEntries, getEquipCompatibilityReason, getEquipCraftCost, getEquipEffect, getEquipFamily,
   getEquipShortLockLabel, getEquipUpgradePreview, getEquipmentByUid, getHeroActiveGearSetIds, getHeroByUid, getHeroCodexEntries, getHeroCraftCost, getHeroEquipFamily, getHeroEquipFamilyMeta, getHeroGearSetProgress, getHeroPassive, getHeroSalvageShards,
   getHeroSkill, getHeroSubSpecOptions, getHighestClearedStageTier, getMaxCombatLogScroll, getMaxLivingBossPhase, getMaxMasteryStars, getMaxSelectableCrownlessDeepFloor, getMergeCandidates, getNextMasteryMilestone, getNextRecommendedStage, getOakhavenExchangeOffers, getObjectiveProgressText, getPackPityStatus,
-  getSelectedCrownlessDeepFloor, getSquadBondSummary, getStageMasteryChestReward, getStageMasteryObjectives, getStageMasteryRecord, getStageUnlockHint, getTacticByUid, getTelegraphsAtCell, getTotalBondRanks, getTotalMasteryStars, getUnitByUid, getUpgradedEquipSalvageYield, getWorldMapEventById, hasClaimedStageMasteryChest, hasMaxedHero, hasOakhavenPatronDiscount, heroLevelProgress, isChestClaimed,
-  isCrownlessDeepStage, isDeployTile, isDestructibleCover, isEndlessBossWave, isEndlessUnlocked, isEnemyShrouded, isOakhavenExchangeUnlocked, isStageCleared, isStageUnlocked, loadSave, maxSquadSize, mergeHero,
+  getSelectedCrownlessDeepFloor, getSquadBondSummary, getStageMasteryChestReward, getStageMasteryObjectives, getStageMasteryRecord, getStageUnlockHint, getTacticByUid, getTelegraphsAtCell, getTotalBondRanks, getTotalMasteryStars, getUnitByUid, getUpgradedEquipSalvageYield, getWorldMapEventById, getWorldMapStageVisibility, hasClaimedStageMasteryChest, hasMaxedHero, hasOakhavenPatronDiscount, heroLevelProgress, isChestClaimed,
+  isCrownlessDeepStage, isDeployTile, isDestructibleCover, isEndlessBossWave, isEndlessUnlocked, isEnemyShrouded, isMainStoryStage, isOakhavenExchangeUnlocked, isStageCleared, isStageUnlocked, loadSave, maxSquadSize, mergeHero,
   moveDeployUnit, needsSubSpecChoice, normalizeEquipUpgradeLevel, persistSave, previewBulkSalvageCommonDupes, previewPathOpportunityAttacks,
   previewTurnOrderAfterAction, previewWaitFacing, resetDiscoveryTips, resolveBattleAtmosphere, resolveStageChallenge, restoreBattleState, rotateDeployUnit, salvageEquipCard,
   salvageHeroCard, selectEndlessWaveStage, selectHeroByUid, selectHeroSubSpec, selectTile, serializeBattleState, setActionCameraEnabled, setAutoBattle, setBattleSpeed,
@@ -3070,9 +3070,13 @@ async function start() {
       selectedWorldEventId = null
     }
 
-    // Project all 33 continent landmarks directly onto their live 3D banner pins!
+    // Project visible continent landmarks (active + 1-hop frontier) onto their live 3D banner pins!
+    const visibleRegions = new Set<string>()
     const mapNodeEntries: { readonly node: LayoutNode; readonly cx: number; readonly cy: number; readonly zOrder: number }[] = []
     for (const stage of CHAPTERS) {
+      const visibility = getWorldMapStageVisibility(camp, stage)
+      if (visibility === 'hidden') continue
+      visibleRegions.add(stage.region)
       const pt = scene.projectWorldMapPoint(stage.mapX, stage.mapY, worldMap3DCam, w, h, 0.52)
       if (!pt) continue
       const left = Math.round(pt.x - nodeW / 2)
@@ -3081,11 +3085,13 @@ async function start() {
       const unlocked = unlockedSet.has(stage.id)
       const cleared = clearedSet.has(stage.id)
       const isSel = !selectedEvent && selected.id === stage.id
+      const isNextStory = unlocked && !cleared && isMainStoryStage(stage)
+      const isSideQuest = unlocked && !cleared && !isMainStoryStage(stage)
       const nodeMastery = cleared ? getStageMasteryRecord(camp, stage.id) : null
       const nodeChestReady = cleared && canClaimStageMasteryChest(camp, stage.id)
       const z = worldMap3DCam.zoom
       const showLabel = isSel || (unlocked && !cleared) || (unlocked && z >= 1.12) || z >= 1.42
-      const zOrder = isSel ? 3 : (unlocked && !cleared) ? 2 : unlocked ? 1 : 0
+      const zOrder = isSel ? 4 : isNextStory ? 3 : (unlocked && !cleared) ? 2 : unlocked ? 1 : 0
       mapNodeEntries.push({
         cx: pt.x,
         cy: pt.y,
@@ -3122,7 +3128,9 @@ async function start() {
               time: worldMapTime,
               compact: compactMap,
               showLabel,
-              zoom: z
+              zoom: z,
+              isNextStory,
+              isSideQuest
             },
             st
           )
@@ -4556,6 +4564,7 @@ async function start() {
 
     const regionBanners: ProjectedRegionBanner[] = []
     for (const reg of buildDioramaLandmarks().regions) {
+      if (!visibleRegions.has(reg.region)) continue
       const rp = scene.projectWorldMapPoint(reg.mapX, reg.mapY, worldMap3DCam, w, h, 0.95)
       if (!rp) continue
       regionBanners.push({
@@ -11648,6 +11657,9 @@ async function start() {
       if (screen === 'world' && !state.battle) {
         const clearedIds = new Set(state.campaign.clearedStageIds)
         const unlockedIds = new Set(CHAPTERS.filter(ch => isStageUnlocked(state.campaign, ch)).map(ch => ch.id))
+        const visibleStageIds = new Set(
+          CHAPTERS.filter(ch => getWorldMapStageVisibility(state.campaign, ch) !== 'hidden').map(ch => ch.id)
+        )
         const mastered3StarIds = new Set<string>()
         for (const id of state.campaign.clearedStageIds) {
           const rec = getStageMasteryRecord(state.campaign, id)
@@ -11662,6 +11674,7 @@ async function start() {
           recommendedStageId: getNextRecommendedStage(state.campaign).id,
           clearedIds,
           unlockedIds,
+          visibleStageIds,
           mastered3StarIds,
           selectedEventId: selectedWorldEventId,
           events: state.campaign.worldEvents
