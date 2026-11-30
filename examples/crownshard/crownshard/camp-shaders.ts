@@ -23,6 +23,12 @@ float hash21(vec2 p) {
   return fract(p.x * p.y);
 }
 
+vec3 hash23(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+  p3 += dot(p3, p3.yxz + 33.33);
+  return fract((p3.xxy + p3.yzz) * p3.zyx);
+}
+
 float valueNoise(vec2 p) {
   vec2 i = floor(p);
   vec2 f = fract(p);
@@ -114,15 +120,24 @@ void main() {
   float totalCloud = SAT(mask1 * 0.55 + mask2 * 0.35);
   sky = mix(sky, cloudCol, totalCloud * (1.0 - 0.30 * uArmoryDim));
 
-  // Faint twinkling stars in the upper zenith, occluded by clouds
-  vec2 starCell = floor(p * 42.0);
-  vec2 starLocal = fract(p * 42.0) - 0.5;
-  float starSeed = hash21(starCell);
-  float starPresence = step(0.982, starSeed);
-  float starTwinkle = 0.55 + 0.45 * sin(uTime * (1.6 + starSeed * 3.0) + starSeed * 40.0);
-  float starDot = exp(-dot(starLocal, starLocal) * 48.0) * starPresence * starTwinkle;
+  // Faint twinkling stars in the upper zenith, occluded by clouds.
+  // Use independent hash channels so presence (>0.982) does not correlate with phase, speed, or jitter.
+  vec2 starGrid = p * 42.0;
+  vec2 starCell = floor(starGrid);
+  vec3 starRand = hash23(starCell);
+  vec3 starJitter = hash23(starCell + vec2(19.37, 47.13));
+  vec2 starOffset = (starJitter.xy - 0.5) * 0.65;
+  vec2 starLocal = fract(starGrid) - 0.5 - starOffset;
+  float starPresence = step(0.980, starRand.x);
+  float starPhase = starRand.y * 6.2831853;
+  float starSpeed = 0.7 + starRand.z * 2.9;
+  float starTwinkle = 0.52 + 0.30 * sin(uTime * starSpeed + starPhase)
+    + 0.18 * sin(uTime * (starSpeed * 1.73) + starJitter.z * 6.2831853);
+  float starRadius = mix(36.0, 72.0, starJitter.z);
+  float starDot = exp(-dot(starLocal, starLocal) * starRadius) * starPresence * starTwinkle;
   float starMask = smoothstep(0.35, 0.82, skyY) * (1.0 - totalCloud * 0.85);
-  sky += vec3(0.88, 0.93, 1.0) * starDot * starMask * 0.75;
+  vec3 starTint = mix(vec3(0.80, 0.89, 1.0), vec3(1.0, 0.94, 0.82), starRand.y);
+  sky += starTint * starDot * starMask * 0.82;
 
   // Distant silhouettes: far misty ridge + closer pine-toned mountain range
   float farRidge = horizon + 0.04 + ridgeHeight(p.x, 1.4, 2.1) * 0.18;
