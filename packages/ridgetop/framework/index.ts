@@ -1,4 +1,13 @@
 export * from './low-poly.ts'
+export {
+  bakeShaderPixels, bakeShaderSheet, composeGlslSources, createShader,
+  GlslTranspileError, reflectGlslShader, transpileGlslShader
+} from './shaders.ts'
+export type {
+  BakedShaderPixels, BakeShaderOptions, CompiledShaderResult, ProceduralShader,
+  ProceduralShaderOptions, ShaderMode, ShaderReflection, ShaderTarget,
+  ShaderUniformInfo, ShaderUniformType, ShaderUniformValue
+} from './shaders.ts'
 export { fixedLoop, STEP } from './loop.ts'
 export { connectRoom } from './room-client.ts'
 export { createRng, nextRandom } from './rng.ts'

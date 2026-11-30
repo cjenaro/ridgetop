@@ -1,5 +1,49 @@
-import type { Backend, Vec3 } from 'ridgetop'
-import { box, color, createLowPolyRenderer, instances, multiply, octahedron, orthographic, view } from 'ridgetop'
+import type { Backend, ProceduralShader, Vec3 } from 'ridgetop'
+import { box, color, createLowPolyRenderer, createShader, instances, multiply, octahedron, orthographic, view } from 'ridgetop'
+
+const BENCH_BACKDROP_GLSL = `#version 300 es
+precision highp float;
+uniform vec2 uResolution;
+uniform float uTime;
+uniform vec3 uSunDir;
+out vec4 fragColor;
+float hash21(vec2 p) {
+  p = fract(p * vec2(123.34, 456.21));
+  p += dot(p, p + 45.32);
+  return fract(p.x * p.y);
+}
+float noise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x),
+    mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x),
+    f.y
+  );
+}
+void main() {
+  vec2 uv = gl_FragCoord.xy / uResolution;
+  float n = noise(uv * 5.0 + vec2(uTime * 0.15, 0.0)) * 0.6 + noise(uv * 11.0 - vec2(uTime * 0.08, 0.0)) * 0.4;
+  vec3 sky = mix(vec3(0.08, 0.16, 0.28), vec3(0.24, 0.48, 0.72), clamp(uv.y, 0.0, 1.0));
+  vec3 col = mix(sky, vec3(0.92, 0.95, 1.0), smoothstep(0.55, 0.85, n) * 0.45);
+  fragColor = vec4(col, 1.0);
+}
+`
+
+const BENCH_POST_GLSL = `#version 300 es
+precision highp float;
+uniform vec2 uResolution;
+uniform sampler2D uScene;
+out vec4 fragColor;
+void main() {
+  vec2 uv = gl_FragCoord.xy / uResolution;
+  vec4 src = texture(uScene, uv);
+  float d = length(uv - 0.5);
+  float vig = smoothstep(0.95, 0.25, d);
+  fragColor = vec4(src.rgb * (0.8 + 0.2 * vig), src.a);
+}
+`
 
 const width = 960
 const height = 540
@@ -44,8 +88,18 @@ config.addEventListener('submit', async event => {
   canvas.style.maxWidth = 'none'
   requireElement('#viewport').replaceChildren(canvas)
   let renderer
+  let benchBackdrop: ProceduralShader | undefined
+  let benchPost: ProceduralShader | undefined
   try {
     renderer = await createLowPolyRenderer(canvas, { backend, pixelRatio: 1 })
+    if (workload === 'backdrop' || workload === 'post') {
+      benchBackdrop = createShader({ source: BENCH_BACKDROP_GLSL, resolutionScale: 0.5, fallbackColor: clear, label: 'bench-sky' })
+      renderer.setBackdrop(benchBackdrop)
+    }
+    if (workload === 'post') {
+      benchPost = createShader({ source: BENCH_POST_GLSL, mode: 'post', label: 'bench-vignette' })
+      renderer.setPostProcess(benchPost)
+    }
     const name = renderer.name
     const batches = [instances(box, count / 2), instances(octahedron, count / 2)]
     const columns = Math.ceil(Math.sqrt(count))
@@ -97,6 +151,8 @@ config.addEventListener('submit', async event => {
   } catch (error) {
     result.textContent = error.message
   } finally {
+    benchBackdrop?.dispose()
+    benchPost?.dispose()
     renderer?.dispose()
     runButton.disabled = false
   }

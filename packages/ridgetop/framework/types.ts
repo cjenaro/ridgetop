@@ -1,3 +1,5 @@
+import type { ProceduralShader } from './shaders.ts'
+
 export type Vec3 = readonly [number, number, number]
 
 export type Quaternion = readonly [number, number, number, number]
@@ -115,6 +117,10 @@ export interface LowPolyRenderer {
   render(matrix: Matrix, batches: Iterable<InstanceBatch>, clear?: Color): Readonly<RenderStats>
   /** Update directional light, ambient, light tint, distance fog, and up to 4 point lights at runtime without rebuilding batches. */
   setLighting(lighting: LightingOptions): void
+  /** Set or clear a procedural GLSL backdrop shader rendered behind 3D geometry (supports `resolutionScale` and `fps` throttling). */
+  setBackdrop(shader: ProceduralShader | null): void
+  /** Set or clear one or more screen-space post-processing GLSL shaders sampling `uScene`. */
+  setPostProcess(shaders: ProceduralShader | readonly ProceduralShader[] | null): void
   release(batch: InstanceBatch): void
   releaseMesh(mesh: Mesh): void
   dispose(): void
@@ -285,6 +291,8 @@ export interface MeshBackend {
     alphaBatchesSorted?: boolean
   ): void
   setLighting?(light: LightingInput): void
+  setBackdrop?(shader: ProceduralShader | null): void
+  setPostProcess?(shaders: readonly ProceduralShader[]): void
   release(batch: InstanceBatch): void
   releaseMesh(mesh: Mesh): void
   dispose(): void

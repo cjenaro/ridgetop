@@ -1,3 +1,4 @@
+import type { ProceduralShader } from './shaders.ts'
 import type {
   Backend, Color, InstanceBatch, LightingOptions, LowPolyRenderer, Matrix, MeshBackend,
   ProjectedShadowOptions, ShadowBatch, ShadowBatchOptions, ShadowCasterOptions,
@@ -60,6 +61,8 @@ export async function createLowPolyRenderer(canvas: HTMLCanvasElement,
     if (!initial && backend === 'webgl2') throw new Error('WebGL 2 is unavailable')
   }
   let active: MeshBackend = initial ?? canvasMeshes(canvas, lightingState, { depthTest: canvasDepth })
+  let activeBackdrop: ProceduralShader | null = null
+  let activePostProcess: readonly ProceduralShader[] = []
 
   function watch(current: MeshBackend) {
     current.lost?.then(() => {
@@ -72,6 +75,8 @@ export async function createLowPolyRenderer(canvas: HTMLCanvasElement,
         catch { replaceCanvas() }
       }
       active = next ?? canvasMeshes(canvas, lightingState, { depthTest: canvasDepth })
+      if (activeBackdrop) active.setBackdrop?.(activeBackdrop)
+      if (activePostProcess.length > 0) active.setPostProcess?.(activePostProcess)
       watch(active)
     })
   }
@@ -113,6 +118,16 @@ export async function createLowPolyRenderer(canvas: HTMLCanvasElement,
       if (disposed) return
       lightingState.update(next)
       active.setLighting?.(lightingState)
+    },
+    setBackdrop(shader: ProceduralShader | null) {
+      if (disposed) return
+      activeBackdrop = shader
+      active.setBackdrop?.(shader)
+    },
+    setPostProcess(shaders: ProceduralShader | readonly ProceduralShader[] | null) {
+      if (disposed) return
+      activePostProcess = !shaders ? [] : Array.isArray(shaders) ? shaders.slice() : [shaders]
+      active.setPostProcess?.(activePostProcess)
     },
     release(batch) { active.release(batch) },
     releaseMesh(mesh) { active.releaseMesh(mesh) },

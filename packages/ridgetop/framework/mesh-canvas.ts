@@ -1,4 +1,7 @@
 import type { BlendMode, InstanceBatch, LightingInput, Matrix, MeshBackend, PreparedLighting } from './types.ts'
+import type { ProceduralShader } from './shaders.ts'
+import { applyGlShaderUniforms, isWebGL2Context } from './shaders.ts'
+import { FULLSCREEN_GLSL_VERTEX } from './glsl-transpile.ts'
 import { INSTANCE_SIZE } from './instances.ts'
 import { createCameraTracker, normalizeLighting } from './renderer.ts'
 
@@ -541,12 +544,120 @@ export function canvasMeshes(canvas: HTMLCanvasElement, initialLight: LightingIn
   const polygons: Face[] = []
   let target: ReturnType<typeof depthTarget>
   let image: ImageData
+  let backdropShader: ProceduralShader | null = null
+  let backdropCanvas: HTMLCanvasElement | OffscreenCanvas | null = null
+  let backdropGl: WebGL2RenderingContext | null = null
+  let backdropProgram: WebGLProgram | null = null
+  let backdropVao: WebGLVertexArrayObject | null = null
+  let backdropCompiledId = -1
+  let backdropLastDrawMs = -1e9
+  let backdropLastRevision = -1
+  let backdropUnavailable = false
+  const failedBackdropIds = new Set<number>()
+  const shaderStartMs = typeof performance !== 'undefined' ? performance.now() : Date.now()
+
+  function renderCanvasBackdrop(shader: ProceduralShader, w: number, h: number): boolean {
+    if (backdropUnavailable || shader.disposed || failedBackdropIds.has(shader.id)) return false
+    const bw = Math.min(4096, Math.max(1, Math.round(w * shader.resolutionScale)))
+    const bh = Math.min(4096, Math.max(1, Math.round(h * shader.resolutionScale)))
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now()
+    const intervalMs = shader.fps === 0 ? Infinity : shader.fps !== undefined ? 1000 / shader.fps : 0
+    if (!backdropCanvas) {
+      const glOpts = { alpha: false, antialias: false, preserveDrawingBuffer: true }
+      let rawGl: unknown = null
+      if (typeof OffscreenCanvas !== 'undefined') {
+        const off = new OffscreenCanvas(bw, bh)
+        backdropCanvas = off
+        rawGl = off.getContext('webgl2', glOpts)
+      } else if (typeof document !== 'undefined') {
+        const el = document.createElement('canvas')
+        el.width = bw
+        el.height = bh
+        backdropCanvas = el
+        rawGl = el.getContext('webgl2', glOpts)
+      } else {
+        backdropUnavailable = true
+        return false
+      }
+      if (!isWebGL2Context(rawGl)) {
+        backdropUnavailable = true
+        return false
+      }
+      backdropGl = rawGl
+      backdropVao = backdropGl.createVertexArray()
+    }
+    const gl = backdropGl
+    if (!gl) return false
+    const resized = backdropCanvas.width !== bw || backdropCanvas.height !== bh
+    if (resized) {
+      backdropCanvas.width = bw
+      backdropCanvas.height = bh
+    }
+    if (backdropCompiledId !== shader.id) {
+      if (backdropProgram) { gl.deleteProgram(backdropProgram); backdropProgram = null }
+      try {
+        const compiled = shader.compile('glsl')
+        const prog = gl.createProgram()
+        const vs = gl.createShader(gl.VERTEX_SHADER)
+        const fs = gl.createShader(gl.FRAGMENT_SHADER)
+        if (!prog || !vs || !fs) throw new Error('Could not allocate WebGL 2 shader')
+        gl.shaderSource(vs, FULLSCREEN_GLSL_VERTEX)
+        gl.compileShader(vs)
+        gl.shaderSource(fs, compiled.fragment)
+        gl.compileShader(fs)
+        if (!gl.getShaderParameter(vs, gl.COMPILE_STATUS) || !gl.getShaderParameter(fs, gl.COMPILE_STATUS)) {
+          gl.deleteShader(vs); gl.deleteShader(fs); gl.deleteProgram(prog)
+          throw new Error('Backdrop GLSL compile error')
+        }
+        gl.attachShader(prog, vs); gl.attachShader(prog, fs)
+        gl.deleteShader(vs); gl.deleteShader(fs)
+        gl.linkProgram(prog)
+        if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+          gl.deleteProgram(prog)
+          throw new Error('Backdrop GLSL link error')
+        }
+        backdropProgram = prog
+        backdropCompiledId = shader.id
+        backdropLastDrawMs = -1e9
+      } catch {
+        failedBackdropIds.add(shader.id)
+        return false
+      }
+    }
+    const shouldRender = resized ||
+      backdropLastRevision !== shader.uniformRevision ||
+      (nowMs - backdropLastDrawMs) >= intervalMs
+    if (shouldRender && backdropProgram) {
+      gl.viewport(0, 0, bw, bh)
+      gl.useProgram(backdropProgram)
+      applyGlShaderUniforms(gl, backdropProgram, shader, bw, bh, (nowMs - shaderStartMs) * 0.001, light.sunDir)
+      gl.bindVertexArray(backdropVao)
+      gl.drawArrays(gl.TRIANGLES, 0, 3)
+      gl.bindVertexArray(null)
+      backdropLastDrawMs = nowMs
+      backdropLastRevision = shader.uniformRevision
+    }
+    if (ctx && typeof ctx.drawImage === 'function') {
+      ctx.drawImage(backdropCanvas, 0, 0, w, h)
+      return true
+    }
+    return false
+  }
+
   return {
     name: 'Canvas 2D',
     maxDimension: 4096,
     setLighting(next) {
       if (next) light = normalizeLighting(next)
       clearCache()
+    },
+    setBackdrop(shader) {
+      backdropShader = shader
+      backdropLastDrawMs = -1e9
+      backdropLastRevision = -1
+    },
+    setPostProcess() {
+      // Canvas 2D gracefully passes through post-process chains without failing
     },
     draw(matrix, clear, visible, stats) {
       if (cameraTracker.update(matrix)) {
@@ -569,12 +680,13 @@ export function canvasMeshes(canvas: HTMLCanvasElement, initialLight: LightingIn
         const src = entry.polygons
         for (let i = 0; i < src.length; i++) polygons.push(src[i])
       }
+      const effectiveClear = backdropShader?.fallbackColor ?? clear
       if (depthTest) {
         if (!target || target.width !== canvas.width || target.height !== canvas.height) {
           image = ctx.createImageData(canvas.width, canvas.height)
           target = depthTarget(canvas.width, canvas.height, new Uint32Array(image.data.buffer), image.data)
         }
-        target.draw(polygons, transparent ? 0 : pixel(clear[0], clear[1], clear[2]))
+        target.draw(polygons, transparent ? 0 : pixel(effectiveClear[0], effectiveClear[1], effectiveClear[2]))
         ctx.putImageData(image, 0, 0)
         stats.drawCalls = 1
         return
@@ -589,8 +701,10 @@ export function canvasMeshes(canvas: HTMLCanvasElement, initialLight: LightingIn
       ctx.globalAlpha = 1
       ctx.globalCompositeOperation = 'source-over'
       if (transparent) ctx.clearRect(0, 0, canvas.width, canvas.height)
-      else {
-        lastFill = css(clear[0], clear[1], clear[2])
+      else if (backdropShader && renderCanvasBackdrop(backdropShader, canvas.width, canvas.height)) {
+        stats.drawCalls += 1
+      } else {
+        lastFill = css(effectiveClear[0], effectiveClear[1], effectiveClear[2])
         ctx.fillStyle = lastFill
         ctx.fillRect(0, 0, canvas.width, canvas.height)
       }
@@ -622,6 +736,16 @@ export function canvasMeshes(canvas: HTMLCanvasElement, initialLight: LightingIn
     releaseMesh(mesh) {
       for (const batch of cache.keys()) if (batch.mesh === mesh) cache.delete(batch)
     },
-    dispose() { cache.clear() }
+    dispose() {
+      cache.clear()
+      if (backdropGl) {
+        if (backdropProgram) backdropGl.deleteProgram(backdropProgram)
+        if (backdropVao) backdropGl.deleteVertexArray(backdropVao)
+      }
+      backdropProgram = null
+      backdropVao = null
+      backdropGl = null
+      backdropCanvas = null
+    }
   }
 }

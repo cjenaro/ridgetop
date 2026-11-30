@@ -368,6 +368,8 @@ test('computeWeatherLighting produces finite, distinct lighting parameters for C
     name: 'Canvas 2D',
     canvas: undefined as unknown as HTMLCanvasElement,
     setLighting() { lightingCalls++ },
+    setBackdrop() {},
+    setPostProcess() {},
     release() {},
     releaseMesh() {},
     dispose() {},

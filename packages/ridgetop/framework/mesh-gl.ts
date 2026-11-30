@@ -5,6 +5,9 @@ import {
   normalizeLighting, packMeshVertices, resolveBatchUpload, SHADOW_MAP_SIZE
 } from './renderer.ts'
 import type { BatchUploadState } from './renderer.ts'
+import { applyGlShaderUniforms } from './shaders.ts'
+import type { ProceduralShader } from './shaders.ts'
+import { FULLSCREEN_GLSL_VERTEX } from './glsl-transpile.ts'
 import type { BlendMode, InstanceBatch, LightingInput, Matrix, Mesh, MeshBackend } from './types.ts'
 
 const shadowVertexSource = `#version 300 es
@@ -346,12 +349,118 @@ export function glMeshes(canvas: HTMLCanvasElement, initialLight: LightingInput)
     // Ignore restricted renderer queries
   }
 
+  // Procedural backdrop & post-process state (allocated lazily; zero overhead when unused)
+  interface GlShaderEntry {
+    program: WebGLProgram | null
+    sceneLoc: WebGLUniformLocation | null
+    failed?: boolean
+  }
+  interface GlColorTarget {
+    fbo: WebGLFramebuffer
+    tex: WebGLTexture
+    depthRb: WebGLRenderbuffer | null
+    width: number
+    height: number
+  }
+  const maxDimension: number = gl.getParameter(gl.MAX_RENDERBUFFER_SIZE)
+  const shaderPrograms = new Map<ProceduralShader, GlShaderEntry>()
+  let fullscreenVao: WebGLVertexArrayObject | null = null
+  let backdropShader: ProceduralShader | null = null
+  let postShaders: readonly ProceduralShader[] = []
+  let backdropTarget: GlColorTarget | null = null
+  let backdropBlitProgram: WebGLProgram | null = null
+  let backdropBlitSceneLoc: WebGLUniformLocation | null = null
+  let backdropLastDrawMs = -1e9
+  let backdropLastRevision = -1
+  let backdropLastShaderId = -1
+  const postTargets: (GlColorTarget | null)[] = [null, null]
+  const shaderStartMs = typeof performance !== 'undefined' ? performance.now() : Date.now()
+
+  const BLIT_FRAGMENT = `#version 300 es
+precision highp float;
+uniform sampler2D uScene;
+in vec2 vUv;
+out vec4 pixel;
+void main() { pixel = texture(uScene, vUv); }`
+
+  function ensureFullscreenVao(): WebGLVertexArrayObject | null {
+    if (!fullscreenVao) fullscreenVao = gl.createVertexArray()
+    return fullscreenVao
+  }
+
+  function ensureShaderEntry(shader: ProceduralShader): GlShaderEntry | null {
+    let entry = shaderPrograms.get(shader)
+    if (entry) return entry.failed ? null : entry
+    try {
+      const compiled = shader.compile('glsl')
+      const prog = compileProgram(gl, FULLSCREEN_GLSL_VERTEX, compiled.fragment)
+      entry = { program: prog, sceneLoc: gl.getUniformLocation(prog, 'uScene') }
+      shaderPrograms.set(shader, entry)
+      return entry
+    } catch (error) {
+      console.warn(`Failed to compile WebGL 2 procedural shader "${shader.label}"`, error)
+      shaderPrograms.set(shader, { program: null, sceneLoc: null, failed: true })
+      return null
+    }
+  }
+
+  function destroyColorTarget(target: GlColorTarget | null): void {
+    if (!target) return
+    gl.deleteFramebuffer(target.fbo)
+    gl.deleteTexture(target.tex)
+    if (target.depthRb) gl.deleteRenderbuffer(target.depthRb)
+  }
+
+  function ensureColorTarget(current: GlColorTarget | null, w: number, h: number, withDepth: boolean): GlColorTarget | null {
+    if (current && current.width === w && current.height === h && (!withDepth || Boolean(current.depthRb))) {
+      return current
+    }
+    destroyColorTarget(current)
+    const fbo = gl.createFramebuffer()
+    const tex = gl.createTexture()
+    if (!fbo || !tex) {
+      if (fbo) gl.deleteFramebuffer(fbo)
+      if (tex) gl.deleteTexture(tex)
+      return null
+    }
+    gl.activeTexture(gl.TEXTURE0)
+    gl.bindTexture(gl.TEXTURE_2D, tex)
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo)
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0)
+    let depthRb: WebGLRenderbuffer | null = null
+    if (withDepth && typeof gl.createRenderbuffer === 'function') {
+      depthRb = gl.createRenderbuffer()
+      if (depthRb) {
+        gl.bindRenderbuffer(gl.RENDERBUFFER, depthRb)
+        gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, w, h)
+        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depthRb)
+      }
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+    // Restore shadow map binding on TEXTURE0 so 3D rendering never hits a framebuffer feedback loop
+    gl.bindTexture(gl.TEXTURE_2D, shadowTex)
+    return { fbo, tex, depthRb, width: w, height: h }
+  }
+
   return {
     name: 'WebGL 2',
     gpuInfo,
     lost,
     maxDimension: gl.getParameter(gl.MAX_RENDERBUFFER_SIZE),
     setLighting: uploadLighting,
+    setBackdrop(shader) {
+      backdropShader = shader
+      backdropLastDrawMs = -1e9
+      backdropLastRevision = -1
+    },
+    setPostProcess(shaders) {
+      postShaders = shaders
+    },
     draw(matrix, clear, visible, stats, shadowCasters, alphaBatchesSorted) {
       const cameraChanged = cameraTracker.update(matrix)
 
@@ -388,16 +497,111 @@ export function glMeshes(canvas: HTMLCanvasElement, initialLight: LightingInput)
         }
       }
 
-      if (canvas.width !== lastWidth || canvas.height !== lastHeight) {
+      const usePost = postShaders.length > 0
+      let sceneTarget: GlColorTarget | null = null
+      if (usePost) {
+        sceneTarget = ensureColorTarget(postTargets[0], canvas.width, canvas.height, true)
+        postTargets[0] = sceneTarget
+      }
+
+      const nowMs = (backdropShader || usePost) ? (typeof performance !== 'undefined' ? performance.now() : Date.now()) : 0
+      const timeSec = (nowMs - shaderStartMs) * 0.001
+
+      if (sceneTarget) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, sceneTarget.fbo)
+        gl.viewport(0, 0, canvas.width, canvas.height)
+        lastWidth = -1
+      } else if (canvas.width !== lastWidth || canvas.height !== lastHeight) {
         gl.viewport(0, 0, canvas.width, canvas.height)
         lastWidth = canvas.width
         lastHeight = canvas.height
       }
+
       gl.depthMask(true)
       gl.disable(gl.BLEND)
       if (hasPolygonOffset) gl.disable(gl.POLYGON_OFFSET_FILL)
-      gl.clearColor(clear[0], clear[1], clear[2], clear[3])
-      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
+
+      let drewBackdrop = false
+      if (backdropShader && !backdropShader.disposed) {
+        const entry = ensureShaderEntry(backdropShader)
+        if (entry && entry.program) {
+          const needsOffscreen = backdropShader.resolutionScale !== 1 || backdropShader.fps !== undefined
+          if (needsOffscreen) {
+            const bw = Math.min(maxDimension, Math.max(1, Math.round(canvas.width * backdropShader.resolutionScale)))
+            const bh = Math.min(maxDimension, Math.max(1, Math.round(canvas.height * backdropShader.resolutionScale)))
+            const resized = !backdropTarget || backdropTarget.width !== bw || backdropTarget.height !== bh
+            backdropTarget = ensureColorTarget(backdropTarget, bw, bh, false)
+            if (backdropTarget) {
+              const intervalMs = backdropShader.fps === 0
+                ? Infinity
+                : backdropShader.fps !== undefined ? 1000 / backdropShader.fps : 0
+              const shouldRender = resized ||
+                backdropLastShaderId !== backdropShader.id ||
+                backdropLastRevision !== backdropShader.uniformRevision ||
+                (nowMs - backdropLastDrawMs) >= intervalMs
+              if (shouldRender) {
+                gl.bindFramebuffer(gl.FRAMEBUFFER, backdropTarget.fbo)
+                gl.viewport(0, 0, bw, bh)
+                gl.disable(gl.DEPTH_TEST)
+                gl.depthMask(false)
+                gl.useProgram(entry.program)
+                applyGlShaderUniforms(gl, entry.program, backdropShader, bw, bh, timeSec, lighting.sunDir)
+                gl.bindVertexArray(ensureFullscreenVao())
+                gl.drawArrays(gl.TRIANGLES, 0, 3)
+                backdropLastDrawMs = nowMs
+                backdropLastRevision = backdropShader.uniformRevision
+                backdropLastShaderId = backdropShader.id
+                stats.drawCalls += 1
+                stats.triangles += 1
+              }
+              // Blit cached/scaled backdrop onto the scene target or default framebuffer
+              gl.bindFramebuffer(gl.FRAMEBUFFER, sceneTarget ? sceneTarget.fbo : null)
+              gl.viewport(0, 0, canvas.width, canvas.height)
+              gl.clear(gl.DEPTH_BUFFER_BIT)
+              if (!backdropBlitProgram) {
+                backdropBlitProgram = compileProgram(gl, FULLSCREEN_GLSL_VERTEX, BLIT_FRAGMENT)
+                backdropBlitSceneLoc = gl.getUniformLocation(backdropBlitProgram, 'uScene')
+              }
+              gl.disable(gl.DEPTH_TEST)
+              gl.depthMask(false)
+              gl.useProgram(backdropBlitProgram)
+              gl.activeTexture(gl.TEXTURE0)
+              gl.bindTexture(gl.TEXTURE_2D, backdropTarget.tex)
+              if (backdropBlitSceneLoc) gl.uniform1i(backdropBlitSceneLoc, 0)
+              gl.bindVertexArray(ensureFullscreenVao())
+              gl.drawArrays(gl.TRIANGLES, 0, 3)
+              gl.enable(gl.DEPTH_TEST)
+              gl.depthMask(true)
+              gl.useProgram(program)
+              if (shadowTex) {
+                gl.activeTexture(gl.TEXTURE0)
+                gl.bindTexture(gl.TEXTURE_2D, shadowTex)
+              }
+              drewBackdrop = true
+            }
+          } else {
+            gl.clear(gl.DEPTH_BUFFER_BIT)
+            gl.disable(gl.DEPTH_TEST)
+            gl.depthMask(false)
+            gl.useProgram(entry.program)
+            applyGlShaderUniforms(gl, entry.program, backdropShader, canvas.width, canvas.height, timeSec, lighting.sunDir)
+            gl.bindVertexArray(ensureFullscreenVao())
+            gl.drawArrays(gl.TRIANGLES, 0, 3)
+            gl.enable(gl.DEPTH_TEST)
+            gl.depthMask(true)
+            gl.useProgram(program)
+            stats.drawCalls += 1
+            stats.triangles += 1
+            drewBackdrop = true
+          }
+        }
+      }
+
+      if (!drewBackdrop) {
+        const c = backdropShader?.fallbackColor ?? clear
+        gl.clearColor(c[0], c[1], c[2], c[3])
+        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
+      }
       if (cameraChanged) {
         gl.uniformMatrix4fv(camera, false, matrix)
       }
@@ -438,6 +642,59 @@ export function glMeshes(canvas: HTMLCanvasElement, initialLight: LightingInput)
         if (hasPolygonOffset) gl.disable(gl.POLYGON_OFFSET_FILL)
         gl.depthMask(true)
       }
+
+      // Post-processing chain
+      if (sceneTarget && usePost) {
+        let srcTex = sceneTarget.tex
+        gl.disable(gl.DEPTH_TEST)
+        gl.depthMask(false)
+        gl.bindVertexArray(ensureFullscreenVao())
+        for (let i = 0; i < postShaders.length; i++) {
+          const ps = postShaders[i]
+          const isLast = i === postShaders.length - 1
+          const entry = !ps.disposed ? ensureShaderEntry(ps) : null
+          if (!isLast) {
+            const dstIdx = (i + 1) & 1
+            postTargets[dstIdx] = ensureColorTarget(postTargets[dstIdx], canvas.width, canvas.height, false)
+            gl.bindFramebuffer(gl.FRAMEBUFFER, postTargets[dstIdx]?.fbo ?? null)
+          } else {
+            gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+          }
+          gl.viewport(0, 0, canvas.width, canvas.height)
+          if (entry && entry.program) {
+            gl.useProgram(entry.program)
+            applyGlShaderUniforms(gl, entry.program, ps, canvas.width, canvas.height, timeSec, lighting.sunDir)
+            gl.activeTexture(gl.TEXTURE0)
+            gl.bindTexture(gl.TEXTURE_2D, srcTex)
+            if (entry.sceneLoc) gl.uniform1i(entry.sceneLoc, 0)
+            gl.drawArrays(gl.TRIANGLES, 0, 3)
+            stats.drawCalls += 1
+            stats.triangles += 1
+          } else {
+            if (!backdropBlitProgram) {
+              backdropBlitProgram = compileProgram(gl, FULLSCREEN_GLSL_VERTEX, BLIT_FRAGMENT)
+              backdropBlitSceneLoc = gl.getUniformLocation(backdropBlitProgram, 'uScene')
+            }
+            gl.useProgram(backdropBlitProgram)
+            gl.activeTexture(gl.TEXTURE0)
+            gl.bindTexture(gl.TEXTURE_2D, srcTex)
+            if (backdropBlitSceneLoc) gl.uniform1i(backdropBlitSceneLoc, 0)
+            gl.drawArrays(gl.TRIANGLES, 0, 3)
+          }
+          if (!isLast) {
+            const nextTarget = postTargets[(i + 1) & 1]
+            if (nextTarget) srcTex = nextTarget.tex
+          }
+        }
+        gl.enable(gl.DEPTH_TEST)
+        gl.depthMask(true)
+        gl.useProgram(program)
+        if (shadowTex) {
+          gl.activeTexture(gl.TEXTURE0)
+          gl.bindTexture(gl.TEXTURE_2D, shadowTex)
+        }
+      }
+
       gl.bindVertexArray(null)
     },
     release,
@@ -452,6 +709,15 @@ export function glMeshes(canvas: HTMLCanvasElement, initialLight: LightingInput)
       for (const batch of batches.keys()) release(batch)
       for (const buffer of meshes.values()) gl.deleteBuffer(buffer)
       meshes.clear()
+      for (const entry of shaderPrograms.values()) {
+        if (entry.program) gl.deleteProgram(entry.program)
+      }
+      shaderPrograms.clear()
+      if (backdropBlitProgram) gl.deleteProgram(backdropBlitProgram)
+      if (fullscreenVao) gl.deleteVertexArray(fullscreenVao)
+      destroyColorTarget(backdropTarget)
+      destroyColorTarget(postTargets[0])
+      destroyColorTarget(postTargets[1])
       if (shadowTex) gl.deleteTexture(shadowTex)
       if (shadowFbo) gl.deleteFramebuffer(shadowFbo)
       if (shadowProgram) gl.deleteProgram(shadowProgram)
