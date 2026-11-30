@@ -72,7 +72,7 @@ import {
   drawTitleLogo, drawToast, drawToolbarBg, drawTopFade, drawTurnOrderCallout,
   drawTurnOrderPreviewBanner, drawTurnTimelinePreviewOverlay, drawTurnToken, drawUnitCard,
   drawVictoryBackdrop, drawVictoryMasteryAnimated, drawWeatherDetailCard, drawWeatherHudPill, drawWeatherPreviewChip, drawWell, drawWorldMap3DOverlay, drawWorldMapEventNode, drawWorldMapNode,
-  COLOR, RADIUS, TIER_COLOR, TYPE, UI_THEME_PALETTE,
+  COLOR, RADIUS, TIER_COLOR, TYPE, UI_THEME_PALETTE, measureText, nestedRadius,
   FANFARE_DURATION, drawFanfare
 } from './ui-art.ts'
 import type { CodexListEntry, FanfareDrawOpts, IconName, ProjectedRegionBanner, StatStripItem } from './ui-art.ts'
@@ -3728,7 +3728,7 @@ async function start() {
                 drawChip(ctx, rect.x + rect.width, rect.y, 'LOCKED', {
                   h: chipH, size: chipSize, color: COLOR.muted, bg: '#222b42', icon: 'lock', align: 'right'
                 })
-              } else {
+              } else if (selected.specialTag || selectedIsAbyss || selectedSoon) {
                 drawChip(ctx, rect.x + rect.width, rect.y, regionMeta.name.toUpperCase(), {
                   h: chipH, size: 8.5, color: '#d8e3ff', bg: '#161f38', align: 'right'
                 })
@@ -4093,14 +4093,16 @@ async function start() {
         widget: {
           type: 'panel',
           draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => {
-            drawWell(ctx, rect, RADIUS.md)
+            drawWell(ctx, rect, nestedRadius(RADIUS.xl, 10))
             ctx.save()
             ctx.beginPath()
             ctx.rect(rect.x + 1, rect.y + 1, Math.max(0, rect.width - 2), Math.max(0, rect.height - 2))
             ctx.clip()
             const px = rect.x + 10
             const pw = rect.width - 20
-            const chipH = shortH ? 18 : isCompact && showChallengeControls ? 19 : 22
+            const tightWell = shortH || rect.height < 96
+            const chipH = tightWell ? 16 : isCompact && showChallengeControls ? 19 : 22
+            const chipFont = tightWell ? 8.8 : isCompact ? 9.5 : 10.5
             const compactClaimed = isCompact && selectedCleared
             drawOverline(
               ctx,
@@ -4108,67 +4110,90 @@ async function start() {
                 ? 'Planned First-Clear Spoils'
                 : selectedCleared ? 'First-Clear Special (Claimed)' : 'First-Clear Special (One-Time)',
               px,
-              rect.y + (shortH ? 10 : 12),
+              rect.y + (tightWell ? 9 : 12),
               pw,
               selectedCleared ? COLOR.faint : COLOR.accentHi
             )
             let cx = px
-            let cy = rect.y + (shortH ? 19 : 22)
+            let cy = rect.y + (tightWell ? 17 : 22)
             if (compactClaimed) {
-              drawText(ctx, firstClearLoot.map(i => i.text).join(' · '), px, cy + (shortH ? 3 : 5), {
+              drawText(ctx, firstClearLoot.map(i => i.text).join(' · '), px, cy + (tightWell ? 3 : 5), {
                 size: 9.5,
                 weight: 700,
                 color: COLOR.faint,
                 maxW: pw
               })
-              cy -= shortH ? 10 : 8
+              cy -= tightWell ? 10 : 8
             } else {
               for (const item of firstClearLoot) {
-                const estW = Math.min(pw, item.text.length * 6.8 + 38)
+                const estW = Math.min(pw, item.text.length * (tightWell ? 5.6 : 6.8) + (tightWell ? 28 : 38))
                 if (cx > px && cx + estW > px + pw) {
                   cx = px
-                  cy += chipH + 4
+                  cy += chipH + (tightWell ? 3 : 4)
                 }
                 const cw = drawChip(ctx, cx, cy, item.text, {
                   icon: item.icon,
                   h: chipH,
-                  size: isCompact ? 9.5 : 10.5,
+                  size: chipFont,
                   color: item.color ?? COLOR.text,
                   bg: '#1c2642',
                   border: COLOR.outline
                 })
-                cx += cw + 5
+                cx += cw + (tightWell ? 4 : 5)
               }
             }
 
-            const repTop = Math.max(cy + chipH + (shortH ? 6 : 9), rect.y + rect.height * (compactClaimed ? 0.44 : 0.52))
-            drawOverline(
-              ctx,
-              challengeRewards.goldBonusPct > 0
-                ? `Replay Spoils (+${challengeRewards.goldBonusPct}% Gold)`
-                : 'Replay Spoils (Repeatable)',
-              px,
-              repTop,
-              pw,
-              activeChallenge.tier === 'mythic' ? '#e5adff' : activeChallenge.tier === 'veteran' ? '#ffd285' : '#8fd4ff'
-            )
-            let rx = px
-            let ry = repTop + (shortH ? 7 : 9)
-            for (const item of replayLoot) {
-              const estW = Math.min(pw, item.text.length * 6.5 + 34)
-              if (rx > px && rx + estW > px + pw) {
-                rx = px
-                ry += chipH + 3
-              }
-              const cw = drawChip(ctx, rx, ry, item.text, {
-                icon: item.icon,
-                h: chipH,
-                size: isCompact ? 9.5 : 10,
-                color: item.color ?? COLOR.text,
-                bg: '#1c2642',
-                border: COLOR.outline
+            const repTop = Math.max(cy + chipH + (tightWell ? 5 : 9), rect.y + rect.height * (compactClaimed ? 0.44 : 0.52))
+            const availRepH = rect.y + rect.height - repTop
+            if (availRepH < chipH + 14) {
+              // Inline compact summary so Replay Spoils never clips off the bottom edge on short landscape viewports
+              const repLabel = challengeRewards.goldBonusPct > 0
+                ? `REPLAY (+${challengeRewards.goldBonusPct}%g): `
+                : 'REPLAY: '
+              const repSummary = replayLoot.map(i => i.text).join(' · ')
+              const lblW = Math.ceil(measureText(ctx, repLabel, 8.8, 900, true)) + 2
+              const lineY = Math.min(repTop + 5, rect.y + rect.height - 9)
+              drawText(ctx, repLabel, px, lineY, {
+                size: 8.8,
+                weight: 900,
+                color: activeChallenge.tier === 'mythic' ? '#e5adff' : activeChallenge.tier === 'veteran' ? '#ffd285' : '#8fd4ff',
+                display: true
               })
-              rx += cw + 5
+              drawText(ctx, repSummary, px + lblW, lineY, {
+                size: 9,
+                weight: 700,
+                color: COLOR.text,
+                maxW: Math.max(30, pw - lblW)
+              })
+            } else {
+              drawOverline(
+                ctx,
+                challengeRewards.goldBonusPct > 0
+                  ? `Replay Spoils (+${challengeRewards.goldBonusPct}% Gold)`
+                  : 'Replay Spoils (Repeatable)',
+                px,
+                repTop,
+                pw,
+                activeChallenge.tier === 'mythic' ? '#e5adff' : activeChallenge.tier === 'veteran' ? '#ffd285' : '#8fd4ff'
+              )
+              let rx = px
+              let ry = repTop + (tightWell ? 7 : 9)
+              for (const item of replayLoot) {
+                const estW = Math.min(pw, item.text.length * (tightWell ? 5.6 : 6.5) + (tightWell ? 26 : 34))
+                if (rx > px && rx + estW > px + pw) {
+                  rx = px
+                  ry += chipH + 3
+                }
+                const cw = drawChip(ctx, rx, ry, item.text, {
+                  icon: item.icon,
+                  h: chipH,
+                  size: chipFont,
+                  color: item.color ?? COLOR.text,
+                  bg: '#1c2642',
+                  border: COLOR.outline
+                })
+                rx += cw + (tightWell ? 4 : 5)
+              }
             }
             ctx.restore()
           }
@@ -4596,14 +4621,14 @@ async function start() {
     const compactTopBar = mobile || shortH || (w - topRightInset) < 780
     const focusBtnW = narrowPhone ? 36 : compactTopBar ? 38 : 42
     const zoomCtrlW = narrowPhone ? 88 : compactTopBar ? 84 : 138
-    const codexBtnW = codexUnlocked ? (tightTopBar ? 54 : narrowPhone ? 68 : compactTopBar ? 80 : 108) : 0
+    const codexBtnW = codexUnlocked ? (tightTopBar ? 62 : narrowPhone ? 78 : compactTopBar ? 92 : 108) : 0
     const campBtnW = campUnlocked
       ? (tightTopBar
-          ? 54
+          ? 60
           : narrowPhone
-            ? 68
+            ? 78
             : compactTopBar
-              ? (w - topRightInset >= 760 ? 148 : 80)
+              ? (w - topRightInset >= 760 ? 148 : 92)
               : 150)
       : 0
     const endlessBtnW = endlessReady
@@ -5568,7 +5593,7 @@ async function start() {
         : uiCopy(
             vp.isTouchPrimary,
             'DEPLOY SQUAD: click or Arrows+Enter hero/tile · Tab cycle · F Rotate · Space Start Battle',
-            'DEPLOY SQUAD: tap a hero & blue tile to reposition · Tap Rotate or Start Battle'
+            'DEPLOY: tap hero & blue tile to move · Rotate or Start'
           )
       statusAccent = '#5eeeff'
       statusImportant = true
@@ -6536,9 +6561,11 @@ async function start() {
     const logToggleH = isPhone ? 28 : 26
     const logToggleY = leftStackY
     const weatherPillX = logEdgeX
-    const weatherPillW = isPhone
-      ? Math.min(134, Math.max(92, w - weatherPillX - 16))
-      : Math.min(196, Math.max(122, objBadgeW))
+    const weatherPillW = mobilePortrait
+      ? Math.min(114, Math.max(86, w - weatherPillX - 180))
+      : isPhone
+        ? Math.min(134, Math.max(92, w - weatherPillX - 16))
+        : Math.min(196, Math.max(122, objBadgeW))
     const showWeatherDetail = !isEnemyPhase && weatherInspectorOpen && !combatLogOpen && !mobileHandOpen
     if (!isEnemyPhase) leftStackY += logToggleH + 6
     const weatherDetailY = leftStackY
@@ -6796,8 +6823,9 @@ async function start() {
             : Math.min(w - 20, 326)
         const bottomReserve = dockH + (showHintPill ? 42 : 14) + vp.safeArea.bottom
         const maxTipY = Math.max(topBarH + 8, h - bottomReserve - tipH)
-        const clampedTipY = Math.min(leftStackY, maxTipY)
-        const tipInset: [number, number] = [edgeX, clampedTipY]
+        const minPortraitTipY = mobilePortrait ? logToggleY + Math.max(logToggleH, phonePillH) + 8 : leftStackY
+        const clampedTipY = Math.min(Math.max(leftStackY, minPortraitTipY), maxTipY)
+        const tipInset: number | [number, number] = mobilePortrait ? clampedTipY : [edgeX, clampedTipY]
         const localizedTip: DiscoveryTipSpec = {
           ...activeTip,
           body: getDiscoveryTipBody(activeTip, vp.isTouchPrimary),
@@ -6808,7 +6836,7 @@ async function start() {
             id: 'discovery-tip-card',
             transition: { preset: 'pop', spring: 'snappy', scale: 0.94 },
             style: {
-              anchor: 'top-left',
+              anchor: mobilePortrait ? 'top' : 'top-left',
               width: tipW,
               height: tipH,
               inset: tipInset,
@@ -6891,10 +6919,10 @@ async function start() {
       ...(usePhoneTurnPill ? [boxNode({
         id: 'cs-turn-pill-toggle',
         style: {
-          anchor: 'top',
+          anchor: mobilePortrait ? 'top-right' : 'top',
           width: phonePillW,
           height: phonePillH,
-          inset: phonePillInset,
+          inset: mobilePortrait ? [edgeX, logToggleY] : phonePillInset,
           respectSafeArea: true
         },
         widget: {
@@ -8401,9 +8429,9 @@ async function start() {
         ...(hideArmorySubBarsForShortDiff ? [] : armGearSetNode),
         ...itemRows,
         spacerNode(1),
-        row({ id: 'arm-pager', hidden: maxPage === 0, style: { height: 28, gap: 8, align: 'center' } }, [
+        row({ id: 'arm-pager', hidden: maxPage === 0, style: { height: 28, gap: mobile ? 6 : 8, align: 'center' } }, [
           boxNode({
-            id: 'arm-prev', style: { width: 88, height: 28 },
+            id: 'arm-prev', style: { width: mobile ? 66 : 88, height: 28 },
             widget: {
               type: 'button', label: 'Prev', disabled: armoryPage <= 0,
               onPress: () => { armoryPage--; clearArmoryHover(true); uiDirty = true },
@@ -8411,23 +8439,23 @@ async function start() {
             }
           }),
           boxNode({
-            id: 'arm-pg', style: { width: 58, height: 28 },
+            id: 'arm-pg', style: { width: mobile ? 44 : 58, height: 28 },
             widget: {
               type: 'panel',
               draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => drawLabel(ctx, rect, `${armoryPage + 1} / ${maxPage + 1}`, { size: 11, color: COLOR.muted, align: 'center' })
             }
           }),
           boxNode({
-            id: 'arm-next', style: { width: 88, height: 28 },
+            id: 'arm-next', style: { width: mobile ? 66 : 88, height: 28 },
             widget: {
               type: 'button', label: 'Next', disabled: armoryPage >= maxPage,
               onPress: () => { armoryPage++; clearArmoryHover(true); uiDirty = true },
               draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawButton(ctx, rect, 'Next', st, { variant: 'secondary', size: 11 })
             }
           }),
-          spacerNode(1),
+          ...(mobile ? [] : [spacerNode(1)]),
           boxNode({
-            id: 'arm-count', style: { width: 120, height: 28 },
+            id: 'arm-count', style: mobile ? { grow: 1, height: 28 } : { width: 120, height: 28 },
             widget: {
               type: 'panel',
               draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => drawLabel(ctx, rect, `${filtered.length} items`, { size: 11, color: COLOR.muted, align: 'right' })
@@ -8745,9 +8773,9 @@ async function start() {
           : [row({ id: 'forge-top-controls', style: { height: 34, gap: 8, align: 'center' } }, [forgeBalanceNode, forgeCatStrip])]),
         ...recipeRows,
         spacerNode(1),
-        row({ id: 'forge-pager', hidden: maxPage === 0, style: { height: 28, gap: 8, align: 'center' } }, [
+        row({ id: 'forge-pager', hidden: maxPage === 0, style: { height: 28, gap: mobile ? 6 : 8, align: 'center' } }, [
           boxNode({
-            id: 'forge-prev', style: { width: 88, height: 28 },
+            id: 'forge-prev', style: { width: mobile ? 66 : 88, height: 28 },
             widget: {
               type: 'button', label: 'Prev', disabled: forgePage <= 0,
               onPress: () => { forgePage--; uiDirty = true },
@@ -8755,27 +8783,31 @@ async function start() {
             }
           }),
           boxNode({
-            id: 'forge-pg', style: { width: 58, height: 28 },
+            id: 'forge-pg', style: { width: mobile ? 44 : 58, height: 28 },
             widget: {
               type: 'panel',
               draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => drawLabel(ctx, rect, `${forgePage + 1} / ${maxPage + 1}`, { size: 11, color: COLOR.muted, align: 'center' })
             }
           }),
           boxNode({
-            id: 'forge-next', style: { width: 88, height: 28 },
+            id: 'forge-next', style: { width: mobile ? 66 : 88, height: 28 },
             widget: {
               type: 'button', label: 'Next', disabled: forgePage >= maxPage,
               onPress: () => { forgePage++; uiDirty = true },
               draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawButton(ctx, rect, 'Next', st, { variant: 'secondary', size: 11 })
             }
           }),
-          spacerNode(1),
+          ...(mobile ? [] : [spacerNode(1)]),
           boxNode({
-            id: 'forge-count', style: { width: 140, height: 28 },
+            id: 'forge-count', style: mobile ? { grow: 1, height: 28 } : { width: 150, height: 28 },
             widget: {
               type: 'panel',
               draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => drawLabel(
-                ctx, rect, `${totalItems} recipes · ${isHeroes ? `${camp.shards} Shards` : `${camp.dust} Dust`}`,
+                ctx,
+                rect,
+                mobile
+                  ? `${totalItems} · ${isHeroes ? `${camp.shards}S` : `${camp.dust}D`}`
+                  : `${totalItems} recipes · ${isHeroes ? `${camp.shards} Shards` : `${camp.dust} Dust`}`,
                 { size: 11, color: COLOR.muted, align: 'right' }
               )
             }
@@ -8927,7 +8959,7 @@ async function start() {
         }),
         ...(codexUnlocked ? [boxNode({
           id: 'cs-camp-codex',
-          style: { width: isPhone ? 66 : mobile ? 84 : 104, height: shortH ? 34 : 38 },
+          style: { width: vp.isPortraitPhone ? 76 : isPhone ? 90 : mobile ? 92 : 108, height: shortH ? 34 : 38 },
           widget: {
             type: 'button',
             label: 'Codex',
@@ -8940,7 +8972,7 @@ async function start() {
         // World Map + Quick Deploy bar
         row({
           id: 'cp-chapter-bar',
-          style: { width: isPhone ? 142 : mobile ? 182 : 344, height: shortH ? 36 : 42, padding: [3, 5], gap: isPhone ? 4 : 6, align: 'center' },
+          style: { width: vp.isPortraitPhone ? 152 : isPhone ? 208 : mobile ? 186 : 344, height: shortH ? 36 : 42, padding: [3, 5], gap: isPhone ? 4 : 6, align: 'center' },
           widget: {
             type: 'panel',
             blocksPointer: true,
@@ -8955,19 +8987,19 @@ async function start() {
             }
           })]),
           boxNode({
-            id: 'cs-camp-battle', style: { width: isPhone ? 66 : mobile ? 94 : 118, height: 34 },
+            id: 'cs-camp-battle', style: { width: vp.isPortraitPhone ? 68 : isPhone ? 114 : mobile ? 94 : 118, height: 34 },
             widget: {
               type: 'button',
               label: 'World Map',
               primary: true,
               onPress: () => { audio.unlock(); openWorldMap() },
               draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawButton(
-                ctx, rect, mobile ? 'Map' : 'World Map', st, { variant: 'primary', icon: 'map', size: isPhone ? 11.5 : 13 }
+                ctx, rect, vp.isPortraitPhone || mobile ? 'Map' : 'World Map', st, { variant: 'primary', icon: 'map', r: nestedRadius(RADIUS.lg, 4), size: isPhone ? 11.5 : 13 }
               )
             }
           }),
           boxNode({
-            id: 'cs-camp-quick-fight', style: { width: isPhone ? 60 : mobile ? 72 : 82, height: 34 },
+            id: 'cs-camp-quick-fight', style: { width: vp.isPortraitPhone ? 70 : isPhone ? 78 : mobile ? 76 : 84, height: 34 },
             widget: {
               type: 'button',
               label: 'Fight',
@@ -8977,7 +9009,7 @@ async function start() {
                 openStory(selectedStage.index, pendingEndless)
               },
               draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawButton(
-                ctx, rect, 'Fight', st, { variant: 'success', icon: 'sword', size: isPhone ? 11.5 : 12.5 }
+                ctx, rect, 'Fight', st, { variant: 'success', icon: 'sword', r: nestedRadius(RADIUS.lg, 4), size: isPhone ? 11.5 : 12.5 }
               )
             }
           })
@@ -9273,7 +9305,7 @@ async function start() {
                 label: 'Armory',
                 selected: campTab === 'armory',
                 onPress: () => { setCampTab('armory'); mobileCampCollapsed = false; uiDirty = true },
-                draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawTab(ctx, rect, 'Armory', st, {
+                draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawTab(ctx, rect, vp.isPortraitPhone ? 'Gear' : 'Armory', st, {
                   icon: 'bag',
                   count: mobile ? undefined : `${camp.equipment.length}`
                 })
@@ -9286,7 +9318,7 @@ async function start() {
                 label: 'Tactic Deck',
                 selected: campTab === 'deck',
                 onPress: () => { setCampTab('deck'); mobileCampCollapsed = false; uiDirty = true },
-                draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawTab(ctx, rect, mobile ? 'Deck' : 'Tactic Deck', st, {
+                draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawTab(ctx, rect, isPhone ? 'Deck' : 'Tactic Deck', st, {
                   icon: 'cards',
                   count: mobile ? undefined : `${getActiveTacticDeckUids(camp).length}/${MAX_TACTIC_DECK}`
                 })
@@ -9312,7 +9344,7 @@ async function start() {
                 label: 'Card Decks',
                 selected: campTab === 'decks',
                 onPress: () => { setCampTab('decks'); mobileCampCollapsed = false; uiDirty = true },
-                draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawTab(ctx, rect, mobile ? 'Packs' : 'Card Decks', st, {
+                draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawTab(ctx, rect, isPhone ? 'Packs' : 'Card Decks', st, {
                   icon: 'sparkle',
                   count: mobile ? undefined : `${camp.gold}g`
                 })
@@ -10155,7 +10187,7 @@ async function start() {
     }, [
       boxNode({
         id: 'cs-codex-prev',
-        style: { width: mobile ? 60 : 72, height: mobile ? 26 : 28 },
+        style: { width: mobile ? 76 : 82, height: mobile ? 26 : 28 },
         widget: {
           type: 'button',
           label: 'Prev',
@@ -10168,7 +10200,7 @@ async function start() {
             }
           },
           draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawButton(
-            ctx, rect, 'Prev', st, { variant: 'secondary', icon: 'chevron-left', size: 11 }
+            ctx, rect, 'Prev', st, { variant: 'secondary', icon: 'chevron-left', size: 10.5 }
           )
         }
       }),
@@ -10190,7 +10222,7 @@ async function start() {
       }),
       boxNode({
         id: 'cs-codex-next',
-        style: { width: mobile ? 60 : 72, height: mobile ? 26 : 28 },
+        style: { width: mobile ? 76 : 82, height: mobile ? 26 : 28 },
         widget: {
           type: 'button',
           label: 'Next',
@@ -10203,7 +10235,7 @@ async function start() {
             }
           },
           draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawButton(
-            ctx, rect, 'Next', st, { variant: 'secondary', icon: 'chevron-right', size: 11 }
+            ctx, rect, 'Next', st, { variant: 'secondary', icon: 'chevron-right', size: 10.5 }
           )
         }
       })
@@ -10455,7 +10487,7 @@ async function start() {
           }),
           boxNode({
             id: 'cs-codex-close',
-            style: { width: mobile ? 68 : shortH ? 84 : 108, height: mobile ? 32 : 36 },
+            style: { width: mobile ? 84 : shortH ? 88 : 108, height: mobile ? 32 : 36 },
             widget: {
               type: 'button',
               label: 'Back',

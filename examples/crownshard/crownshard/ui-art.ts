@@ -87,6 +87,11 @@ export const RADIUS = { xs: 5, sm: 8, md: 11, lg: 14, xl: 18 } as const
 export const SPACE = { xs: 4, sm: 8, md: 12, lg: 16, xl: 24, xxl: 32 } as const
 export const TYPE = { micro: 10, caption: 11, label: 12, body: 13, lead: 15, title: 18, h2: 24, h1: 32 } as const
 
+/** Compute a concentric inner corner radius for a child inset by `pad` inside an `outerR` container. */
+export function nestedRadius(outerR: number, pad: number, min = 4): number {
+  return Math.max(min, Math.round(outerR - pad))
+}
+
 /** Tier 1/2/3 skill colors (0 = basic strike). */
 export const TIER_COLOR: Record<0 | 1 | 2 | 3, string> = { 0: '#ffc83b', 1: '#42c2ff', 2: '#c075ff', 3: '#ffad33' }
 
@@ -249,7 +254,13 @@ export function drawParagraph(
   const lines = wrapLines(ctx, text, w)
   const maxLines = Math.max(1, Math.floor(h / lh))
   const shown = lines.slice(0, maxLines)
-  if (lines.length > maxLines) shown[maxLines - 1] = fitText(ctx, shown[maxLines - 1] + ' ...........', w)
+  if (lines.length > maxLines) {
+    const trimmed = shown[maxLines - 1].replace(/[.…\s]+$/, '')
+    const withEllipsis = `${trimmed}…`
+    shown[maxLines - 1] = ctx.measureText(withEllipsis).width <= w
+      ? withEllipsis
+      : fitText(ctx, `${trimmed}…`, w)
+  }
   const total = shown.length * lh
   const startY = (o.valign === 'middle' ? y + Math.max(0, (h - total) / 2) : y) + lh / 2
   const tx = align === 'center' ? x + w / 2 : align === 'right' ? x + w : x
@@ -383,12 +394,14 @@ function drawCurrencyBadge(
   kind: 'coin' | 'gem' | 'deck' | 'dust' | 'shards',
   h = 26
 ) {
-  const pillH = h - 4
+  const pillH = Math.max(20, h - 2)
   const pillY = cy - pillH / 2
-  const textW = measureText(ctx, text, 12.5, 800, true)
-  const iconR = h * 0.56
-  const pillX = x + iconR * 0.72
-  const pillW = Math.round(textW + iconR * 1.1 + 14)
+  const textW = measureText(ctx, text, 12, 800, true)
+  const iconR = Math.min(pillH * 0.36, 9.5)
+  const pillX = x
+  const icx = pillX + Math.round(iconR + 6)
+  const textX = icx + Math.round(iconR + 5)
+  const pillW = Math.round((textX - pillX) + textW + 10)
 
   ctx.save()
   // Recessed dark counter bar with steel rim & thick ink border
@@ -404,8 +417,7 @@ function drawCurrencyBadge(
   ctx.lineWidth = 2.2
   ctx.stroke()
 
-  // Overlapping oversized 3D emblem on the left
-  const icx = x + iconR
+  // Crisp emblem neatly seated inside the pill
   if (kind === 'coin') {
     draw3DCoin(ctx, icx, cy, iconR)
   } else if (kind === 'gem') {
@@ -423,14 +435,14 @@ function drawCurrencyBadge(
     g.addColorStop(1, '#1a9c58')
     ctx.fillStyle = g
     ctx.fill()
-    ctx.lineWidth = 2.2
+    ctx.lineWidth = 1.8
     ctx.strokeStyle = COLOR.outline
     ctx.stroke()
     drawIcon(ctx, 'cards', icx, cy, iconR * 1.05, '#072b16')
   }
 
-  drawText(ctx, text, pillX + iconR * 0.95 + 4, cy + 0.5, {
-    size: 12.5,
+  drawText(ctx, text, textX, cy + 0.5, {
+    size: 12,
     weight: 900,
     color: kind === 'coin'
       ? COLOR.accentHi
@@ -548,10 +560,10 @@ export function drawStars(
   for (let i = 0; i < total; i++) {
     const cx = start + size / 2 + i * gap
     drawStarShape(ctx, cx, cy, size * 0.54, size * 0.25)
-    ctx.fillStyle = i < filled ? color : '#182038'
+    ctx.fillStyle = i < filled ? color : '#283559'
     ctx.fill()
-    ctx.lineWidth = 1.6
-    ctx.strokeStyle = COLOR.outline
+    ctx.lineWidth = 1.4
+    ctx.strokeStyle = i < filled ? COLOR.outline : '#5e74ab'
     ctx.stroke()
   }
   ctx.restore()
@@ -1217,7 +1229,7 @@ export function drawCameraCompassButton(
 export function drawTab(ctx: CanvasRenderingContext2D, rect: LayoutRect, label: string, st: CanvasWidgetDrawState, o: { icon?: IconName; count?: string } = {}) {
   const { x, width: w, height: h } = rect
   const y = rect.y + (st.pressed && !st.selected ? 1 : 0)
-  const r = RADIUS.sm + 1
+  const r = nestedRadius(RADIUS.md, 3)
   const hot = st.hovered || st.focused
   ctx.save()
 
@@ -1253,7 +1265,7 @@ export function drawTab(ctx: CanvasRenderingContext2D, rect: LayoutRect, label: 
   const textColor = st.selected ? COLOR.accentText : hot ? '#ffffff' : COLOR.muted
   const size = h < 30 ? 11.5 : 13
   const countW = o.count ? measureText(ctx, o.count, 10, 900, true) + 14 : 0
-  const showIcon = Boolean(o.icon) && w >= 74
+  const showIcon = Boolean(o.icon) && w >= (o.count ? 124 : 84)
   const iconW = showIcon ? 19 : 0
   const availTextW = Math.max(24, w - (showIcon ? 16 : 8) - iconW - (countW ? countW + 6 : 0))
   const textW = Math.min(measureText(ctx, label, size, 900, true), availTextW)
@@ -1280,7 +1292,14 @@ export function drawTab(ctx: CanvasRenderingContext2D, rect: LayoutRect, label: 
     })
   }
   ctx.restore()
-  if (st.focused) drawFocusRing(ctx, x, y, w, h, r)
+  if (st.focused) {
+    ctx.save()
+    rr(ctx, x + 1, y + 1, w - 2, h - 2, Math.max(2, r - 1))
+    ctx.strokeStyle = COLOR.accentHi
+    ctx.lineWidth = 2
+    ctx.stroke()
+    ctx.restore()
+  }
 }
 
 export function drawSegmentTrack(ctx: CanvasRenderingContext2D, rect: LayoutRect) {
@@ -1346,15 +1365,15 @@ export function drawModal(ctx: CanvasRenderingContext2D, rect: LayoutRect, accen
   ctx.strokeStyle = COLOR.outline
   ctx.lineWidth = 2.2
   ctx.stroke()
-  // Side hardware studs
-  for (const sx of [x + 12, x + w - 12]) {
-    for (const sy of [y + 12, y + h - 16]) {
+  // Side hardware studs (tucked cleanly into frame corners clear of inner buttons)
+  for (const sx of [x + 9, x + w - 9]) {
+    for (const sy of [y + 9, y + h - 11]) {
       ctx.beginPath()
-      ctx.arc(sx, sy, 3.2, 0, Math.PI * 2)
+      ctx.arc(sx, sy, 2.3, 0, Math.PI * 2)
       ctx.fillStyle = '#5e75ab'
       ctx.fill()
       ctx.strokeStyle = COLOR.outline
-      ctx.lineWidth = 1.5
+      ctx.lineWidth = 1.3
       ctx.stroke()
     }
   }
@@ -1577,11 +1596,18 @@ export function drawTitleLogo(ctx: CanvasRenderingContext2D, rect: LayoutRect) {
   const markS = Math.min(24, h * 0.19)
   drawShardMark(ctx, cx, y + markS + 4, markS)
 
-  const size = Math.min(62, w / 6.6, h * 0.44)
-  const wy = y + markS * 2 + 12 + size * 0.46
+  let size = Math.min(62, w / 6.6, h * 0.44)
   ctx.save()
   ctx.font = font(size, 900, true)
   setSpacing(ctx, size * 0.04)
+  const measuredTitleW = ctx.measureText('CROWNSHARD').width + Math.max(7, size * 0.16)
+  const maxTitleW = Math.max(120, w - 28)
+  if (measuredTitleW > maxTitleW) {
+    size = Math.max(24, size * (maxTitleW / measuredTitleW))
+    ctx.font = font(size, 900, true)
+    setSpacing(ctx, size * 0.04)
+  }
+  const wy = y + markS * 2 + 12 + size * 0.46
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
   ctx.lineJoin = 'round'
@@ -2646,21 +2672,22 @@ export function drawUnitCard(
 
   const { x, y, width: w, height: h } = rect
   const faceH = h - 4
-  const pad = 9
+  const tightCompact = faceH < 60
+  const pad = tightCompact ? 6 : 9
   const compact = faceH < 84
 
   // Glowing side accent strip on left edge (signature tactical HUD detail!)
-  rr(ctx, x - 2, y + 12, 5, Math.min(36, faceH - 24), 2.5)
+  rr(ctx, x - 2, y + (tightCompact ? 10 : 12), 5, Math.min(36, Math.max(16, faceH - (tightCompact ? 20 : 24))), 2.5)
   ctx.fillStyle = isBossPhase2 ? COLOR.accent : team
   ctx.fill()
   ctx.strokeStyle = COLOR.outline
   ctx.lineWidth = 1.6
   ctx.stroke()
 
-  const ps = compact ? faceH - pad * 2 : Math.min(48, faceH * 0.42)
+  const ps = compact ? Math.max(28, faceH - pad * 2) : Math.min(48, faceH * 0.42)
   const px = x + pad + 2
   const py = y + pad
-  drawPortraitTile(ctx, px, py, ps, portrait, { ring: isBossPhase2 ? COLOR.accent : team, ringW: 2.5, r: 10, bg: ally ? '#38629e' : isBossPhase2 ? '#6b1c3c' : '#7a3040' })
+  drawPortraitTile(ctx, px, py, ps, portrait, { ring: isBossPhase2 ? COLOR.accent : team, ringW: 2.5, r: nestedRadius(RADIUS.lg, pad), bg: ally ? '#38629e' : isBossPhase2 ? '#6b1c3c' : '#7a3040' })
 
   // Overlapping circular Star-Tier medallion at bottom-right of portrait
   if (unit.team === 'ally') {
@@ -2686,10 +2713,13 @@ export function drawUnitCard(
   const compactHpText = compact ? `${unit.hp}/${unit.maxHp}` : ''
   const compactHpW = compact ? Math.ceil(measureText(ctx, compactHpText, 11, 900, true)) + 10 : 0
   const nameMaxW = compact ? Math.max(44, tw - compactHpW) : tw
-  drawText(ctx, unit.name, tx, py + 9, { size: compact ? 13 : 14, weight: 900, maxW: nameMaxW, display: true, stroke: true, strokeWidth: 2.4 })
-  const roleW = drawChip(ctx, tx, py + 20, roleLabel.toUpperCase(), {
-    h: 16,
-    size: 8.5,
+  const nameY = tightCompact ? py + 7 : py + 9
+  const chipY = tightCompact ? py + 16 : py + 20
+  const chipH = tightCompact ? 14 : 16
+  drawText(ctx, unit.name, tx, nameY, { size: compact ? 13 : 14, weight: 900, maxW: nameMaxW, display: true, stroke: true, strokeWidth: 2.4 })
+  const roleW = drawChip(ctx, tx, chipY, roleLabel.toUpperCase(), {
+    h: chipH,
+    size: tightCompact ? 8 : 8.5,
     color: ally ? '#b8e8ff' : isBossPhase2 ? '#ffe078' : '#ffd0d6',
     bg: ally ? '#16355e' : isBossPhase2 ? '#6b1630' : '#541826',
     border: isBossPhase2 ? COLOR.accent : COLOR.outline
@@ -2700,9 +2730,9 @@ export function drawUnitCard(
     const p2Label = 'PHASE II'
     const p2EstW = Math.round(measureText(ctx, p2Label, 8.5, 900, true) + 12)
     if (badgeX + p2EstW <= badgeMaxX) {
-      const p2W = drawChip(ctx, badgeX, py + 20, p2Label, {
-        h: 16,
-        size: 8.5,
+      const p2W = drawChip(ctx, badgeX, chipY, p2Label, {
+        h: chipH,
+        size: tightCompact ? 8 : 8.5,
         color: '#ffe078',
         bg: '#6e142f',
         border: COLOR.accent
@@ -2713,9 +2743,9 @@ export function drawUnitCard(
   const lvLabel = `Lv.${unit.level ?? 1}`
   const lvEstW = Math.round(measureText(ctx, lvLabel, 8.5, 800, true) + 12)
   if (badgeX + lvEstW <= badgeMaxX) {
-    const lvW = drawChip(ctx, badgeX, py + 20, lvLabel, {
-      h: 16,
-      size: 8.5,
+    const lvW = drawChip(ctx, badgeX, chipY, lvLabel, {
+      h: chipH,
+      size: tightCompact ? 8 : 8.5,
       color: ally ? '#8ef5ff' : '#ffd6a8',
       bg: ally ? '#112a4a' : '#4a1d28',
       border: COLOR.outline
@@ -2774,8 +2804,8 @@ export function drawUnitCard(
   const [hpHi] = hpBarColor(hpRatio, !ally)
   const barX = compact ? tx : x + pad + 2
   const barW = compact ? tw : w - pad * 2 - 2
-  const barY = compact ? py + 38 : py + ps + 6
-  const barH = compact ? 11 : 11
+  const barH = tightCompact ? 9 : 11
+  const barY = compact ? Math.min(py + 38, y + faceH - barH - 4) : py + ps + 6
 
   // Segmented chunky HP bar!
   drawBar(ctx, barX, barY, barW, barH, hpRatio, hpHi, COLOR.wellDeep, compact ? 8 : 10)
@@ -2992,7 +3022,7 @@ export function drawSkillTile(
       ctx.lineWidth = 1.5
       ctx.stroke()
     } else {
-      drawStars(ctx, x + w - 5, y + 11, o.tier, o.tier, 7.5, 'right', '#c8d4f0')
+      drawStars(ctx, x + w - 8, y + 12, o.tier, o.tier, w < 74 ? 6.2 : 7, 'right', '#c8d4f0')
     }
   }
   ctx.restore()
@@ -3002,14 +3032,15 @@ export function drawSkillTile(
 /** Chunky vertical AP crystal gauge with 3D glowing gems. */
 export function drawApMeter(ctx: CanvasRenderingContext2D, rect: LayoutRect, ap: number, maxAp: number) {
   const { x, y, width: w, height: h } = rect
-  drawSurface(ctx, rect, { r: RADIUS.md, lipH: 4, fill: '#223b66', fillBot: '#152545', rim: '#66d9ff66' })
+  drawSurface(ctx, rect, { r: nestedRadius(RADIUS.xl, 8), lipH: 4, fill: '#223b66', fillBot: '#152545', rim: '#66d9ff66' })
   const cx = x + w / 2
   const faceH = h - 4
-  const big = Math.min(26, w * 0.54)
-  drawText(ctx, 'AP', cx, y + 12, { size: 9.5, weight: 900, color: COLOR.ap, align: 'center', spacing: 1.4, display: true, stroke: true, strokeWidth: 2 })
-  drawText(ctx, `${ap}`, cx, y + 16 + big * 0.58, { size: big, weight: 900, align: 'center', display: true, stroke: true, strokeWidth: 3.4 })
+  const big = Math.min(24, w * 0.52, faceH * 0.36)
+  const apLabelY = y + Math.max(9, Math.round(faceH * 0.16))
+  drawText(ctx, 'AP', cx, apLabelY, { size: 9, weight: 900, color: COLOR.ap, align: 'center', spacing: 1.2, display: true, stroke: true, strokeWidth: 2 })
   const pipR = Math.min(6, (faceH - 40 - big) / (maxAp * 2.5))
   if (pipR >= 2.8) {
+    drawText(ctx, `${ap}`, cx, y + 16 + big * 0.56, { size: big, weight: 900, align: 'center', display: true, stroke: true, strokeWidth: 3.2 })
     const total = maxAp * pipR * 2.5
     let py = y + faceH - 7 - total + pipR * 1.25
     for (let i = maxAp - 1; i >= 0; i--) {
@@ -3017,7 +3048,8 @@ export function drawApMeter(ctx: CanvasRenderingContext2D, rect: LayoutRect, ap:
       py += pipR * 2.5
     }
   } else {
-    drawText(ctx, `/ ${maxAp}`, cx, y + faceH - 11, { size: 10, weight: 800, color: COLOR.muted, align: 'center', display: true })
+    drawText(ctx, `${ap}`, cx, y + Math.round(faceH * 0.52), { size: big, weight: 900, align: 'center', display: true, stroke: true, strokeWidth: 3.2 })
+    drawText(ctx, `/ ${maxAp}`, cx, y + faceH - Math.max(8, Math.round(faceH * 0.15)), { size: 9.5, weight: 800, color: COLOR.muted, align: 'center', display: true })
   }
 }
 
@@ -3360,7 +3392,7 @@ export function drawDiscoveryTipCard(
 }
 
 export function drawEmptyNote(ctx: CanvasRenderingContext2D, rect: LayoutRect, text: string, accent?: string) {
-  drawWell(ctx, rect, RADIUS.md)
+  drawWell(ctx, rect, nestedRadius(RADIUS.xl, 10))
   drawParagraph(ctx, text, rect.x + 12, rect.y + 6, rect.width - 24, rect.height - 12, {
     size: 12,
     weight: 700,
@@ -9136,7 +9168,7 @@ export function drawStageMasteryChecklist(
     compact?: boolean
   }
 ) {
-  drawWell(ctx, rect, RADIUS.md)
+  drawWell(ctx, rect, nestedRadius(RADIUS.xl, 10))
   ctx.save()
   ctx.beginPath()
   ctx.rect(rect.x + 1, rect.y + 1, Math.max(0, rect.width - 2), Math.max(0, rect.height - 2))
@@ -9167,12 +9199,13 @@ export function drawStageMasteryChecklist(
   })
 
   if (compact) {
-    // Ultra-compact 3-column inline strip so mobile & short landscape never overflow
+    // Ultra-compact 3-column inline strip evenly distributed across the full width
     const rowY = rect.y + 28
-    const colW = pw / 3
-    for (let i = 0; i < opts.objectives.length; i++) {
+    const n = opts.objectives.length
+    for (let i = 0; i < n; i++) {
       const obj = opts.objectives[i]
-      const cx = px + i * colW
+      const align: 'left' | 'center' | 'right' = i === 0 ? 'left' : i === n - 1 ? 'right' : 'center'
+      const cx = i === 0 ? px : i === n - 1 ? px + pw : px + pw * 0.5
       const shortLabel = obj.id === 'clear'
         ? 'Clear'
         : obj.id === 'no_ko'
@@ -9183,7 +9216,8 @@ export function drawStageMasteryChecklist(
         size: 9.2,
         weight: obj.completed ? 800 : 700,
         color: textCol,
-        maxW: colW - 4
+        align,
+        maxW: pw / 3 - 2
       })
     }
   } else {
@@ -11316,8 +11350,10 @@ export function drawCodexEnemyDetail(
     cy += loreH + gap
   }
 
-  // Encounter Stages
-  const stageH = maxBottom - cy
+  // Encounter Stages (sized to content so portrait doesn't stretch a huge empty void)
+  const availStageH = maxBottom - cy
+  const estStageRows = Math.max(1, Math.ceil(Math.max(1, entry.stages.length) / (innerW < 320 ? 2 : 3)))
+  const stageH = Math.min(availStageH, Math.max(52, estStageRows * 23 + 30))
   if (stageH >= 38) {
     drawCodexSectionBox(ctx, innerX, cy, innerW, stageH, 'ENCOUNTER STAGES', COLOR.accentHi)
     drawCodexStageTags(ctx, innerX + 11, cy + 21, innerW - 20, Math.max(18, stageH - 25), entry.stages, 'Abyss & Summons')
@@ -12076,7 +12112,7 @@ export function drawWeatherPreviewChip(
   ctx.stroke()
 
   drawWeatherIcon(ctx, x + 11, y + h * 0.5, 11.5, weather, timeOfDay)
-  drawText(ctx, label, x + 21, y + h * 0.5 + 3.2, {
+  drawText(ctx, label, x + 21, y + h * 0.5 + 0.5, {
     size: 9.2,
     weight: 800,
     color: spec.accentHex,
