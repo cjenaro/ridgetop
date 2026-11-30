@@ -29,6 +29,7 @@ import {
   cancelActionCamera, createActionCameraState, isActionCameraActive,
   isActionCameraEnabled, stepActionCamera, triggerActionCameraCue
 } from './action-camera.ts'
+import { createCrownshardCampShaders } from './camp-shaders.ts'
 import { computeWeatherLighting } from './weather.ts'
 import type { ShiftedBattleLighting } from './weather.ts'
 import {
@@ -997,6 +998,7 @@ function buildWorldMapDioramaBatches(): InstanceBatch[] {
 
 export function createCrownshardScene(renderer: LowPolyRenderer) {
   const campBatches = buildCampDioramaBatches()
+  const campShaders = createCrownshardCampShaders()
   let worldMapStaticBatches: InstanceBatch[] | null = null
   let cachedBoardKey = ''
   let appliedLightingKey = ''
@@ -1184,6 +1186,8 @@ export function createCrownshardScene(renderer: LowPolyRenderer) {
     const key = `battle:${battle.biome}:${battle.weather}:${battle.timeOfDay}:${cachedBoardKey}`
     if (key === appliedLightingKey && cachedBattleLighting) return cachedBattleLighting
     appliedLightingKey = key
+    renderer.setBackdrop(null)
+    renderer.setPostProcess(null)
 
     const style = BIOME_STYLES[battle.biome]
     const shifted = computeWeatherLighting(style, battle.weather, battle.timeOfDay)
@@ -1380,6 +1384,8 @@ export function createCrownshardScene(renderer: LowPolyRenderer) {
   function applyCampLightingOnce() {
     if (appliedLightingKey === 'camp') return
     appliedLightingKey = 'camp'
+    renderer.setBackdrop(campShaders.backdrop)
+    renderer.setPostProcess(campShaders.post)
 
     const style = BIOME_STYLES.meadow
     renderer.setLighting({
@@ -3701,6 +3707,8 @@ export function createCrownshardScene(renderer: LowPolyRenderer) {
     const isArmory = campFraming === 'armory'
     const campShiftTarget = campFraming === 'camp' || isArmory ? 1 : 0
     campShift += (campShiftTarget - campShift) * Math.min(1, dt * 6)
+    const firePulse = Math.max(0, Math.min(1, (flameScale - 0.295) / 0.09))
+    campShaders.update(campShift, firePulse, isArmory ? 1 : 0)
     armoryFocusW += ((isArmory ? 1 : 0) - armoryFocusW) * Math.min(1, dt * 7)
     armoryFocusX += (focusGoalX - armoryFocusX) * Math.min(1, dt * 8)
     armoryFocusZ += (focusGoalZ - armoryFocusZ) * Math.min(1, dt * 8)
@@ -3829,6 +3837,8 @@ export function createCrownshardScene(renderer: LowPolyRenderer) {
   function applyWorldMapLightingOnce() {
     if (appliedLightingKey === 'world') return
     appliedLightingKey = 'world'
+    renderer.setBackdrop(null)
+    renderer.setPostProcess(null)
     renderer.setLighting({
       direction: [-0.46, 0.82, 0.34],
       ambient: 0.50,
@@ -4304,6 +4314,9 @@ export function createCrownshardScene(renderer: LowPolyRenderer) {
     },
     project,
     dispose() {
+      renderer.setBackdrop(null)
+      renderer.setPostProcess(null)
+      campShaders.dispose()
       for (const b of campBatches) renderer.release(b)
       if (worldMapStaticBatches) {
         for (const b of worldMapStaticBatches) renderer.release(b)
