@@ -458,6 +458,14 @@ async function start() {
     return vp
   }
   let focusMode = false
+  let worldMapInspectorOpen = true
+  function dismissWorldMapInspector() {
+    if (!worldMapInspectorOpen && selectedWorldEventId === null) return
+    worldMapInspectorOpen = false
+    selectedWorldEventId = null
+    state.sounds.push({ kind: 'card', pitch: 0.92 })
+    uiDirty = true
+  }
   let turnTimelineExpanded = false
   let pendingOaMoveCell: { col: number; row: number; preview: PathOpportunityPreview } | null = null
   let inspectedTileCell: { col: number; row: number } | null = null
@@ -1105,6 +1113,7 @@ async function start() {
     packAnim = null
     selectedWorldEventId = null
     pendingWorldEventId = null
+    worldMapInspectorOpen = true
     if (selectStageId && CHAPTER_BY_ID[selectStageId]) {
       state.campaign.selectedStageId = selectStageId
       pendingChapter = CHAPTER_BY_ID[selectStageId].index
@@ -2364,7 +2373,11 @@ async function start() {
       if (worldMapTouches.size < 2) worldMapPinch = null
     }
     if (worldMapDrag && worldMapDrag.pointerId === event.pointerId) {
+      const drag = worldMapDrag
       worldMapDrag = null
+      if (!drag.dragged && drag.mode === 'pan' && screen === 'world' && worldMapInspectorOpen) {
+        dismissWorldMapInspector()
+      }
       return
     }
     if (event.pointerType === 'touch') {
@@ -2582,6 +2595,11 @@ async function start() {
       if (event.code === 'Escape' && !event.repeat && (worldMap3DCam.flyIn?.active || pendingWorldFlyIn)) {
         event.preventDefault()
         cancelWorldDeployFlyIn()
+        return
+      }
+      if (event.code === 'Escape' && !event.repeat && worldMapInspectorOpen) {
+        event.preventDefault()
+        dismissWorldMapInspector()
         return
       }
       if (event.code === 'KeyQ') {
@@ -3084,7 +3102,7 @@ async function start() {
       if (left + nodeW < -20 || left > w + 20 || top + nodeH < -20 || top > h + 20) continue
       const unlocked = unlockedSet.has(stage.id)
       const cleared = clearedSet.has(stage.id)
-      const isSel = !selectedEvent && selected.id === stage.id
+      const isSel = worldMapInspectorOpen && !selectedEvent && selected.id === stage.id
       const isNextStory = unlocked && !cleared && isMainStoryStage(stage)
       const isSideQuest = unlocked && !cleared && !isMainStoryStage(stage)
       const nodeMastery = cleared ? getStageMasteryRecord(camp, stage.id) : null
@@ -3107,6 +3125,7 @@ async function start() {
             audio.unlock()
             cancelWorldDeployFlyIn()
             selectedWorldEventId = null
+            worldMapInspectorOpen = true
             camp.selectedStageId = stage.id
             if (!stage.comingSoon) pendingChapter = stage.index
             pendingEndless = 0
@@ -3166,6 +3185,7 @@ async function start() {
             audio.unlock()
             cancelWorldDeployFlyIn()
             selectedWorldEventId = ev.id
+            worldMapInspectorOpen = true
             focusWorldMapOnPoint(ev.mapX, ev.mapY)
             state.sounds.push({ kind: ev.kind === 'wandering_merchant' ? 'coin' : 'card', pitch: 1.15 })
             uiDirty = true
@@ -3673,57 +3693,74 @@ async function start() {
         })
       }
     }, [
-      // Header: Region + Special/Soon Badge + Stage Title
-      boxNode({
-        id: 'wm-st-head',
-        style: { height: headH },
-        widget: {
-          type: 'panel',
-          draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => {
-            const chipH = shortH ? 16 : 18
-            const chipSize = shortH ? 8.5 : 9
-            const tag = selectedSoon
-              ? 'COMING SOON'
-              : selectedIsAbyss
-                ? formatAbyssFloorLabel(abyssSelectedFloor)
-                : (selected.specialTag ?? regionMeta.name)
-            const tagBg = selectedSoon ? '#6e3226'
-              : selected.kind === 'boss' ? '#5e1a2a'
-              : selected.kind === 'elite' ? '#4a2417'
-              : selected.kind === 'treasure' ? '#4a3610'
-              : selected.kind === 'special' ? '#1c4236'
-              : '#1e2c4f'
-            const tagCol = selectedSoon ? '#ffe6b8'
-              : selected.kind === 'boss' ? '#ff9ea8'
-              : selected.kind === 'elite' ? '#ffa266'
-              : selected.kind === 'treasure' || selected.kind === 'special' ? COLOR.accentHi
-              : COLOR.ally
-            drawChip(ctx, rect.x, rect.y, tag.toUpperCase(), { h: chipH, size: chipSize, color: tagCol, bg: tagBg })
-            if (selectedCleared) {
-              drawChip(ctx, rect.x + rect.width, rect.y, 'CLEARED', {
-                h: chipH, size: chipSize, color: '#072b16', bg: COLOR.good, icon: 'check', align: 'right'
-              })
-            } else if (!selectedSoon && !selectedUnlocked) {
-              drawChip(ctx, rect.x + rect.width, rect.y, 'LOCKED', {
-                h: chipH, size: chipSize, color: COLOR.muted, bg: '#222b42', icon: 'lock', align: 'right'
-              })
-            } else {
-              drawChip(ctx, rect.x + rect.width, rect.y, regionMeta.name.toUpperCase(), {
-                h: chipH, size: 8.5, color: '#d8e3ff', bg: '#161f38', align: 'right'
+      // Header: Region + Special/Soon Badge + Stage Title + Close button
+      row({ id: 'wm-st-head-row', style: { height: headH, gap: 6, align: 'start' } }, [
+        boxNode({
+          id: 'wm-st-head',
+          style: { grow: 1, height: headH },
+          widget: {
+            type: 'panel',
+            draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => {
+              const chipH = shortH ? 16 : 18
+              const chipSize = shortH ? 8.5 : 9
+              const tag = selectedSoon
+                ? 'COMING SOON'
+                : selectedIsAbyss
+                  ? formatAbyssFloorLabel(abyssSelectedFloor)
+                  : (selected.specialTag ?? regionMeta.name)
+              const tagBg = selectedSoon ? '#6e3226'
+                : selected.kind === 'boss' ? '#5e1a2a'
+                : selected.kind === 'elite' ? '#4a2417'
+                : selected.kind === 'treasure' ? '#4a3610'
+                : selected.kind === 'special' ? '#1c4236'
+                : '#1e2c4f'
+              const tagCol = selectedSoon ? '#ffe6b8'
+                : selected.kind === 'boss' ? '#ff9ea8'
+                : selected.kind === 'elite' ? '#ffa266'
+                : selected.kind === 'treasure' || selected.kind === 'special' ? COLOR.accentHi
+                : COLOR.ally
+              drawChip(ctx, rect.x, rect.y, tag.toUpperCase(), { h: chipH, size: chipSize, color: tagCol, bg: tagBg })
+              if (selectedCleared) {
+                drawChip(ctx, rect.x + rect.width, rect.y, 'CLEARED', {
+                  h: chipH, size: chipSize, color: '#072b16', bg: COLOR.good, icon: 'check', align: 'right'
+                })
+              } else if (!selectedSoon && !selectedUnlocked) {
+                drawChip(ctx, rect.x + rect.width, rect.y, 'LOCKED', {
+                  h: chipH, size: chipSize, color: COLOR.muted, bg: '#222b42', icon: 'lock', align: 'right'
+                })
+              } else {
+                drawChip(ctx, rect.x + rect.width, rect.y, regionMeta.name.toUpperCase(), {
+                  h: chipH, size: 8.5, color: '#d8e3ff', bg: '#161f38', align: 'right'
+                })
+              }
+              drawText(ctx, selected.title, rect.x, rect.y + (shortH ? 28 : isCompact ? 31 : 38), {
+                size: shortH ? 14.5 : isCompact ? 15.5 : 19,
+                weight: 900,
+                color: '#ffffff',
+                maxW: rect.width,
+                display: true,
+                stroke: true,
+                strokeWidth: 3
               })
             }
-            drawText(ctx, selected.title, rect.x, rect.y + (shortH ? 28 : isCompact ? 31 : 38), {
-              size: shortH ? 14.5 : isCompact ? 15.5 : 19,
-              weight: 900,
-              color: '#ffffff',
-              maxW: rect.width,
-              display: true,
-              stroke: true,
-              strokeWidth: 3
-            })
           }
-        }
-      }),
+        }),
+        boxNode({
+          id: 'wm-insp-close',
+          style: { width: vp.isTouchPrimary ? 40 : 32, height: vp.isTouchPrimary ? 40 : 32 },
+          widget: {
+            type: 'button',
+            label: 'Close',
+            onPress: () => {
+              audio.unlock()
+              dismissWorldMapInspector()
+            },
+            draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawButton(
+              ctx, rect, '✕', st, { variant: 'ghost', size: 13 }
+            )
+          }
+        })
+      ]),
 
       // Sub-tab bar when compact or stacked sections would overflow (keeps Battle / Challenge / Trade strictly inside viewport)
       ...inspectorTabBarNodes,
@@ -4347,34 +4384,51 @@ async function start() {
           })
         }
       }, [
-        // Event Header
-        boxNode({
-          id: 'wm-ev-head',
-          style: { height: isCompact ? 40 : 50 },
-          widget: {
-            type: 'panel',
-            draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => {
-              drawChip(ctx, rect.x, rect.y, tagLabel, { h: 18, size: 9, color: tagCol, bg: tagBg })
-              drawChip(ctx, rect.x + rect.width, rect.y, turnsChip, {
-                h: 18,
-                size: 9,
-                color: ev.expiresAfterBattles <= 1 ? '#ffffff' : COLOR.accentHi,
-                bg: ev.expiresAfterBattles <= 1 ? '#a82235' : '#1b2647',
-                icon: 'hourglass',
-                align: 'right'
-              })
-              drawText(ctx, ev.title, rect.x, rect.y + (isCompact ? 31 : 37), {
-                size: isCompact ? 15 : 18.5,
-                weight: 900,
-                color: '#ffffff',
-                maxW: rect.width,
-                display: true,
-                stroke: true,
-                strokeWidth: 3
-              })
+        // Event Header + Close button
+        row({ id: 'wm-ev-head-row', style: { height: isCompact ? 40 : 50, gap: 6, align: 'start' } }, [
+          boxNode({
+            id: 'wm-ev-head',
+            style: { grow: 1, height: isCompact ? 40 : 50 },
+            widget: {
+              type: 'panel',
+              draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => {
+                drawChip(ctx, rect.x, rect.y, tagLabel, { h: 18, size: 9, color: tagCol, bg: tagBg })
+                drawChip(ctx, rect.x + rect.width, rect.y, turnsChip, {
+                  h: 18,
+                  size: 9,
+                  color: ev.expiresAfterBattles <= 1 ? '#ffffff' : COLOR.accentHi,
+                  bg: ev.expiresAfterBattles <= 1 ? '#a82235' : '#1b2647',
+                  icon: 'hourglass',
+                  align: 'right'
+                })
+                drawText(ctx, ev.title, rect.x, rect.y + (isCompact ? 31 : 37), {
+                  size: isCompact ? 15 : 18.5,
+                  weight: 900,
+                  color: '#ffffff',
+                  maxW: rect.width,
+                  display: true,
+                  stroke: true,
+                  strokeWidth: 3
+                })
+              }
             }
-          }
-        }),
+          }),
+          boxNode({
+            id: 'wm-ev-close',
+            style: { width: vp.isTouchPrimary ? 40 : 32, height: vp.isTouchPrimary ? 40 : 32 },
+            widget: {
+              type: 'button',
+              label: 'Close',
+              onPress: () => {
+                audio.unlock()
+                dismissWorldMapInspector()
+              },
+              draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawButton(
+                ctx, rect, '✕', st, { variant: 'ghost', size: 13 }
+              )
+            }
+          })
+        ]),
 
         // Event Meta Strip
         boxNode({
@@ -4622,9 +4676,11 @@ async function start() {
     const wmTipW = mobile
       ? Math.min(w - outerPad * 2 - (narrowPhone ? zoomCtrlW + 8 : 0), 312)
       : Math.min(326, Math.max(220, w - inspW - outerPad * 3))
-    const activeInspH = selectedEvent
-      ? (mobile ? Math.min(maxInspH, Math.round(h * 0.58)) : Math.min(maxInspH, 444))
-      : inspH
+    const activeInspH = !worldMapInspectorOpen
+      ? 0
+      : selectedEvent
+        ? (mobile ? Math.min(maxInspH, Math.round(h * 0.58)) : Math.min(maxInspH, 444))
+        : inspH
     const wmTipFits = Boolean(wmTip) && (!mobile || wmTipTopY + 124 < h - activeInspH - 16)
     const wmTipNodes: LayoutNode[] = wmTip && wmTipFits
       ? [buildScreenDiscoveryTipNode('world_map', wmTip, vp, {
@@ -4640,7 +4696,8 @@ async function start() {
     const inspRectY = mobile ? (h - safePad - 8 - activeInspH) : (safePad + inspTopInset)
     const mapNodes: LayoutNode[] = []
     for (const entry of mapNodeEntries) {
-      const occludedByInspector = entry.cx >= inspRectX && entry.cx <= inspRectX + inspW
+      const occludedByInspector = worldMapInspectorOpen
+        && entry.cx >= inspRectX && entry.cx <= inspRectX + inspW
         && entry.cy >= inspRectY && entry.cy <= inspRectY + activeInspH
       if (!occludedByInspector) mapNodes.push(entry.node)
     }
@@ -5033,7 +5090,7 @@ async function start() {
       })]),
 
       ...wmTipNodes,
-      inspectorPanel
+      ...(worldMapInspectorOpen ? [inspectorPanel] : [])
     ])
   }
 
@@ -11670,7 +11727,7 @@ async function start() {
           width: w,
           height: h,
           time: worldMapTime,
-          selectedStageId: state.campaign.selectedStageId,
+          selectedStageId: worldMapInspectorOpen ? state.campaign.selectedStageId : '',
           recommendedStageId: getNextRecommendedStage(state.campaign).id,
           clearedIds,
           unlockedIds,
