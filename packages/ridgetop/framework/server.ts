@@ -15,6 +15,11 @@ export type {
   RoomServiceOptions
 } from './room-server.ts'
 export { createCookieSession, createIdentity, createRecords, openRecords } from './records.ts'
+export { createAnalyticsHandler, createNdjsonAnalyticsSink, validateAnalyticsBatch } from './analytics-server.ts'
+export type {
+  AnalyticsHandlerOptions, AnalyticsRateLimitOptions, AnalyticsRequestMeta,
+  AnalyticsSink, NdjsonAnalyticsSinkOptions
+} from './analytics-server.ts'
 export { createDecisionApi, loadDotEnv, parseDotEnv, resolveDecisionEnv } from './decision-api.ts'
 export type { DecisionApiOptions, ResolvedDecisionEnv } from './decision-api.ts'
 export type { Decision, DecisionDetailed, DecisionInput, DecisionUsage } from './types.ts'

@@ -172,6 +172,7 @@ renderer.render(camera, [cliffs], color('#22394b'))
 | `fixedLoop({ update, render })` | Runs fixed 60 Hz updates and supplies interpolation alpha and the animation timestamp in milliseconds. Returns a stop function. |
 | `createRenderer(canvas, options)` | The original 2D rectangle batching API. |
 | `connectRoom({ endpoint, readInput, onStatus })` | A client for the platformer room protocol. Call `flush(now)` and `sample(now)` each frame. The server uses a 60 Hz fixed step and streams snapshots at 20 Hz. |
+| `createAnalytics(options)` | Opt-in, pluggable gameplay analytics client (`consentMode: 'opt-in'` by default; nothing is sent until `setConsent('granted')`). Supports `track()`, `screen()`, `timing()`, `error()`, `setContext()`, offline queue persistence, lifecycle flushes, and custom `transport` or `endpoint`. Ridgetop does not host any collector; optionally mount `createAnalyticsHandler({ sink })` from `ridgetop/server` (with your own DB sink or `createNdjsonAnalyticsSink()`) on your server. |
 
 GPU backends use a depth buffer, back-face culling, and opaque flat directional lighting. Static meshes are uploaded once per renderer. Instance buffers change only when a batch revision changes. Canvas 2D normally sorts clipped polygons by depth. For overlapping model parts, set `canvasDepth: true` to depth-test individual pixels on the CPU. This mode writes one image to the canvas per draw and its cost scales with pixel count. The starter enables it for its live Canvas fallback. Sprite baking always uses it.
 

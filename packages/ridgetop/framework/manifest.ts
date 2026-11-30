@@ -57,7 +57,7 @@ export const BROWSER_RUNTIME_MODULES: readonly string[] = Object.freeze([
   'index.js', 'rng.js', 'loop.js', 'renderer.js', 'room-client.js',
   'geometry.js', 'instances.js', 'low-poly.js', 'mesh-gpu.js', 'mesh-gl.js', 'mesh-canvas.js',
   'glsl-transpile.js', 'shaders.js',
-  'input.js', 'vehicle.js', 'page.js', 'platform.js', 'backup.js', 'audio.js', 'audio-assets.js', 'import-mesh.js',
+  'input.js', 'vehicle.js', 'page.js', 'platform.js', 'backup.js', 'analytics.js', 'audio.js', 'audio-assets.js', 'import-mesh.js',
   'perf.js', 'sprites.js', 'sprite-sheet.js', 'pixel-rig.js',
   'art.js', 'art-recipe.js', 'art-builder.js', 'character-builder.js', 'platformer.js', 'animation.js', 'physics3d.js',
   'ui.js', 'ui-layout.js', 'ui-canvas.js'
@@ -93,6 +93,7 @@ export const SERVER_FRAMEWORK_MODULES: readonly string[] = Object.freeze([
   'ws.js',
   'room-server.js',
   'records.js',
+  'analytics-server.js',
   'server.js',
   'module-bundle.js',
   'target-steam.js',

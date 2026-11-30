@@ -27,6 +27,16 @@ export type {
   SaveBackupEnvelope, SaveBackupInspectResult, SaveBackupManager, SaveBackupOptions,
   SaveBackupRestoreResult, SaveBackupStorage
 } from './backup.ts'
+export {
+  ANALYTICS_SCHEMA_VERSION, createAnalytics, createConsoleAnalyticsTransport,
+  createHttpAnalyticsTransport, createMemoryAnalyticsTransport
+} from './analytics.ts'
+export type {
+  AnalyticsBatch, AnalyticsClient, AnalyticsConsent, AnalyticsConsentMode, AnalyticsEvent,
+  AnalyticsFlushResult, AnalyticsIdentityMode, AnalyticsOptions, AnalyticsPrimitive,
+  AnalyticsProperties, AnalyticsStorage, AnalyticsTransport, AnalyticsTransportSendOptions,
+  HttpAnalyticsTransportOptions, MemoryAnalyticsTransport
+} from './analytics.ts'
 export { createSoundscape, createStepSequencer, createSynthAudio } from './audio.ts'
 export type {
   AudioBus, AudioMotif, MotifInput, MotifNote, NoiseBedSpec, NoiseBurstOptions, PlayMotifOptions,
