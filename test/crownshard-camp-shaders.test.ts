@@ -2,8 +2,15 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import type { Color, LowPolyRenderer, ProceduralShader, RenderStats } from 'ridgetop'
 import { createCrownshardCampShaders } from '../examples/crownshard/crownshard/camp-shaders.ts'
+import { createCrownshardBattleShaders, createCrownshardWorldMapShaders } from '../examples/crownshard/crownshard/atmosphere-shaders.ts'
 import { createCrownshardScene } from '../examples/crownshard/crownshard/scene.ts'
 import { createInitialState, startStageBattle } from '../examples/crownshard/crownshard/simulation.ts'
+import { createWorldMap3DCamera } from '../examples/crownshard/crownshard/world-map-3d.ts'
+
+function firstShader(s: ProceduralShader | readonly ProceduralShader[] | null): ProceduralShader | null {
+  if (!s) return null
+  return 'label' in s ? s : (s[0] ?? null)
+}
 
 test('Crownshard camp backdrop & post shaders transpile cleanly to GLSL, WGSL, and Godot .gdshader', () => {
   const shaders = createCrownshardCampShaders()
@@ -37,16 +44,18 @@ test('Crownshard camp backdrop & post shaders transpile cleanly to GLSL, WGSL, a
   }
 })
 
-test('Crownshard scene activates camp shaders in Camp, clears them in Battle, and disposes on cleanup', () => {
-  let activeBackdrop: ProceduralShader | null = null
-  let activePost: ProceduralShader | readonly ProceduralShader[] | null = null
+test('Crownshard scene switches shaders across Camp, Battle Weather, and World Map Water and disposes cleanly', () => {
+  const stateRef: {
+    backdrop: ProceduralShader | null
+    post: ProceduralShader | readonly ProceduralShader[] | null
+  } = { backdrop: null, post: null }
   const stats: RenderStats = { drawCalls: 1, triangles: 12, instances: 1, uploadBytes: 0, culledBatches: 0 }
   const fakeRenderer = {
     name: 'Canvas 2D' as const,
     canvas: { width: 1280, height: 720, clientWidth: 1280, clientHeight: 720 } as HTMLCanvasElement,
     setLighting() {},
-    setBackdrop(shader: ProceduralShader | null) { activeBackdrop = shader },
-    setPostProcess(shaders: ProceduralShader | readonly ProceduralShader[] | null) { activePost = shaders },
+    setBackdrop(shader: ProceduralShader | null) { stateRef.backdrop = shader },
+    setPostProcess(shaders: ProceduralShader | readonly ProceduralShader[] | null) { stateRef.post = shaders },
     release() {},
     releaseMesh() {},
     dispose() {},
@@ -58,10 +67,10 @@ test('Crownshard scene activates camp shaders in Camp, clears them in Battle, an
   scene.setCampFraming('camp')
   scene.render(state, 0.05, 1280, 720)
 
-  assert.ok(activeBackdrop !== null, 'sets procedural backdrop shader in Camp')
-  assert.ok(activePost !== null, 'sets hearthside post-process shader in Camp')
-  const campBackdrop: ProceduralShader = activeBackdrop
-  const campPost: ProceduralShader = Array.isArray(activePost) ? activePost[0] : activePost
+  assert.ok(stateRef.backdrop !== null, 'sets procedural backdrop shader in Camp')
+  assert.ok(stateRef.post !== null, 'sets hearthside post-process shader in Camp')
+  const campBackdrop: ProceduralShader = stateRef.backdrop
+  const campPost: ProceduralShader = Array.isArray(stateRef.post) ? stateRef.post[0] : stateRef.post
   assert.equal(campBackdrop.getUniform('uArmoryDim'), 0)
 
   // Switching to Armory updates uArmoryDim to 1
@@ -69,14 +78,60 @@ test('Crownshard scene activates camp shaders in Camp, clears them in Battle, an
   scene.render(state, 0.05, 1280, 720)
   assert.equal(campBackdrop.getUniform('uArmoryDim'), 1)
 
-  // Entering Battle clears both backdrop and post-process shaders
-  startStageBattle(state, 'c1_1')
+  // Entering Battle switches to battle weather shaders (null post on clear, weather post on rain)
+  startStageBattle(state, 'c1_1', 0, { weather: 'clear', timeOfDay: 'day' })
   scene.render(state, 0.05, 1280, 720)
-  assert.equal(activeBackdrop, null, 'clears camp backdrop on battle transition')
-  assert.equal(activePost, null, 'clears camp post-process on battle transition')
+  assert.equal(stateRef.backdrop?.label, 'crownshard-battle-sky', 'sets battle sky backdrop')
+  assert.equal(stateRef.post, null, 'skips battle weather post-process on clear weather')
+
+  startStageBattle(state, 'c1_1', 0, { weather: 'rain', timeOfDay: 'dusk' })
+  scene.render(state, 0.05, 1280, 720)
+  assert.equal(firstShader(stateRef.post)?.label, 'crownshard-battle-weather-post', 'activates weather post-process on rain')
+
+  // World Map activates maritime backdrop + river/ocean water caustic post-process
+  scene.renderWorldMap3D(
+    state,
+    createWorldMap3DCamera(),
+    {
+      width: 1280,
+      height: 720,
+      dt: 0.05,
+      time: 1.2,
+      unlockedIds: new Set(['c1_1']),
+      clearedIds: new Set(),
+      selectedStageId: 'c1_1'
+    }
+  )
+  assert.equal(stateRef.backdrop?.label, 'crownshard-worldmap-sky', 'sets world-map sky backdrop')
+  assert.equal(firstShader(stateRef.post)?.label, 'crownshard-worldmap-water-post', 'sets world-map water/river post-process')
 
   // Disposing scene cleans up shaders
   scene.dispose()
   assert.equal(campBackdrop.disposed, true)
   assert.equal(campPost.disposed, true)
+})
+
+test('Crownshard battle weather and world-map water shaders transpile cleanly to GLSL, WGSL, and Godot .gdshader', () => {
+  const battle = createCrownshardBattleShaders()
+  const world = createCrownshardWorldMapShaders()
+  try {
+    for (const target of ['glsl', 'wgsl', 'gdshader'] as const) {
+      assert.ok(battle.backdrop.compile(target).code.length > 200, `battle backdrop -> ${target}`)
+      assert.ok(battle.post.compile(target).code.length > 200, `battle post -> ${target}`)
+      assert.ok(world.backdrop.compile(target).code.length > 150, `world backdrop -> ${target}`)
+      assert.ok(world.post.compile(target).code.length > 200, `world water post -> ${target}`)
+    }
+    const bPostWgsl = battle.post.compile('wgsl').code
+    assert.ok(bPostWgsl.includes('rt_sample_scene('))
+    assert.ok(bPostWgsl.includes('fn rainLayer('))
+    assert.ok(bPostWgsl.includes('fn snowLayer('))
+
+    const wPostWgsl = world.post.compile('wgsl').code
+    assert.ok(wPostWgsl.includes('rt_sample_scene('))
+    assert.ok(wPostWgsl.includes('waterMask'))
+    assert.ok(wPostWgsl.includes('riverMask'))
+  } finally {
+    battle.dispose()
+    world.dispose()
+  }
 })

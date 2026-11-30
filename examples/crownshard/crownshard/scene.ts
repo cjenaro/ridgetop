@@ -30,6 +30,7 @@ import {
   isActionCameraEnabled, stepActionCamera, triggerActionCameraCue
 } from './action-camera.ts'
 import { createCrownshardCampShaders } from './camp-shaders.ts'
+import { createCrownshardBattleShaders, createCrownshardWorldMapShaders } from './atmosphere-shaders.ts'
 import { computeWeatherLighting } from './weather.ts'
 import type { ShiftedBattleLighting } from './weather.ts'
 import {
@@ -999,6 +1000,8 @@ function buildWorldMapDioramaBatches(): InstanceBatch[] {
 export function createCrownshardScene(renderer: LowPolyRenderer) {
   const campBatches = buildCampDioramaBatches()
   const campShaders = createCrownshardCampShaders()
+  const battleShaders = createCrownshardBattleShaders()
+  const worldMapShaders = createCrownshardWorldMapShaders()
   let worldMapStaticBatches: InstanceBatch[] | null = null
   let cachedBoardKey = ''
   let appliedLightingKey = ''
@@ -1186,12 +1189,18 @@ export function createCrownshardScene(renderer: LowPolyRenderer) {
     const key = `battle:${battle.biome}:${battle.weather}:${battle.timeOfDay}:${cachedBoardKey}`
     if (key === appliedLightingKey && cachedBattleLighting) return cachedBattleLighting
     appliedLightingKey = key
-    renderer.setBackdrop(null)
-    renderer.setPostProcess(null)
 
     const style = BIOME_STYLES[battle.biome]
     const shifted = computeWeatherLighting(style, battle.weather, battle.timeOfDay)
     cachedBattleLighting = shifted
+    const skyTop: Vec3 = [
+      Math.max(0.03, shifted.skyBounce[0] * 0.48),
+      Math.max(0.04, shifted.skyBounce[1] * 0.52),
+      Math.max(0.08, shifted.skyBounce[2] * 0.62)
+    ]
+    const useWeatherPost = battleShaders.configure(battle.weather, battle.timeOfDay, skyTop, shifted.fog)
+    renderer.setBackdrop(battleShaders.backdrop)
+    renderer.setPostProcess(useWeatherPost ? battleShaders.post : null)
     const points: PointLight[] = []
     for (let i = 0; i < Math.min(4, boardBraziers.length); i++) {
       const baseIntensity =
@@ -3837,8 +3846,8 @@ export function createCrownshardScene(renderer: LowPolyRenderer) {
   function applyWorldMapLightingOnce() {
     if (appliedLightingKey === 'world') return
     appliedLightingKey = 'world'
-    renderer.setBackdrop(null)
-    renderer.setPostProcess(null)
+    renderer.setBackdrop(worldMapShaders.backdrop)
+    renderer.setPostProcess(worldMapShaders.post)
     renderer.setLighting({
       direction: [-0.46, 0.82, 0.34],
       ambient: 0.50,
@@ -4317,6 +4326,8 @@ export function createCrownshardScene(renderer: LowPolyRenderer) {
       renderer.setBackdrop(null)
       renderer.setPostProcess(null)
       campShaders.dispose()
+      battleShaders.dispose()
+      worldMapShaders.dispose()
       for (const b of campBatches) renderer.release(b)
       if (worldMapStaticBatches) {
         for (const b of worldMapStaticBatches) renderer.release(b)
