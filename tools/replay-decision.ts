@@ -188,9 +188,10 @@ export async function loadTrace(
     const allSteps = parsed.steps
       .filter((entry): entry is Record<string, unknown> => isRecord(entry))
       .map((entry, idx) => normalizeStep(entry, idx + 1))
-    const steps = opts.untilStep === undefined
+    const untilStep = opts.untilStep
+    const steps = untilStep === undefined
       ? allSteps
-      : allSteps.filter(step => step.step <= opts.untilStep!)
+      : allSteps.filter(step => step.step <= untilStep)
     if (steps.length === 0) {
       throw new Error(`Replay file "${opts.file}" has 0 matching steps`)
     }

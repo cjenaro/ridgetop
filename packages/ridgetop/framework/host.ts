@@ -226,6 +226,13 @@ export function createGameHost({
   const perfLogPath = fileURLToPath(new URL('data/perf.ndjson', root))
   const MAX_PERF_LOG_LINES = 2000
   let perfWriteCount = 0
+  let perfLogQueue: Promise<void> = Promise.resolve()
+
+  function serializePerfLog<T>(fn: () => Promise<T>): Promise<T> {
+    const run = perfLogQueue.then(fn)
+    perfLogQueue = run.then(() => {}, () => {})
+    return run
+  }
 
   function isLoopbackRequest(req: IncomingMessage): boolean {
     const addr = req.socket?.remoteAddress ?? ''
@@ -261,27 +268,29 @@ export function createGameHost({
         sendText(res, 400, 'Expected JSON object')
         return true
       }
-      await mkdir(dirname(perfLogPath), { recursive: true })
       const line = JSON.stringify({ ...parsed, serverTs: new Date().toISOString() }) + '\n'
-      await appendFile(perfLogPath, line, 'utf8')
-      perfWriteCount++
-      if (perfWriteCount % 100 === 0) {
-        try {
-          const all = (await readFile(perfLogPath, 'utf8')).trim().split('\n')
-          if (all.length > MAX_PERF_LOG_LINES) {
-            await writeFile(perfLogPath, all.slice(all.length - MAX_PERF_LOG_LINES).join('\n') + '\n', 'utf8')
+      await serializePerfLog(async () => {
+        await mkdir(dirname(perfLogPath), { recursive: true })
+        await appendFile(perfLogPath, line, 'utf8')
+        perfWriteCount++
+        if (perfWriteCount % 100 === 0) {
+          try {
+            const all = (await readFile(perfLogPath, 'utf8')).trim().split('\n')
+            if (all.length > MAX_PERF_LOG_LINES) {
+              await writeFile(perfLogPath, all.slice(all.length - MAX_PERF_LOG_LINES).join('\n') + '\n', 'utf8')
+            }
+          } catch {
+            // Best-effort trim
           }
-        } catch {
-          // Best-effort trim
         }
-      }
+      })
       sendJson(res, { ok: true, path: 'data/perf.ndjson' })
       return true
     }
     if (req.method === 'GET') {
       let entries: Record<string, unknown>[] = []
       try {
-        const raw = await readFile(perfLogPath, 'utf8')
+        const raw = await serializePerfLog(() => readFile(perfLogPath, 'utf8'))
         for (const line of raw.trim().split('\n')) {
           if (!line) continue
           try {
@@ -321,8 +330,11 @@ export function createGameHost({
       return true
     }
     if (req.method === 'DELETE') {
-      await mkdir(dirname(perfLogPath), { recursive: true })
-      await writeFile(perfLogPath, '', 'utf8')
+      await serializePerfLog(async () => {
+        await mkdir(dirname(perfLogPath), { recursive: true })
+        await writeFile(perfLogPath, '', 'utf8')
+        perfWriteCount = 0
+      })
       sendJson(res, { ok: true, cleared: true })
       return true
     }

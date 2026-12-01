@@ -352,6 +352,7 @@ export function createAnalytics(options: AnalyticsOptions): AnalyticsClient {
   let sessionStartEmitted = false
   let flushing = false
   let flushPending = false
+  let resetEpoch = 0
   const context: Record<string, AnalyticsPrimitive> = {}
   const consentListeners = new Set<(consent: AnalyticsConsent) => void>()
 
@@ -478,6 +479,7 @@ export function createAnalytics(options: AnalyticsOptions): AnalyticsClient {
     }
 
     flushing = true
+    const flushEpoch = resetEpoch
     let totalSent = 0
     let ok = true
 
@@ -508,15 +510,17 @@ export function createAnalytics(options: AnalyticsOptions): AnalyticsClient {
         totalSent = snapshot.length
       } else {
         ok = false
-        // Re-queue failed events at the front, respecting maxQueueSize.
-        const combined = [...snapshot, ...queue]
-        queue.length = 0
-        const start = combined.length > maxQueueSize ? combined.length - maxQueueSize : 0
-        for (let i = start; i < combined.length; i++) {
-          const item = combined[i]
-          if (item) queue.push(item)
+        if (flushEpoch === resetEpoch && isEnabled()) {
+          // Re-queue failed events at the front, respecting maxQueueSize.
+          const combined = [...snapshot, ...queue]
+          queue.length = 0
+          const start = combined.length > maxQueueSize ? combined.length - maxQueueSize : 0
+          for (let i = start; i < combined.length; i++) {
+            const item = combined[i]
+            if (item) queue.push(item)
+          }
+          saveQueue()
         }
-        saveQueue()
       }
     } finally {
       flushing = false
@@ -538,6 +542,7 @@ export function createAnalytics(options: AnalyticsOptions): AnalyticsClient {
     safeStorageSet(storage, consentKey, nextConsent)
 
     if (nextConsent === 'denied') {
+      resetEpoch++
       queue.length = 0
       preConsentBuffer.length = 0
       clientId = null
@@ -568,6 +573,7 @@ export function createAnalytics(options: AnalyticsOptions): AnalyticsClient {
   }
 
   function reset(): void {
+    resetEpoch++
     consent = 'unset'
     clientId = null
     queue.length = 0

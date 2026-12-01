@@ -98,6 +98,8 @@ export const SERVER_FRAMEWORK_MODULES: readonly string[] = Object.freeze([
   'module-bundle.js',
   'target-steam.js',
   'target-mobile.js',
+  'ota.js',
+  'ota-plugin.js',
   'packager.js',
   'export-godot.js',
   'binary-encoders.js',

@@ -314,14 +314,16 @@ export function connectRoom<T extends RoomEntity = RoomPlayer, Input = RoomInput
       if (closed || events !== source) return
       const raw = eventDataString(event)
       if (raw === undefined) return
-      const parsed: unknown = JSON.parse(raw)
+      let parsed: unknown
+      try { parsed = JSON.parse(raw) } catch { return }
       if (isRoomWelcome(parsed)) handleWelcome(parsed)
     })
     source.onmessage = event => {
       if (closed || events !== source) return
       const raw = eventDataString(event)
       if (raw === undefined) return
-      const parsed: unknown = JSON.parse(raw)
+      let parsed: unknown
+      try { parsed = JSON.parse(raw) } catch { return }
       if (isRoomSnapshot<T>(parsed)) handleSnapshot(parsed)
     }
     source.onerror = () => {

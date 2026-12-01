@@ -334,6 +334,7 @@ export function createAudioBank(options: AudioBankOptions = {}): AudioBank {
   const buffers = new Map<string, AudioBuffer>()
   const pending = new Map<string, Promise<boolean>>()
   const active = new Set<AudioPlayHandle>()
+  const busVoices = new Set<{ gain: GainNodeLike; baseVolume: number }>()
   const staticBuses = options.buses ?? {}
 
   function ensureContext(): AudioContextLike | null {
@@ -382,7 +383,9 @@ export function createAudioBank(options: AudioBankOptions = {}): AudioBank {
     if (inFlight) return inFlight
 
     const targetCtx = audioCtx
-    const task = (async () => {
+    let settled = false
+    let task: Promise<boolean> | undefined
+    task = (async () => {
       try {
         let rawBuffer: ArrayBuffer
         if (typeof source === 'string' || source instanceof URL) {
@@ -402,11 +405,12 @@ export function createAudioBank(options: AudioBankOptions = {}): AudioBank {
       } catch {
         return false
       } finally {
-        pending.delete(name)
+        settled = true
+        if (pending.get(name) === task) pending.delete(name)
       }
     })()
 
-    pending.set(name, task)
+    if (!settled) pending.set(name, task)
     return task
   }
 
@@ -453,11 +457,7 @@ export function createAudioBank(options: AudioBankOptions = {}): AudioBank {
       }
 
       const volume = playOptions.volume ?? 1
-      const gain = typeof audioCtx.createGain === 'function' ? audioCtx.createGain() : null
-      if (gain) {
-        gain.gain.value = Number.isFinite(volume) ? Math.max(0, volume) : 1
-      }
-
+      const baseVolume = Number.isFinite(volume) ? Math.max(0, volume) : 1
       const activeBuses = options.getBuses?.() ?? staticBuses
       let dest: AudioNodeLike | null = null
       if (isAudioNodeLike(playOptions.bus)) {
@@ -468,6 +468,12 @@ export function createAudioBank(options: AudioBankOptions = {}): AudioBank {
         dest = masterGain ?? options.getDestination?.() ?? options.destination ?? audioCtx.destination ?? null
       }
 
+      const bypassesMaster = dest !== masterGain
+      const gain = typeof audioCtx.createGain === 'function' ? audioCtx.createGain() : null
+      if (gain) {
+        gain.gain.value = bypassesMaster ? (muted ? 0 : baseVolume * masterVolume) : baseVolume
+      }
+
       if (gain && dest) {
         source.connect(gain)
         gain.connect(dest)
@@ -475,11 +481,15 @@ export function createAudioBank(options: AudioBankOptions = {}): AudioBank {
         source.connect(dest)
       }
 
+      const busVoice = bypassesMaster && gain ? { gain, baseVolume } : null
+      if (busVoice) busVoices.add(busVoice)
+
       let isPlaying = true
       const cleanup = () => {
         if (!isPlaying) return
         isPlaying = false
         active.delete(handle)
+        if (busVoice) busVoices.delete(busVoice)
         try { source.disconnect?.() } catch { /* ignore */ }
         try { gain?.disconnect?.() } catch { /* ignore */ }
       }
@@ -525,14 +535,22 @@ export function createAudioBank(options: AudioBankOptions = {}): AudioBank {
     active.clear()
   }
 
+  function syncMasterGain() {
+    const effective = muted ? 0 : masterVolume
+    if (masterGain) masterGain.gain.value = effective
+    for (const voice of busVoices) {
+      voice.gain.gain.value = voice.baseVolume * effective
+    }
+  }
+
   function setVolume(volume: number) {
     masterVolume = Number.isFinite(volume) ? Math.max(0, volume) : 1
-    if (masterGain) masterGain.gain.value = muted ? 0 : masterVolume
+    syncMasterGain()
   }
 
   function setMuted(value: boolean) {
     muted = Boolean(value)
-    if (masterGain) masterGain.gain.value = muted ? 0 : masterVolume
+    syncMasterGain()
   }
 
   function dispose() {

@@ -166,7 +166,7 @@ export function createNdjsonAnalyticsSink(options: NdjsonAnalyticsSinkOptions): 
   return {
     write(batch, meta) {
       const line = JSON.stringify({ ...batch, receivedAt: meta.receivedAt }) + '\n'
-      writeChain = writeChain.then(async () => {
+      const run = writeChain.then(async () => {
         await mkdir(dirname(path), { recursive: true })
         if (maxBytes > 0) {
           try {
@@ -181,7 +181,8 @@ export function createNdjsonAnalyticsSink(options: NdjsonAnalyticsSinkOptions): 
         }
         await appendFile(path, line, 'utf8')
       })
-      return writeChain
+      writeChain = run.catch(() => {})
+      return run
     }
   }
 }

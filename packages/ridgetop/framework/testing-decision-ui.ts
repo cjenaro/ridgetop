@@ -71,6 +71,10 @@ interface DecisionStatusResponse {
   }
 }
 
+function isDecisionApiResponse(value: unknown): value is DecisionApiResponse {
+  return isRecord(value) && typeof value.ok === 'boolean'
+}
+
 interface DecisionApiResponse {
   readonly ok: boolean
   readonly error?: string
@@ -1433,7 +1437,7 @@ export function mountDecisionAgentPane(
       let data: DecisionApiResponse | null = null
       try {
         const parsed: unknown = await res.json()
-        if (isRecord(parsed)) data = parsed as unknown as DecisionApiResponse
+        if (isDecisionApiResponse(parsed)) data = parsed
       } catch {
         data = null
       }
