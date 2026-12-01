@@ -333,9 +333,12 @@ test('Ignis Titan has valid 3D rig/portrait/animations, Cataclysm Slam ignites l
   victim.row = 2
   victim.hp = 999
   victim.maxHp = 999
+  // Taunt holds the Assassinate VIP in melee so it executes Cataclysm Slam instead of kiting behind escorts
+  victim.tauntTurns = 2
   titan.col = 4
   titan.row = 2
-  titan.cooldowns = [0, 0, 0]
+  // Put bespoke Magma Eruption telegraph (slot 2) on cooldown so this turn exercises Cataclysm Slam (slot 0)
+  titan.cooldowns = [0, 0, 2]
   battle.phase = 'enemy'
   battle.activeUnitUid = titan.uid
   battle.enemyDelay = 0.01

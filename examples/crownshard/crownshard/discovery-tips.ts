@@ -427,8 +427,8 @@ export const DISCOVERY_TIPS: readonly DiscoveryTipSpec[] = [
     id: 'camp_temper_sets',
     screen: 'camp',
     title: 'Tempering & Gear Sets',
-    body: 'Spend Dust to Temper equipment up to +5, and equip 2 or 3 pieces from the same Gear Set to activate powerful set bonuses.',
-    touchBody: 'Tap Temper to spend Dust upgrading gear up to +5, and equip 2 or 3 matching Set pieces for powerful set bonuses.',
+    body: 'Spend Gold (or fuse a matching duplicate) to Temper equipment up to +5, and equip 2 pieces from the same Gear Set to activate powerful set bonuses.',
+    touchBody: 'Tap Temper to spend Gold (or a duplicate) upgrading gear up to +5, and equip 2 matching Set pieces for powerful set bonuses.',
     category: 'camp',
     icon: 'up',
     accentHex: '#ff9a44'
@@ -489,9 +489,56 @@ export const DISCOVERY_TIPS: readonly DiscoveryTipSpec[] = [
 
 export const DISCOVERY_TIP_IDS: readonly DiscoveryTipId[] = DISCOVERY_TIPS.map(t => t.id)
 
-export const DISCOVERY_TIP_BY_ID: Readonly<Record<DiscoveryTipId, DiscoveryTipSpec>> = Object.fromEntries(
+const DISCOVERY_TIP_MAP: ReadonlyMap<DiscoveryTipId, DiscoveryTipSpec> = new Map(
   DISCOVERY_TIPS.map(spec => [spec.id, spec])
-) as Record<DiscoveryTipId, DiscoveryTipSpec>
+)
+
+function requireDiscoveryTip(id: DiscoveryTipId): DiscoveryTipSpec {
+  const spec = DISCOVERY_TIP_MAP.get(id)
+  if (!spec) throw new Error(`Missing discovery tip spec: ${id}`)
+  return spec
+}
+
+export const DISCOVERY_TIP_BY_ID: Readonly<Record<DiscoveryTipId, DiscoveryTipSpec>> = {
+  deploy: requireDiscoveryTip('deploy'),
+  move_attack: requireDiscoveryTip('move_attack'),
+  high_ground: requireDiscoveryTip('high_ground'),
+  facing_backstab: requireDiscoveryTip('facing_backstab'),
+  shrine: requireDiscoveryTip('shrine'),
+  hazards: requireDiscoveryTip('hazards'),
+  zoc: requireDiscoveryTip('zoc'),
+  tactic_cards: requireDiscoveryTip('tactic_cards'),
+  status_combos: requireDiscoveryTip('status_combos'),
+  ko_revive: requireDiscoveryTip('ko_revive'),
+  objective_special: requireDiscoveryTip('objective_special'),
+  pincer: requireDiscoveryTip('pincer'),
+  forced_movement: requireDiscoveryTip('forced_movement'),
+  destructible_cover: requireDiscoveryTip('destructible_cover'),
+  counter_attack: requireDiscoveryTip('counter_attack'),
+  ct_timeline: requireDiscoveryTip('ct_timeline'),
+  weather: requireDiscoveryTip('weather'),
+  boss_telegraph: requireDiscoveryTip('boss_telegraph'),
+  stage_mechanic: requireDiscoveryTip('stage_mechanic'),
+  bond_assist: requireDiscoveryTip('bond_assist'),
+  bond_tactic: requireDiscoveryTip('bond_tactic'),
+  map_overview: requireDiscoveryTip('map_overview'),
+  map_mastery: requireDiscoveryTip('map_mastery'),
+  map_oakhaven: requireDiscoveryTip('map_oakhaven'),
+  map_world_event: requireDiscoveryTip('map_world_event'),
+  map_challenge_tiers: requireDiscoveryTip('map_challenge_tiers'),
+  map_boss_rematch: requireDiscoveryTip('map_boss_rematch'),
+  map_crownless_deep: requireDiscoveryTip('map_crownless_deep'),
+  map_endless: requireDiscoveryTip('map_endless'),
+  camp_squad_merge: requireDiscoveryTip('camp_squad_merge'),
+  camp_subspec: requireDiscoveryTip('camp_subspec'),
+  camp_armory_diff: requireDiscoveryTip('camp_armory_diff'),
+  camp_temper_sets: requireDiscoveryTip('camp_temper_sets'),
+  camp_forge: requireDiscoveryTip('camp_forge'),
+  camp_tactic_deck: requireDiscoveryTip('camp_tactic_deck'),
+  camp_packs_pity: requireDiscoveryTip('camp_packs_pity'),
+  camp_bonds: requireDiscoveryTip('camp_bonds'),
+  codex_overview: requireDiscoveryTip('codex_overview')
+}
 
 const VALID_TIP_SET: ReadonlySet<string> = new Set<string>(DISCOVERY_TIP_IDS)
 
@@ -720,7 +767,7 @@ export function dismissScreenDiscoveryTip(
     return activeId
   }
 
-  const queue = campaign.screenTipQueue!
+  const queue = campaign.screenTipQueue ?? []
   let promoted: DiscoveryTipId | null = null
   const remaining: DiscoveryTipId[] = []
   for (const id of queue) {
@@ -768,7 +815,7 @@ function activateScreenDiscoveryTip(
   }
 
   // Drain any queued unseen tip for this screen first
-  const queue = campaign.screenTipQueue!
+  const queue = campaign.screenTipQueue ?? []
   for (let i = 0; i < queue.length; i++) {
     const queuedId = queue[i]
     if (hasSeenDiscoveryTip(campaign, queuedId)) continue
@@ -803,7 +850,7 @@ export function checkDiscoveryTipForWorldMap(
   if (context?.hasWorldEvent === true || (Array.isArray(campaign.worldEvents) && campaign.worldEvents.length > 0)) {
     candidates.push('map_world_event')
   }
-  if (context?.oakhavenUnlocked === true || context?.selectedStageId === 'oakhaven') {
+  if (context?.oakhavenUnlocked === true || context?.selectedStageId === 'oakhaven_market') {
     candidates.push('map_oakhaven')
   }
   if (context?.masteryUnlocked === true || context?.selectedCleared === true) {

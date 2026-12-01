@@ -757,16 +757,19 @@ function scoreOffensiveSkillOnCell(
   let hasKill = false
   let supportValue = 0
 
+  const seenUids = new Set<string>()
   for (const c of affected) {
     if (isDawnsJudgmentSafe && skill.canRevive) {
       const downed = downedAllyAt(battle, c.col, c.row)
-      if (downed && downed.team === actor.team) {
+      if (downed && downed.team === actor.team && !seenUids.has(downed.uid)) {
+        seenUids.add(downed.uid)
         supportValue += 260 + (4 - downed.koCountdown) * 35
         continue
       }
     }
     const unit = activeUnitAt(battle, c.col, c.row)
-    if (!unit) continue
+    if (!unit || seenUids.has(unit.uid)) continue
+    seenUids.add(unit.uid)
     if (unit.uid === actor.uid && !(targetCol === stand.col && targetRow === stand.row)) continue
 
     if (unit.team === actor.team) {
@@ -1015,9 +1018,11 @@ function planBestTacticCard(
         let hitCount = 0
         let hitTaunter = false
         let lethalCount = 0
+        const seenUids = new Set<string>()
         for (const c of affected) {
           const u = activeUnitAt(battle, c.col, c.row)
-          if (!u || u.team !== 'enemy') continue
+          if (!u || u.team !== 'enemy' || seenUids.has(u.uid)) continue
+          seenUids.add(u.uid)
           hitCount += 1
           if (provokingTaunters.some(t => t.uid === u.uid)) hitTaunter = true
           const effDef = Math.max(0, u.def * 0.4 + terrainDefBonus(battle.cells[u.row][u.col].terrain))
@@ -1132,7 +1137,9 @@ export function planAutoBattleAction(state: GameState): AutoBattleActionPlan | n
                 continue
               }
             }
-            const ally = c.col === stand.col && c.row === stand.row ? actor : activeUnitAt(battle, c.col, c.row)
+            const isStandTile = c.col === stand.col && c.row === stand.row
+            const rawAlly = isStandTile ? actor : activeUnitAt(battle, c.col, c.row)
+            const ally = rawAlly && (isStandTile || rawAlly.uid !== actor.uid) ? rawAlly : undefined
             if (!ally || ally.team !== actor.team) continue
             const missing = Math.max(0, ally.maxHp - ally.hp)
             if (skill.healAmount > 0 && ally.hp < ally.maxHp * 0.78) {
@@ -1188,10 +1195,13 @@ export function planAutoBattleAction(state: GameState): AutoBattleActionPlan | n
         }
         for (const target of supportTargets) {
           const isDowned = isUnitDowned(target)
+          const isSelfTarget = target.uid === actor.uid
           for (const stand of stands) {
             if (stand.oaLethal) continue
-            const dist = manhattan(stand.col, stand.row, target.col, target.row)
-            const effR = effectiveRange(battle, stand.col, stand.row, target.col, target.row, skill.range, actor)
+            const tgtCol = isSelfTarget ? stand.col : target.col
+            const tgtRow = isSelfTarget ? stand.row : target.row
+            const dist = manhattan(stand.col, stand.row, tgtCol, tgtRow)
+            const effR = effectiveRange(battle, stand.col, stand.row, tgtCol, tgtRow, skill.range, actor)
             if (dist > effR) continue
             let score = 0
             if (isDowned && skill.canRevive) {
@@ -1210,8 +1220,8 @@ export function planAutoBattleAction(state: GameState): AutoBattleActionPlan | n
                     actorUid: actor.uid,
                     moveTo: { col: stand.col, row: stand.row },
                     skillIndex: sIdx,
-                    targetCol: target.col,
-                    targetRow: target.row,
+                    targetCol: tgtCol,
+                    targetRow: tgtRow,
                     score,
                     reason: isDowned ? `Move & revive ${target.name} with ${skill.name}` : `Move & heal ${target.name} with ${skill.name}`
                   }
@@ -1219,8 +1229,8 @@ export function planAutoBattleAction(state: GameState): AutoBattleActionPlan | n
                     kind: 'skill',
                     actorUid: actor.uid,
                     skillIndex: sIdx,
-                    targetCol: target.col,
-                    targetRow: target.row,
+                    targetCol: tgtCol,
+                    targetRow: tgtRow,
                     score,
                     reason: isDowned ? `Revive ${target.name} with ${skill.name}` : `Heal ${target.name} with ${skill.name}`
                   }
@@ -1374,9 +1384,10 @@ export function planAutoBattleAction(state: GameState): AutoBattleActionPlan | n
 
   // 4. Smart Movement / Objective Advance (only if hero hasn't moved yet)
   if (!actor.moved && stands.length > 1) {
-    // If already acted, only move to escape an active lava geyser or claim an adjacent chest!
+    // If already acted, only move to escape an active lava geyser, pending boss telegraph, or claim an adjacent chest!
     const currentCell = battle.cells[actor.row]?.[actor.col]
-    const standingInHazard = Boolean(currentCell && currentCell.terrain === 'lava_geyser' && currentCell.geyserActive)
+    const standingInTelegraph = getTelegraphsAtCell(battle.bossTelegraphs, actor.col, actor.row).length > 0
+    const standingInHazard = Boolean(currentCell && currentCell.terrain === 'lava_geyser' && currentCell.geyserActive) || standingInTelegraph
     if (actor.acted && !standingInHazard) {
       const chestStand = stands.find(s => s.requiresMove && isUnclaimedChest(battle, s.col, s.row) && !s.oaLethal)
       if (chestStand) {
@@ -1584,7 +1595,9 @@ export function collectAutoBattleCandidates(state: GameState, maxCandidates = 6)
               useful = true
               continue
             }
-            const ally = c.col === stand.col && c.row === stand.row ? actor : activeUnitAt(battle, c.col, c.row)
+            const isStandTile = c.col === stand.col && c.row === stand.row
+            const rawAlly = isStandTile ? actor : activeUnitAt(battle, c.col, c.row)
+            const ally = rawAlly && (isStandTile || rawAlly.uid !== actor.uid) ? rawAlly : undefined
             if (!ally || ally.team !== actor.team) continue
             if (skill.healAmount > 0 && ally.hp < ally.maxHp * 0.85) {
               score += Math.min(ally.maxHp - ally.hp, skill.healAmount) * 1.9
@@ -1609,7 +1622,10 @@ export function collectAutoBattleCandidates(state: GameState, maxCandidates = 6)
         for (const stand of stands) {
           if (stand.oaLethal) continue
           for (const ally of [...allies, ...downedAllies]) {
-            const dist = manhattan(stand.col, stand.row, ally.col, ally.row)
+            const isSelfTarget = ally.uid === actor.uid
+            const tgtCol = isSelfTarget ? stand.col : ally.col
+            const tgtRow = isSelfTarget ? stand.row : ally.row
+            const dist = manhattan(stand.col, stand.row, tgtCol, tgtRow)
             if (dist > skill.range) continue
             if (isUnitDowned(ally) && !skill.canRevive) continue
             if (!isUnitDowned(ally) && ally.hp >= ally.maxHp * 0.9 && skill.healAmount > 0) continue
@@ -1617,8 +1633,8 @@ export function collectAutoBattleCandidates(state: GameState, maxCandidates = 6)
               ? 340
               : Math.min(ally.maxHp - ally.hp, skill.healAmount) * 2.1 + stand.terrainScore * 0.4 - stand.oaPenalty
             addCandidate(`skill:${sIdx}:${ally.uid}`, stand.requiresMove
-              ? { kind: 'move_and_skill', actorUid: actor.uid, moveTo: { col: stand.col, row: stand.row }, skillIndex: sIdx, targetCol: ally.col, targetRow: ally.row, score, reason: `Move & cast ${skill.name} on ${ally.name}` }
-              : { kind: 'skill', actorUid: actor.uid, skillIndex: sIdx, targetCol: ally.col, targetRow: ally.row, score, reason: `Cast ${skill.name} on ${ally.name}` })
+              ? { kind: 'move_and_skill', actorUid: actor.uid, moveTo: { col: stand.col, row: stand.row }, skillIndex: sIdx, targetCol: tgtCol, targetRow: tgtRow, score, reason: `Move & cast ${skill.name} on ${ally.name}` }
+              : { kind: 'skill', actorUid: actor.uid, skillIndex: sIdx, targetCol: tgtCol, targetRow: tgtRow, score, reason: `Cast ${skill.name} on ${ally.name}` })
           }
         }
       } else {

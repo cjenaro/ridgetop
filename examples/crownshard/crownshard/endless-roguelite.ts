@@ -942,9 +942,9 @@ export function prepareEndlessVictoryDraft(
     }
   }
   const run = campaign.endlessRun
-  run.currentWave = safeWave
   run.lastBiome = clearedBiome
   run.pendingDraft = generateEndlessBlessingDraft(run.seed, safeWave, run.activeBlessings)
+  run.currentWave = run.pendingDraft.length === 0 ? safeWave + 1 : safeWave
   return run.pendingDraft.slice()
 }
 

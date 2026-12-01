@@ -511,16 +511,16 @@ function ensureStageMechanicState(battle: BattleState): StageMechanicState {
 // =========================================================================
 
 export function isGalewindGustImminent(
-  battle: Pick<BattleState, 'stageId' | 'endlessWave' | 'objective'>
+  battle: Pick<BattleState, 'stageId' | 'endlessWave' | 'objective'> & Partial<Pick<BattleState, 'activeWorldEventId'>>
 ): boolean {
-  if (battle.stageId !== GALEWIND_STAGE_ID || battle.endlessWave > 0) return false
+  if (battle.stageId !== GALEWIND_STAGE_ID || battle.endlessWave > 0 || battle.activeWorldEventId !== undefined) return false
   return battle.objective.roundsElapsed % GALEWIND_GUST_PERIOD === GALEWIND_GUST_PERIOD - 1
 }
 
 export function shouldTriggerGalewindGust(
-  battle: Pick<BattleState, 'stageId' | 'endlessWave' | 'objective' | 'stageMechanic'>
+  battle: Pick<BattleState, 'stageId' | 'endlessWave' | 'objective' | 'stageMechanic'> & Partial<Pick<BattleState, 'activeWorldEventId'>>
 ): boolean {
-  if (battle.stageId !== GALEWIND_STAGE_ID || battle.endlessWave > 0) return false
+  if (battle.stageId !== GALEWIND_STAGE_ID || battle.endlessWave > 0 || battle.activeWorldEventId !== undefined) return false
   const round = battle.objective.roundsElapsed
   if (round <= 0 || round % GALEWIND_GUST_PERIOD !== 0) return false
   const last = battle.stageMechanic?.lastGustRound ?? 0
@@ -668,7 +668,7 @@ export function findNearestDryShoreTile(
  */
 export function applyEmeraldDeltaTide(state: GameState): EmeraldTideResult {
   const battle = state.battle
-  if (!battle || battle.stageId !== EMERALD_DELTA_STAGE_ID || battle.endlessWave > 0) {
+  if (!battle || battle.stageId !== EMERALD_DELTA_STAGE_ID || battle.endlessWave > 0 || battle.activeWorldEventId !== undefined) {
     return { toggled: false, tideHigh: false, floodedCount: 0, shiftedUids: [] }
   }
 
@@ -782,9 +782,9 @@ export function applyEmeraldDeltaTide(state: GameState): EmeraldTideResult {
 // =========================================================================
 
 export function getMonasteryPendingWaveRound(
-  battle: Pick<BattleState, 'stageId' | 'endlessWave' | 'stageMechanic'>
+  battle: Pick<BattleState, 'stageId' | 'endlessWave' | 'stageMechanic'> & Partial<Pick<BattleState, 'activeWorldEventId'>>
 ): number | null {
-  if (battle.stageId !== SOLIS_MONASTERY_STAGE_ID || battle.endlessWave > 0) return null
+  if (battle.stageId !== SOLIS_MONASTERY_STAGE_ID || battle.endlessWave > 0 || battle.activeWorldEventId !== undefined) return null
   const spawned = battle.stageMechanic?.spawnedWaves ?? []
   for (const r of MONASTERY_REINFORCEMENT_ROUNDS) {
     if (!spawned.includes(r)) return r
@@ -825,7 +825,7 @@ function findOpenMonasterySpawnTile(battle: BattleState, preferred: GridCoord): 
  */
 export function spawnMonasteryReinforcements(state: GameState): MonasteryWaveResult {
   const battle = state.battle
-  if (!battle || battle.stageId !== SOLIS_MONASTERY_STAGE_ID || battle.endlessWave > 0) {
+  if (!battle || battle.stageId !== SOLIS_MONASTERY_STAGE_ID || battle.endlessWave > 0 || battle.activeWorldEventId !== undefined) {
     return { triggered: false, waveNumber: 0, round: 0, spawnedUids: [] }
   }
 
@@ -953,7 +953,7 @@ export function spawnMonasteryReinforcements(state: GameState): MonasteryWaveRes
 /** Execute any active Act I / II expansion stage mechanic at a battle round boundary. */
 export function applyAct1StageRoundBoundary(state: GameState): Act1RoundBoundarySummary | null {
   const battle = state.battle
-  if (!battle || battle.phase === 'victory' || battle.phase === 'defeat' || battle.endlessWave > 0) {
+  if (!battle || battle.phase === 'victory' || battle.phase === 'defeat' || battle.endlessWave > 0 || battle.activeWorldEventId !== undefined) {
     return null
   }
   if (battle.stageId === GALEWIND_STAGE_ID) {
@@ -970,9 +970,9 @@ export function applyAct1StageRoundBoundary(state: GameState): Act1RoundBoundary
 
 /** Concise HUD status chip for active Solis Vale & Silverfen stage mechanics. */
 export function getAct1StageMechanicStatus(
-  battle: Pick<BattleState, 'stageId' | 'endlessWave' | 'objective' | 'stageMechanic'>
+  battle: Pick<BattleState, 'stageId' | 'endlessWave' | 'objective' | 'stageMechanic'> & Partial<Pick<BattleState, 'activeWorldEventId'>>
 ): Act1StageMechanicHudStatus | null {
-  if (battle.endlessWave > 0) return null
+  if (battle.endlessWave > 0 || battle.activeWorldEventId !== undefined) return null
 
   if (battle.stageId === GALEWIND_STAGE_ID) {
     const imminent = isGalewindGustImminent(battle)

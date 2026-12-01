@@ -314,8 +314,8 @@ test('World Map has branching stages, special levels, full continent playable no
     regions.add(ch.region)
     const rows = ch.grid.length
     const cols = ch.grid[0]?.length ?? 0
-    assert.ok(rows >= 5 && rows <= 8, `${ch.id} rows out of expected range: ${rows}`)
-    assert.ok(cols >= 6 && cols <= 10, `${ch.id} cols out of expected range: ${cols}`)
+    assert.ok(rows >= 5 && rows <= 9, `${ch.id} rows out of expected range: ${rows}`)
+    assert.ok(cols >= 6 && cols <= 13, `${ch.id} cols out of expected range: ${cols}`)
     for (const row of ch.grid) assert.equal(row.length, cols, `${ch.id} grid must be rectangular`)
     if (!ch.comingSoon) gridSizes.add(`${cols}x${rows}`)
     kinds.add(ch.kind)

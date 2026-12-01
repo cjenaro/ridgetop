@@ -1,4 +1,5 @@
 import type { Vec3 } from 'ridgetop'
+import { clearBossTelegraphsForCaster } from './boss-telegraphs.ts'
 import { appendCombatLog, formatHazardLog, formatKoLog, formatStatusLog } from './combat-log.ts'
 import { applyCoverCellDamage, isBarricadeCell, isCrackedPillarCell, isDestructibleCover } from './destructible-cover.ts'
 import { canTriggerPhoenixGrace } from './endless-roguelite.ts'
@@ -507,6 +508,7 @@ function defeatDisplacedUnit(state: GameState, unit: BattleUnit): void {
   } else {
     unit.downed = false
     unit.koCountdown = 0
+    clearBossTelegraphsForCaster(battle, unit.uid)
     appendCombatLog(battle, 'ko', formatKoLog({ unitName: unit.name, kind: 'ko', isBoss: unit.isBoss }))
     state.sounds.push({ kind: 'ko' })
     state.vfx.push({ kind: 'ko', at: [unit.x, unit.y + 0.6, unit.z], isBoss: unit.isBoss })

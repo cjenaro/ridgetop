@@ -6555,8 +6555,9 @@ function triggerOnKoEffects(
   if (!battle || !attacker || !attacker.alive || attacker.team === defeated.team) return
 
   // Champion Innate Passive — Relentless Momentum: KO grants Empower & +25 CT
+  // Uses 2 turns so start-of-next-turn decrement leaves 1 active Empower turn on Champion's next action.
   if (attacker.heroId === 'champion') {
-    attacker.empowerTurns = Math.max(attacker.empowerTurns, 1)
+    attacker.empowerTurns = Math.max(attacker.empowerTurns, 2)
     attacker.ct += CHAMPION_KO_CT_SURGE
     addFloat(battle, attacker.x, attacker.y + 0.62, attacker.z, `MOMENTUM! +${CHAMPION_KO_CT_SURGE} CT`, '#ff9c66')
     appendCombatLog(battle, 'status', formatStatusLog({ targetName: attacker.name, status: 'empower', phase: 'apply' }))
@@ -8102,11 +8103,11 @@ function executeBondedTacticFollowUp(
   if (combo.ctGain > 0) {
     if (combo.id === 'crossfire_flush') {
       if (opts.didCrit || !target.alive) {
-        partner.ct = Math.min(100, partner.ct + combo.ctGain)
+        partner.ct = Math.max(partner.ct, Math.min(100, partner.ct + combo.ctGain))
         addFloat(battle, partner.x, partner.y + 0.68, partner.z, `+${combo.ctGain} CT`, '#7ef0ff')
       }
     } else {
-      actor.ct = Math.min(100, actor.ct + combo.ctGain)
+      actor.ct += combo.ctGain
       addFloat(battle, actor.x, actor.y + 0.68, actor.z, `+${combo.ctGain} CT`, '#7ef0ff')
     }
   }
@@ -10709,6 +10710,53 @@ export function stepGame(state: GameState, dt: number): void {
       const [tx, ty, tz] = computeFootprintWorldCenter(battle, next.col, next.row, fpSize)
       faceToward(u, tx, tz)
 
+      const settleInterruptedMove = (preferredTile?: GridCoord): void => {
+        const stacked = battle.units.some(
+          o => o.uid !== u.uid && (o.alive || isUnitDowned(o)) && o.col === u.col && o.row === u.row
+        )
+        if (stacked) {
+          let fallback: GridCoord | null = null
+          if (
+            preferredTile &&
+            isCellInBounds(preferredTile.col, preferredTile.row, battle.cols, battle.rows) &&
+            battle.cells[preferredTile.row]?.[preferredTile.col]?.walkable &&
+            !unitOrDownedAt(battle, preferredTile.col, preferredTile.row)
+          ) {
+            fallback = preferredTile
+          } else {
+            let bestDist = Infinity
+            for (let r = 0; r < battle.rows; r++) {
+              for (let c = 0; c < battle.cols; c++) {
+                if (!battle.cells[r][c].walkable || unitOrDownedAt(battle, c, r)) continue
+                const d = manhattan(u.col, u.row, c, r)
+                if (d < bestDist) {
+                  bestDist = d
+                  fallback = { col: c, row: r }
+                }
+              }
+            }
+          }
+          if (fallback) {
+            u.col = fallback.col
+            u.row = fallback.row
+          }
+        }
+        const [sx, sy, sz] = computeFootprintWorldCenter(battle, u.col, u.row, fpSize)
+        u.x = sx
+        u.y = sy
+        u.z = sz
+        u.moveProgress = 0
+        u.animState = 'idle'
+        battle.oaTriggeredUids = []
+        if (u.uid === battle.activeUnitUid) {
+          battle.pendingAction = null
+          battle.armedSkillIndex = null
+        }
+        if (u.team === 'ally' && battle.phase === 'player') {
+          refreshHighlights(battle, state.campaign)
+        }
+      }
+
       if (battleDt > 0 && u.moveProgress === 0) {
         triggerLeavingZocOpportunityAttacks(state, u, next.col, next.row)
         if (isBattleEnded(battle)) {
@@ -10733,6 +10781,10 @@ export function stepGame(state: GameState, dt: number): void {
           }
           continue
         }
+        if (u.path.length === 0) {
+          settleInterruptedMove(next)
+          continue
+        }
       }
 
       u.moveProgress += battleDt * 5.2
@@ -10744,6 +10796,8 @@ export function stepGame(state: GameState, dt: number): void {
         u.z = tz
         u.path.shift()
         u.moveProgress = 0
+        const hadMoreStepsBeforeHazard = u.path.length > 0
+        const nextAfterHazard = u.path[0]
         triggerStepOnHazard(state, u, toCell)
         if (isBattleEnded(battle)) {
           u.path = []
@@ -10766,6 +10820,15 @@ export function stepGame(state: GameState, dt: number): void {
           }
           continue
         }
+        if (hadMoreStepsBeforeHazard && u.path.length === 0) {
+          settleInterruptedMove(nextAfterHazard)
+          checkTileObjectiveInteractions(state, u)
+          if (isBattleEnded(battle)) {
+            u.animState = u.team === 'ally' && battle.phase === 'victory' ? 'celebrate' : 'idle'
+            break
+          }
+          continue
+        }
         checkTileObjectiveInteractions(state, u)
         if (isBattleEnded(battle)) {
           u.path = []
@@ -10780,7 +10843,16 @@ export function stepGame(state: GameState, dt: number): void {
             battle.pendingAction = null
             if (pending && u.uid === battle.activeUnitUid && !u.acted) {
               if (pending.skillIndex !== null && pending.skillIndex >= 0) {
-                executeHeroSkill(state, u, pending.skillIndex, pending.col, pending.row)
+                const pendingSkill = getHeroSkill(u, pending.skillIndex)
+                if (pendingSkill && u.cooldowns[pending.skillIndex] === 0) {
+                  const distToPending = manhattan(u.col, u.row, pending.col, pending.row)
+                  const effRange = effectiveAttackRange(battle, u.col, u.row, pending.col, pending.row, pendingSkill.range, u)
+                  const minDist = pendingSkill.target === 'ally' || pendingSkill.target === 'self' ? 0 : 1
+                  const clearLoS = hasLineOfSight(battle, u.col, u.row, pending.col, pending.row, isIndirectSkill(pendingSkill))
+                  if (distToPending >= minDist && distToPending <= effRange && clearLoS) {
+                    executeHeroSkill(state, u, pending.skillIndex, pending.col, pending.row)
+                  }
+                }
                 battle.armedSkillIndex = null
               } else {
                 const target = unitAt(battle, pending.col, pending.row)
