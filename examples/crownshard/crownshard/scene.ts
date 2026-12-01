@@ -1199,8 +1199,8 @@ export function createCrownshardScene(renderer: LowPolyRenderer) {
       Math.max(0.08, shifted.skyBounce[2] * 0.62)
     ]
     const useWeatherPost = battleShaders.configure(battle.weather, battle.timeOfDay, skyTop, shifted.fog)
-    renderer.setBackdrop(battleShaders.backdrop)
-    renderer.setPostProcess(useWeatherPost ? battleShaders.post : null)
+    renderer.setBackdrop?.(battleShaders.backdrop)
+    renderer.setPostProcess?.(useWeatherPost ? battleShaders.post : null)
     const points: PointLight[] = []
     for (let i = 0; i < Math.min(4, boardBraziers.length); i++) {
       const baseIntensity =
@@ -1393,8 +1393,8 @@ export function createCrownshardScene(renderer: LowPolyRenderer) {
   function applyCampLightingOnce() {
     if (appliedLightingKey === 'camp') return
     appliedLightingKey = 'camp'
-    renderer.setBackdrop(campShaders.backdrop)
-    renderer.setPostProcess(campShaders.post)
+    renderer.setBackdrop?.(campShaders.backdrop)
+    renderer.setPostProcess?.(campShaders.post)
 
     const style = BIOME_STYLES.meadow
     renderer.setLighting({
@@ -3881,8 +3881,8 @@ export function createCrownshardScene(renderer: LowPolyRenderer) {
   function applyWorldMapLightingOnce() {
     if (appliedLightingKey === 'world') return
     appliedLightingKey = 'world'
-    renderer.setBackdrop(worldMapShaders.backdrop)
-    renderer.setPostProcess(worldMapShaders.post)
+    renderer.setBackdrop?.(worldMapShaders.backdrop)
+    renderer.setPostProcess?.(worldMapShaders.post)
     renderer.setLighting({
       direction: [-0.46, 0.82, 0.34],
       ambient: 0.50,
@@ -4358,8 +4358,8 @@ export function createCrownshardScene(renderer: LowPolyRenderer) {
     },
     project,
     dispose() {
-      renderer.setBackdrop(null)
-      renderer.setPostProcess(null)
+      renderer.setBackdrop?.(null)
+      renderer.setPostProcess?.(null)
       campShaders.dispose()
       battleShaders.dispose()
       worldMapShaders.dispose()

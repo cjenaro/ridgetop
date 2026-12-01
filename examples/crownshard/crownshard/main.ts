@@ -31,7 +31,7 @@ import type { WorldMap3DCamera } from './world-map-3d.ts'
 import {
   CROWNLESS_DEEP_MAX_FLOOR, ENDLESS_BLESSING_BY_ID, GEAR_SET_SPECS, MAX_EQUIP_UPGRADE, MAX_TACTIC_DECK, MIN_TACTIC_DECK, OAKHAVEN_STAGE_ID,
   STARFALL_ATOLL_FIRST_CLEAR_DUST, STARFALL_ATOLL_FIRST_CLEAR_SHARDS,
-  STAGE_DIFFICULTY_TIERS, STAGE_MUTATOR_IDS, STAGE_MUTATOR_SPECS, STAGE_TIER_SPECS, WEATHER_SPECS,
+  STAGE_MUTATOR_IDS, STAGE_MUTATOR_SPECS, STAGE_TIER_SPECS, WEATHER_SPECS,
   abandonBattle, abandonEndlessRun, areDiscoveryTipsEnabled, armSkill, armTacticCard, autoBuildTacticDeck, autoEquipBestFit, beginWaitFacingPicker,
   bulkSalvageCommonDupes, buyOakhavenDeal, buyPack, buyWorldEventOffer, canBuyPack, canClaimStageMasteryChest, canCraftEquipment, canCraftHero, canHeroEquipItem, canMergeHero, canUndoMove,
   cancelAutoBattle, cancelWaitFacingPicker, checkDiscoveryTipForBattle, claimMasteryMilestone, claimStageMasteryChest, clearSave, computeChallengeRewards,
@@ -61,8 +61,8 @@ import type {
   StageDifficultyTier, StageMutatorId, TurnActionKind, TurnOrderActionPreview, WorldMapEvent
 } from './types.ts'
 import {
-  drawAnimatedRevealCard, drawApMeter, drawArmoryStatDiffPanel, drawArmoryTemperBar, drawAutoBattlePill, drawBattleBanterToast, drawBattleInfo, drawBoosterPack, drawBossTelegraphBanner, drawButton, drawCameraCompassButton, drawCampHeader,
-  drawChallengeHudBadges, drawChapterPicker, drawChip, drawCodexEnemyDetail, drawCodexEntryCard, drawCodexEquipDetail, drawCodexHeader, drawCodexHeroDetail, drawCodexSilhouetteTile, drawCombatForecast, drawCombatLogPanel, drawCombatLogToggleButton, drawControlHints, drawDefeatBackdrop, drawDeployHeroChip,
+  drawAnimatedRevealCard, drawApMeter, drawArmoryStatDiffPanel, drawArmoryTemperBar, drawAutoBattlePill, drawBattleBanterToast, drawBoosterPack, drawBossTelegraphBanner, drawButton, drawCameraCompassButton, drawCampHeader,
+  drawChallengeHudBadges, drawChapterPicker, drawChip, drawCodexEnemyDetail, drawCodexEntryCard, drawCodexEquipDetail, drawCodexHeader, drawCodexHeroDetail, drawCodexSilhouetteTile, drawCombatForecast, drawCombatLogPanel, drawControlHints, drawDefeatBackdrop, drawDeployHeroChip,
   drawDifficultyBadge, drawDevVersionPill, drawDiscoveryTipCard, drawEmptyNote, drawEndTurnButton, drawEndlessBlessingCard, drawEndlessBlessingsHudPill, drawEquipCard, drawEquipFamilyPill, drawForecastAltChip,
   drawForgeBalanceBanner, drawForgeRecipeCard, drawGearSetBanner, drawHeroHeader, drawHeroRosterCard, drawHeroXpSummaryAnimated, drawHintPill, drawIconButton, drawLabel, drawLetterbox,
   drawLootRow, drawModal, drawMutatorChipButton, drawObjectiveBadge, drawOtaUpdateBanner, drawOverline, drawPackCeremonyBackdrop, drawPanel, drawPassiveBanner, drawPityBanner, drawPortraitTile,
@@ -345,7 +345,6 @@ async function start() {
   let weatherInspectorOpen = false
   let battleToolsOpen = false
   let combatLogScroll = 0
-  let combatLogSeenId = 0
   let lastCombatLogId = 0
   let hoveredTurnUnitUid: string | null = null
   let hoveredTurnSlotIdx = -1
@@ -717,6 +716,7 @@ async function start() {
   function resumeSavedBattle(): boolean {
     if (!resumableBattle) return false
     audio.unlock()
+    primeTransitionSnapshot('battle')
     const ok = restoreBattleState(state, resumableBattle)
     if (!ok || !state.battle) {
       resumableBattle = null
@@ -878,10 +878,47 @@ async function start() {
     return 'wipe'
   }
 
+  let primedTransitionSnapshot: HTMLCanvasElement | null = null
+
+  function renderCurrentStage(w: number, h: number, renderDt: number) {
+    if (screen === 'world' && !state.battle) {
+      const clearedIds = new Set(state.campaign.clearedStageIds)
+      const unlockedIds = new Set(CHAPTERS.filter(ch => isStageUnlocked(state.campaign, ch)).map(ch => ch.id))
+      const visibleStageIds = new Set(
+        CHAPTERS.filter(ch => getWorldMapStageVisibility(state.campaign, ch) !== 'hidden').map(ch => ch.id)
+      )
+      const mastered3StarIds = new Set<string>()
+      for (const id of state.campaign.clearedStageIds) {
+        const rec = getStageMasteryRecord(state.campaign, id)
+        if (rec && rec.stars >= 3) mastered3StarIds.add(id)
+      }
+      return scene.renderWorldMap3D(state, worldMap3DCam, {
+        dt: renderDt,
+        width: w,
+        height: h,
+        time: worldMapTime,
+        selectedStageId: worldMapInspectorOpen ? state.campaign.selectedStageId : '',
+        recommendedStageId: getNextRecommendedStage(state.campaign).id,
+        clearedIds,
+        unlockedIds,
+        visibleStageIds,
+        mastered3StarIds,
+        selectedEventId: selectedWorldEventId,
+        events: state.campaign.worldEvents
+      })
+    }
+    return scene.render(state, renderDt, w, h)
+  }
+
   function captureStageSnapshot(): HTMLCanvasElement | null {
     const src = renderer.canvas
     if (!src || src.width <= 0 || src.height <= 0) return null
     try {
+      // WebGL 2 (preserveDrawingBuffer: false) and WebGPU clear the backbuffer after presentation,
+      // so re-render the current 3D frame synchronously right before drawImage when capturing outside rAF.
+      if (renderer.name !== 'Canvas 2D') {
+        renderCurrentStage(Math.max(1, src.clientWidth), Math.max(1, src.clientHeight), 0)
+      }
       if (!snapshotCanvas) snapshotCanvas = document.createElement('canvas')
       const maxDim = 960
       const scale = Math.min(1, maxDim / Math.max(src.width, src.height))
@@ -895,6 +932,18 @@ async function start() {
     } catch {
       return null
     }
+  }
+
+  function primeTransitionSnapshot(next: Screen) {
+    if (isTestingActive() || prefersReducedMotion()) {
+      primedTransitionSnapshot = null
+      return
+    }
+    if (classifyScreenTransition(screen, next) === 'none') {
+      primedTransitionSnapshot = null
+      return
+    }
+    primedTransitionSnapshot = captureStageSnapshot()
   }
 
   function stepSceneTransition(dt: number) {
@@ -1040,6 +1089,8 @@ async function start() {
   }
 
   function setScreen(next: Screen) {
+    const preCaptured = primedTransitionSnapshot
+    primedTransitionSnapshot = null
     if (isTestingActive() || prefersReducedMotion()) {
       sceneTransition = null
       ui.setOverlay(null, 'none')
@@ -1057,7 +1108,7 @@ async function start() {
       return
     }
     if (kind === 'dissolve') {
-      const snap = captureStageSnapshot()
+      const snap = preCaptured ?? captureStageSnapshot()
       ui.clearTransitions()
       commitScreen(next)
       if (snap) {
@@ -1069,7 +1120,7 @@ async function start() {
       return
     }
     // Heavy 3D scene swap: spring-driven angled tactical banner wipe
-    const snap = captureStageSnapshot()
+    const snap = preCaptured ?? captureStageSnapshot()
     const spring = createSpring(0, { stiffness: 380, damping: 34 })
     spring.setTarget(1)
     sceneTransition = { kind: 'wipe', phase: 'cover', spring, pendingScreen: next, snapshot: snap }
@@ -1109,6 +1160,7 @@ async function start() {
   }
 
   function openWorldMap(selectStageId?: string) {
+    primeTransitionSnapshot('world')
     state.battle = null
     packAnim = null
     selectedWorldEventId = null
@@ -1137,6 +1189,7 @@ async function start() {
   }
 
   function openCamp(tab: CampTab = campTab) {
+    primeTransitionSnapshot('camp')
     state.battle = null
     const unlockedTabs = getUnlockedCampTabs(state.campaign)
     const fallbackTab: CampTab = fromCampTabId(unlockedTabs[0] ?? 'squad')
@@ -1154,6 +1207,7 @@ async function start() {
   }
 
   function openStory(chapterIndex: number, endlessWave = 0) {
+    primeTransitionSnapshot('story')
     state.battle = null
     pendingWorldEventId = null
     pendingChapter = Math.max(0, Math.min(CHAPTERS.length - 1, chapterIndex))
@@ -1164,6 +1218,7 @@ async function start() {
 
   function launchWorldEventBattle(eventId: string) {
     audio.unlock()
+    primeTransitionSnapshot('battle')
     resumableBattle = null
     const battle = startWorldEventBattle(state, eventId, { deployPhase: true })
     if (!battle) {
@@ -1199,6 +1254,7 @@ async function start() {
     }
     pendingWorldEventId = null
     audio.unlock()
+    primeTransitionSnapshot('battle')
     resumableBattle = null
     const chapterId = CHAPTERS[pendingChapter]?.id ?? CHAPTERS[0].id
     const challenge = pendingEndless === 0 ? getStageChallenge(chapterId) : DEFAULT_STAGE_CHALLENGE
@@ -1344,7 +1400,6 @@ async function start() {
     combatLogOpen = false
     weatherInspectorOpen = false
     combatLogScroll = 0
-    combatLogSeenId = latest
     lastCombatLogId = latest
   }
 
@@ -1353,7 +1408,6 @@ async function start() {
     combatLogOpen = !combatLogOpen
     if (combatLogOpen) weatherInspectorOpen = false
     combatLogScroll = 0
-    combatLogSeenId = latestBattleLogId()
     state.sounds.push({ kind: 'card', pitch: combatLogOpen ? 1.15 : 0.95 })
     uiDirty = true
     hudRev++
@@ -2121,6 +2175,10 @@ async function start() {
         }
       }
       if (worldMapDrag && worldMapDrag.pointerId === event.pointerId) {
+        if (event.pointerType === 'mouse' && event.buttons === 0) {
+          worldMapDrag = null
+          return
+        }
         const dx = x - worldMapDrag.lastX
         const dy = y - worldMapDrag.lastY
         if (Math.hypot(dx, dy) > 2) worldMapDrag.dragged = true
@@ -2166,6 +2224,10 @@ async function start() {
       }
     }
     if (boardDrag && boardDrag.pointerId === event.pointerId) {
+      if (boardDrag.pointerType === 'mouse' && event.buttons === 0) {
+        boardDrag = null
+        return
+      }
       const dist = Math.hypot(x - boardDrag.startX, y - boardDrag.startY)
       if (!boardDrag.dragged && dist > (boardDrag.pointerType === 'mouse' ? 6 : 12)) {
         boardDrag.dragged = true
@@ -2282,6 +2344,7 @@ async function start() {
       audio.unlock()
       if (event.pointerType === 'touch') {
         worldMapTouches.set(event.pointerId, { x, y })
+        try { uiCanvas.setPointerCapture?.(event.pointerId) } catch { /* synthetic pointer */ }
         if (worldMapTouches.size >= 2) {
           worldMapDrag = null
           worldMapPinch = readWorldMapPinch()
@@ -2291,10 +2354,12 @@ async function start() {
         return
       }
       if (event.pointerType === 'mouse' && (event.button === 2 || event.button === 1)) {
+        try { uiCanvas.setPointerCapture?.(event.pointerId) } catch { /* synthetic pointer */ }
         worldMapDrag = { pointerId: event.pointerId, lastX: x, lastY: y, dragged: false, mode: 'orbit' }
         return
       }
       if (event.button !== 0 && event.pointerType === 'mouse') return
+      try { uiCanvas.setPointerCapture?.(event.pointerId) } catch { /* synthetic pointer */ }
       worldMapDrag = { pointerId: event.pointerId, lastX: x, lastY: y, dragged: false, mode: 'pan' }
       return
     }
@@ -2305,6 +2370,7 @@ async function start() {
     // Right-mouse or middle-mouse drag orbits horizontally & tilts camera angle up/down!
     // Quick right-click (without drag) still cancels locked forecast or armed skill/tactic on pointerup.
     if (event.pointerType === 'mouse' && (event.button === 2 || event.button === 1)) {
+      try { uiCanvas.setPointerCapture?.(event.pointerId) } catch { /* synthetic pointer */ }
       boardDrag = {
         pointerId: event.pointerId,
         startX: x,
@@ -2322,6 +2388,7 @@ async function start() {
     // Touch supports 2-finger pinch-to-zoom/pan, 1-finger drag-to-orbit/tilt, and tap-to-preview
     if (event.pointerType === 'touch') {
       activeTouches.set(event.pointerId, { x, y })
+      try { uiCanvas.setPointerCapture?.(event.pointerId) } catch { /* synthetic pointer */ }
       if (activeTouches.size >= 2) {
         boardDrag = null
         suppressTouchTap = true
@@ -2525,16 +2592,43 @@ async function start() {
     if (screen === 'battle' || screen === 'world') event.preventDefault()
   }, sig)
 
-  uiCanvas.addEventListener('pointercancel', event => {
-    if (worldMapDrag && worldMapDrag.pointerId === event.pointerId) worldMapDrag = null
-    worldMapTouches.delete(event.pointerId)
+  function clearPointerDrags(pointerId?: number) {
+    if (pointerId === undefined) {
+      worldMapDrag = null
+      worldMapTouches.clear()
+      worldMapPinch = null
+      activeTouches.clear()
+      pinchState = null
+      suppressTouchTap = false
+      boardDrag = null
+      return
+    }
+    if (worldMapDrag && worldMapDrag.pointerId === pointerId) worldMapDrag = null
+    worldMapTouches.delete(pointerId)
     if (worldMapTouches.size < 2) worldMapPinch = null
-    activeTouches.delete(event.pointerId)
+    activeTouches.delete(pointerId)
     if (activeTouches.size === 0) {
       pinchState = null
       suppressTouchTap = false
     }
-    boardDrag = null
+    if (boardDrag && boardDrag.pointerId === pointerId) boardDrag = null
+  }
+
+  uiCanvas.addEventListener('pointercancel', event => {
+    clearPointerDrags(event.pointerId)
+  }, sig)
+
+  uiCanvas.addEventListener('lostpointercapture', event => {
+    clearPointerDrags(event.pointerId)
+  }, sig)
+
+  window.addEventListener('pointerup', event => {
+    if (event.target === uiCanvas) return
+    clearPointerDrags(event.pointerId)
+  }, sig)
+
+  window.addEventListener('blur', () => {
+    clearPointerDrags()
   }, sig)
 
   uiCanvas.addEventListener('wheel', event => {
@@ -5341,7 +5435,6 @@ async function start() {
     const isPhone = vp.isPhone
     const narrow = w < 1080
     const advToolsUnlocked = areAdvancedBattleToolsUnlocked(state.campaign)
-    const ch = CHAPTERS[battle.chapterIndex]
     const active = getUnitByUid(battle, battle.activeUnitUid)
     const inspected = getUnitByUid(battle, battle.selectedUnitUid) ?? active
     const isDeployPhase = battle.phase === 'deploy'
@@ -5673,17 +5766,6 @@ async function start() {
     const inspectedXpProgress = inspectedOwned ? heroLevelProgress(inspectedOwned.level, inspectedOwned.xp) : undefined
     const inspectedBondAssist = inspected ? computeUnitBondAssist(battle, inspected) : undefined
     const fpsShort = `${Math.round(perf.snapshot().fps || 60)}`
-    const chapterShort = battle.activeWorldEventTitle
-      ? battle.activeWorldEventTitle
-      : battle.endlessWave > 0
-        ? (isPhone
-            ? `W${battle.endlessWave} · ${formatEndlessBiomeLabel(battle.biome)}`
-            : `Endless Wave ${battle.endlessWave} · ${formatEndlessBiomeLabel(battle.biome)}`)
-        : battle.abyssFloor
-          ? `${ch.title} · ${formatAbyssFloorLabel(battle.abyssFloor)}`
-          : battle.gauntletMaxRounds
-            ? `${ch.title} · R${battle.gauntletRound ?? 1}/${battle.gauntletMaxRounds}`
-            : `${ch.title} · D${battle.difficulty}`
 
     // Top-right toolbar (Cinematic Auto-Focus: compact 2–4 button bar + spring Tools popover)
     const isEnemyPhase = battle.phase === 'enemy'
@@ -6555,10 +6637,6 @@ async function start() {
 
     // Combat Log is now opened via Tools popover (or L hotkey); Weather pill sits cleanly under Objective
     const combatLogEntries = battle.combatLog
-    const latestLogId = combatLogEntries.length > 0 ? combatLogEntries[combatLogEntries.length - 1].id : 0
-    if (combatLogOpen) {
-      combatLogSeenId = latestLogId
-    }
     const logEdgeX = edgeX
     const logToggleH = isPhone ? 28 : 26
     const logToggleY = leftStackY
@@ -7089,9 +7167,11 @@ async function start() {
                 ? ' · Rubble'
                 : ''
         const hLvl = cellHeightLevel(cell)
-        const enemyZoc = battle.phase === 'player' && computeZocPerimeterTiles(battle, 'enemy').some(z => z.col === inspectedTileCell!.col && z.row === inspectedTileCell!.row)
-        const telegraphs = getTelegraphsAtCell(battle.bossTelegraphs, inspectedTileCell.col, inspectedTileCell.row)
-        const extraTags: string[] = [`Elevation H${hLvl}`, `(${inspectedTileCell.col + 1},${inspectedTileCell.row + 1})`]
+        const inspectedCol = inspectedTileCell.col
+        const inspectedRow = inspectedTileCell.row
+        const enemyZoc = battle.phase === 'player' && computeZocPerimeterTiles(battle, 'enemy').some(z => z.col === inspectedCol && z.row === inspectedRow)
+        const telegraphs = getTelegraphsAtCell(battle.bossTelegraphs, inspectedCol, inspectedRow)
+        const extraTags: string[] = [`Elevation H${hLvl}`, `(${inspectedCol + 1},${inspectedRow + 1})`]
         if (enemyZoc) extraTags.push('⚠ Enemy ZoC')
         if (telegraphs.length > 0) extraTags.push(`⚠ ${telegraphs[0].label}`)
         const cardW = Math.min(w - 16, 420)
@@ -11620,6 +11700,10 @@ async function start() {
 
   const stop = fixedLoop({
     update(dt) {
+      if (screen === 'paused') {
+        lastSimMs = 0
+        return
+      }
       const t0 = performance.now()
       stepGame(state, dt)
       const curBanterId = state.battle?.activeBanter?.id ?? 0
@@ -11651,7 +11735,6 @@ async function start() {
       const curLogId = latestBattleLogId()
       if (curLogId !== lastCombatLogId) {
         lastCombatLogId = curLogId
-        if (combatLogOpen) combatLogSeenId = curLogId
         uiDirty = true
         hudRev++
       }
@@ -11672,17 +11755,12 @@ async function start() {
         refreshBattleDiscoveryTips(false)
         uiDirty = true
         hudRev++
-        if (bPhase === 'victory' && screen === 'battle') {
-          resumableBattle = null
-          syncTurnBoundaryTracker(turnSaveTracker, null)
-          saveNow()
-          setScreen('victory')
-        } else if (bPhase === 'defeat' && screen === 'battle') {
-          resumableBattle = null
-          syncTurnBoundaryTracker(turnSaveTracker, null)
-          saveNow()
-          setScreen('defeat')
-        }
+      }
+      if (screen === 'battle' && (bPhase === 'victory' || bPhase === 'defeat')) {
+        resumableBattle = null
+        syncTurnBoundaryTracker(turnSaveTracker, null)
+        saveNow()
+        setScreen(bPhase)
       }
       lastSimMs = performance.now() - t0
     },
@@ -11774,35 +11852,7 @@ async function start() {
       }
 
       const r0 = performance.now()
-      let stats
-      if (screen === 'world' && !state.battle) {
-        const clearedIds = new Set(state.campaign.clearedStageIds)
-        const unlockedIds = new Set(CHAPTERS.filter(ch => isStageUnlocked(state.campaign, ch)).map(ch => ch.id))
-        const visibleStageIds = new Set(
-          CHAPTERS.filter(ch => getWorldMapStageVisibility(state.campaign, ch) !== 'hidden').map(ch => ch.id)
-        )
-        const mastered3StarIds = new Set<string>()
-        for (const id of state.campaign.clearedStageIds) {
-          const rec = getStageMasteryRecord(state.campaign, id)
-          if (rec && rec.stars >= 3) mastered3StarIds.add(id)
-        }
-        stats = scene.renderWorldMap3D(state, worldMap3DCam, {
-          dt: renderDt,
-          width: w,
-          height: h,
-          time: worldMapTime,
-          selectedStageId: worldMapInspectorOpen ? state.campaign.selectedStageId : '',
-          recommendedStageId: getNextRecommendedStage(state.campaign).id,
-          clearedIds,
-          unlockedIds,
-          visibleStageIds,
-          mastered3StarIds,
-          selectedEventId: selectedWorldEventId,
-          events: state.campaign.worldEvents
-        })
-      } else {
-        stats = scene.render(state, renderDt, w, h)
-      }
+      const stats = renderCurrentStage(w, h, renderDt)
       const renderMs = performance.now() - r0
       audio.update(state, renderDt, screen === 'battle')
 
@@ -11853,7 +11903,9 @@ async function start() {
   })
 
   const unregisterDecisionAgent = registerDecisionAgent(createCrownshardDecisionAgent({
-    state,
+    get state() {
+      return state
+    },
     getScreen() {
       return screen
     },

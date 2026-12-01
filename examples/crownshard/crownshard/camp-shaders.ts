@@ -106,11 +106,11 @@ void main() {
   // Drifting volumetric cloud bands (2 parallax layers via FBM)
   vec2 cloudUv1 = vec2(p.x * 1.45 + uTime * 0.018, skyY * 2.4);
   float c1 = fbm4(cloudUv1 + vec2(fbm4(cloudUv1 * 1.3 - uTime * 0.008) * 0.45, 0.0));
-  float mask1 = smoothstep(0.46, 0.78, c1) * smoothstep(0.04, 0.24, skyY) * smoothstep(0.98, 0.58, skyY);
+  float mask1 = smoothstep(0.46, 0.78, c1) * smoothstep(0.04, 0.24, skyY) * (1.0 - smoothstep(0.58, 0.98, skyY));
 
   vec2 cloudUv2 = vec2(p.x * 2.35 + uTime * 0.031 + 4.2, skyY * 3.1 + 1.5);
   float c2 = fbm4(cloudUv2);
-  float mask2 = smoothstep(0.52, 0.82, c2) * smoothstep(0.02, 0.18, skyY) * smoothstep(0.88, 0.42, skyY);
+  float mask2 = smoothstep(0.52, 0.82, c2) * smoothstep(0.02, 0.18, skyY) * (1.0 - smoothstep(0.42, 0.88, skyY));
 
   vec3 cloudDark = vec3(0.14, 0.19, 0.31);
   vec3 cloudLit = mix(vec3(0.56, 0.64, 0.78), vec3(0.88, 0.62, 0.44), horizonBand * 0.65);
@@ -188,7 +188,7 @@ void main() {
   // Painterly dusk vignette framing the camp edges
   vec2 centered = uv - 0.5;
   float edgeDist = length(centered * vec2(1.15, 1.05));
-  float vig = smoothstep(0.92, 0.34, edgeDist);
+  float vig = 1.0 - smoothstep(0.34, 0.92, edgeDist);
   float vigStrength = mix(0.28, 0.16, uArmoryDim);
   vec3 vigTint = vec3(0.06, 0.09, 0.16);
   col = mix(mix(col * (1.0 - vigStrength), vigTint, vigStrength * 0.35), col, vig);

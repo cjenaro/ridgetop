@@ -119,7 +119,7 @@ float rainLayer(vec2 uv, float cols, float speed, float slant, float seedOffset)
   float activeDrop = step(0.68, dropRand.x);
   vec2 local = vec2(fract(grid.x) - 0.5 - (dropRand.y - 0.5) * 0.45, fract(fall));
   float streakX = exp(-local.x * local.x * 58.0);
-  float streakY = smoothstep(0.0, 0.18, local.y) * smoothstep(0.88, 0.15, local.y);
+  float streakY = smoothstep(0.0, 0.18, local.y) * (1.0 - smoothstep(0.15, 0.88, local.y));
   return streakX * streakY * activeDrop * (0.55 + 0.45 * dropRand.z);
 }
 
@@ -167,7 +167,7 @@ void main() {
     col += vec3(0.88, 0.96, 1.0) * SAT(s1 * 0.7 + s2 * 0.5) * streakMask * 0.42;
   } else if (isDusk > 0.5) {
     // Painterly amber-to-indigo twilight framing for ambush-crit mood
-    float vig = smoothstep(0.95, 0.30, centerDist);
+    float vig = 1.0 - smoothstep(0.30, 0.95, centerDist);
     vec3 twilightTint = mix(vec3(0.14, 0.10, 0.26), vec3(0.26, 0.14, 0.16), SAT(1.0 - uv.y * 1.4));
     col = mix(mix(col * 0.78, twilightTint, 0.32), col * vec3(1.04, 0.98, 0.94), vig);
   }
@@ -262,7 +262,7 @@ void main() {
   }
 
   // Subtle ember shimmer on Emberwaste lava rivers (warm high-red, low-blue chroma)
-  float lavaMask = smoothstep(0.28, 0.52, col.r - col.b * 1.8) * smoothstep(0.18, 0.45, col.g) * smoothstep(0.45, 0.18, col.b);
+  float lavaMask = smoothstep(0.28, 0.52, col.r - col.b * 1.8) * smoothstep(0.18, 0.45, col.g) * (1.0 - smoothstep(0.18, 0.45, col.b));
   if (lavaMask > 0.01) {
     float ember = valueNoise(p * 26.0 + vec2(uTime * 0.55, uTime * 0.35));
     col += vec3(0.32, 0.14, 0.02) * smoothstep(0.45, 0.88, ember) * lavaMask;
@@ -270,7 +270,7 @@ void main() {
 
   // Soft maritime vignette around the diorama edges
   vec2 centered = uv - 0.5;
-  float vig = smoothstep(0.96, 0.38, length(centered * vec2(1.1, 1.05)));
+  float vig = 1.0 - smoothstep(0.38, 0.96, length(centered * vec2(1.1, 1.05)));
   col = mix(col * 0.82, col, vig);
 
   fragColor = vec4(SAT(col), src.a);
