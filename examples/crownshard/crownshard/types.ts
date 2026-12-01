@@ -152,6 +152,38 @@ export type HeroSubSpecId =
 
 export type HeroBondRank = 0 | 1 | 2 | 3
 
+export type BondRole = 'vanguard' | 'striker' | 'ranged' | 'support'
+
+export type BondComboId =
+  | 'phalanx_overwatch'
+  | 'crossfire_flush'
+  | 'anvil_hammer'
+  | 'elemental_relay'
+  | 'woven_in_light'
+
+export interface BondComboPreview {
+  readonly id: BondComboId
+  readonly label: string
+  readonly badgeText: string
+  readonly rank: 1 | 2 | 3
+  readonly partnerUid: string
+  readonly partnerHeroId: HeroClassId
+  readonly partnerName: string
+  readonly partnerCol: number
+  readonly partnerRow: number
+  readonly bonusDmg: number
+  readonly bonusShield: number
+  readonly shieldShred: number
+  readonly ctGain: number
+  readonly apRefund: number
+  readonly ignoreCover?: boolean
+  readonly turnsFacing?: boolean
+  readonly cleansesDebuff?: boolean
+  readonly grantsEmpower?: boolean
+  readonly appliesStatus?: StatusKind
+  readonly relayElement?: ElementKind
+}
+
 export type BanterTriggerKind =
   | 'battle_start'
   | 'crit'
@@ -526,6 +558,7 @@ export type DiscoveryTipId =
   | 'boss_telegraph'
   | 'stage_mechanic'
   | 'bond_assist'
+  | 'bond_tactic'
   // World Map tips (8)
   | 'map_overview'
   | 'map_mastery'
@@ -1189,6 +1222,7 @@ export interface CombatForecast {
   readonly bondAssistCritPct?: number
   readonly bondAssistPartnerName?: string
   readonly bondPincerBonus?: boolean
+  readonly bondCombo?: BondComboPreview
   readonly alternatives: readonly CombatForecastAlt[]
 }
 
@@ -1326,6 +1360,9 @@ export interface BattleState {
   banterCooldown: number
   nextBanterId: number
   bondPairsActive: readonly ActiveBattleBondPair[]
+  miracleTetherUsed?: boolean
+  bondRelayApUsedRound?: number
+  bondSparkPairs?: Record<string, number>
 }
 
 export interface BattleCellSnapshot {
@@ -1438,6 +1475,9 @@ export interface BattleSaveSnapshot {
   readonly combatLog?: readonly CombatLogEntry[]
   readonly nextLogId?: number
   readonly bondPairsActive?: readonly ActiveBattleBondPair[]
+  readonly miracleTetherUsed?: boolean
+  readonly bondRelayApUsedRound?: number
+  readonly bondSparkPairs?: Record<string, number>
   readonly banterCooldown?: number
   readonly nextBanterId?: number
 }

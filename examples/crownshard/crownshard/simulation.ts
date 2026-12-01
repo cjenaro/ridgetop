@@ -107,25 +107,33 @@ export type {
 import {
   BANTER_COOLDOWN_SECONDS, BANTER_DURATION_SECONDS, BOND_ASSIST_RANGE, BOND_ATK_MUL,
   BOND_CRIT_BONUS, BOND_DEF_MUL, BOND_PINCER_MUL, BOND_RANK_THRESHOLDS, BOND_RANK_TITLES,
-  HERO_DISPLAY_NAMES, HERO_SHORT_NAMES, MAX_BANTER_TEXT_LENGTH,
-  bondPairKey, computePincerPairBondMultiplier, computeUnitBondAssist, formatCompactBondChip,
+  BOND_SPARKS_PER_BONUS_BATTLE, HERO_BOND_ROLE, HERO_DISPLAY_NAMES, HERO_SHORT_NAMES,
+  MAX_BANTER_TEXT_LENGTH, MIRACLE_TETHER_HP_RATIO, MIRACLE_TETHER_RANGE, MIRACLE_TETHER_SHIELD,
+  UNBROKEN_RESOLVE_CT,
+  bondPairKey, computePincerPairBondMultiplier, computeUnitBondAssist, findDualCounterPartner,
+  findMiracleTetherCleric, findUnbrokenResolvePartners, formatCompactBondChip,
   formatSquadBondChip, getActiveBattleBondPairs, getBondBattles, getBondRank,
-  getBondRankFromBattles, getBondRankTitle, getNextBondThreshold, getSquadBondSummary,
-  getTotalBondRanks, parseBondPairKey, recordSquadBattleBonds, sanitizeActiveBattleBondPairs,
-  sanitizeHeroBonds, stepBattleBanter, triggerBattleBanter
+  getBondRankFromBattles, getBondRankTitle, getHeroBondRole, getNextBondThreshold,
+  getPairBondComboId, getSquadBondSummary, getTotalBondRanks, hasPhalanxCoverIgnore, parseBondPairKey,
+  recordBattleBondSpark, recordSquadBattleBonds, resolveBondedTacticPreview,
+  sanitizeActiveBattleBondPairs, sanitizeHeroBonds, stepBattleBanter, triggerBattleBanter
 } from './hero-bonds.ts'
 export {
   BANTER_COOLDOWN_SECONDS, BANTER_DURATION_SECONDS, BOND_ASSIST_RANGE, BOND_ATK_MUL,
   BOND_CRIT_BONUS, BOND_DEF_MUL, BOND_PINCER_MUL, BOND_RANK_THRESHOLDS, BOND_RANK_TITLES,
-  HERO_DISPLAY_NAMES, HERO_SHORT_NAMES, MAX_BANTER_TEXT_LENGTH,
-  bondPairKey, computePincerPairBondMultiplier, computeUnitBondAssist, formatCompactBondChip,
+  BOND_SPARKS_PER_BONUS_BATTLE, HERO_BOND_ROLE, HERO_DISPLAY_NAMES, HERO_SHORT_NAMES,
+  MAX_BANTER_TEXT_LENGTH, MIRACLE_TETHER_HP_RATIO, MIRACLE_TETHER_RANGE, MIRACLE_TETHER_SHIELD,
+  UNBROKEN_RESOLVE_CT,
+  bondPairKey, computePincerPairBondMultiplier, computeUnitBondAssist, findDualCounterPartner,
+  findMiracleTetherCleric, findUnbrokenResolvePartners, formatCompactBondChip,
   formatSquadBondChip, getActiveBattleBondPairs, getBondBattles, getBondRank,
-  getBondRankFromBattles, getBondRankTitle, getNextBondThreshold, getSquadBondSummary,
-  getTotalBondRanks, parseBondPairKey, recordSquadBattleBonds, sanitizeActiveBattleBondPairs,
-  sanitizeHeroBonds, stepBattleBanter, triggerBattleBanter
+  getBondRankFromBattles, getBondRankTitle, getHeroBondRole, getNextBondThreshold,
+  getPairBondComboId, getSquadBondSummary, getTotalBondRanks, hasPhalanxCoverIgnore, parseBondPairKey,
+  recordBattleBondSpark, recordSquadBattleBonds, resolveBondedTacticPreview,
+  sanitizeActiveBattleBondPairs, sanitizeHeroBonds, stepBattleBanter, triggerBattleBanter
 }
 export type {
-  BondAssistPartner, TriggerBattleBanterOptions, UnitBondAssistResult
+  BondAssistPartner, BondedTacticResolveOptions, TriggerBattleBanterOptions, UnitBondAssistResult
 } from './hero-bonds.ts'
 import { computePincerAssistDamage, findPincerAssisters, isPincerMeleeSkill } from './pincer.ts'
 export { computePincerAssistDamage, findPincerAssisters, isPincerMeleeSkill } from './pincer.ts'
@@ -1924,6 +1932,9 @@ export function serializeBattleState(
     combatLog: battle.combatLog.slice(-MAX_COMBAT_LOG_ENTRIES).map(e => ({ ...e })),
     nextLogId: Math.max(1, Math.floor(battle.nextLogId || 1)),
     ...(battle.bondPairsActive.length > 0 ? { bondPairsActive: battle.bondPairsActive.map(p => ({ ...p })) } : {}),
+    ...(battle.miracleTetherUsed ? { miracleTetherUsed: true } : {}),
+    ...(battle.bondRelayApUsedRound !== undefined ? { bondRelayApUsedRound: Math.floor(battle.bondRelayApUsedRound) } : {}),
+    ...(battle.bondSparkPairs && Object.keys(battle.bondSparkPairs).length > 0 ? { bondSparkPairs: { ...battle.bondSparkPairs } } : {}),
     ...(battle.banterCooldown > 0 ? { banterCooldown: Math.round(battle.banterCooldown * 100) / 100 } : {}),
     ...(battle.nextBanterId > 1 ? { nextBanterId: Math.floor(battle.nextBanterId) } : {})
   }
@@ -2366,6 +2377,9 @@ export function validateBattleSnapshot(raw: unknown): BattleSaveSnapshot | null 
     ...(combatLog !== undefined ? { combatLog } : {}),
     ...(nextLogId !== undefined ? { nextLogId } : {}),
     ...(bondPairsActive !== undefined && bondPairsActive.length > 0 ? { bondPairsActive } : {}),
+    ...(raw.miracleTetherUsed === true ? { miracleTetherUsed: true } : {}),
+    ...(isFiniteNum(raw.bondRelayApUsedRound) ? { bondRelayApUsedRound: Math.floor(raw.bondRelayApUsedRound) } : {}),
+    ...(isRecord(raw.bondSparkPairs) ? { bondSparkPairs: sanitizeHeroBonds(raw.bondSparkPairs) } : {}),
     ...(banterCooldown !== undefined ? { banterCooldown } : {}),
     ...(nextBanterId !== undefined ? { nextBanterId } : {})
   }
@@ -2617,7 +2631,10 @@ export function restoreBattleState(state: GameState, snapshot: unknown): boolean
       : getActiveBattleBondPairs(
           state.campaign.heroBonds,
           units.filter(u => u.team === 'ally' && u.heroId !== undefined).map(u => u.heroId).filter((id): id is HeroClassId => id !== undefined)
-        )
+        ),
+    ...(valid.miracleTetherUsed ? { miracleTetherUsed: true } : {}),
+    ...(valid.bondRelayApUsedRound !== undefined ? { bondRelayApUsedRound: valid.bondRelayApUsedRound } : {}),
+    ...(valid.bondSparkPairs ? { bondSparkPairs: { ...valid.bondSparkPairs } } : {})
   }
 
   state.battle = battle
@@ -5496,7 +5513,9 @@ function previewDamageMath(
     elevationDiff = aLvl - dLvl
     dmg *= elevationDamageMultiplier(aLvl, dLvl)
     highGround = elevationDiff > 0
-    coverBonus = computeCoverBonus(battle, fromCol, fromRow, hitCell.col, hitCell.row, attacker)
+    coverBonus = hasPhalanxCoverIgnore(battle, attacker, defender, { col: fromCol, row: fromRow })
+      ? 0
+      : computeCoverBonus(battle, fromCol, fromRow, hitCell.col, hitCell.row, attacker)
     attackArc = computeAttackArc(fromCol, fromRow, hitCell.col, hitCell.row, defender.facing)
     const arcMod = attackArcModifiers(attackArc)
     dmg *= arcMod.dmgMul
@@ -6288,9 +6307,40 @@ export function computeCombatForecast(state: GameState, col: number, row: number
     }
   }
 
+  const bondActionKind: 'attack' | 'skill' | 'heal' | 'guard' = effectiveIsOffensive
+    ? (armedSkill ? 'skill' : 'attack')
+    : armedSkill && armedSkill.target === 'self' && armedSkill.shieldAmount > 0
+      ? 'guard'
+      : 'heal'
+  const bondCombo = resolveBondedTacticPreview(battle, active, {
+    actionKind: bondActionKind,
+    target: primary,
+    actorCol: approachCol,
+    actorRow: approachRow,
+    shieldAmount: armedSkill?.shieldAmount ?? 0,
+    campaignBonds: state.campaign.heroBonds
+  })
+  const bondRelayCombo = bondCombo?.relayElement && effectiveIsOffensive && primary.alive
+    ? previewElementalCombo(battle, bondCombo.relayElement, primary, primary.col, primary.row)
+    : null
+  const bondBonusDmg = (bondCombo?.bonusDmg ?? 0) + (bondRelayCombo?.bonusDamage ?? 0)
+  if (bondBonusDmg > 0 && effectiveIsOffensive && primary.alive) {
+    // Bonded follow-up executes right after primary hit + pincer (before displacement),
+    // and elemental combo bonus damage bypasses shield.
+    const shieldRemNormal = Math.max(0, primary.shield - normalDmg - pincerDmg)
+    const shieldRemCrit = Math.max(0, primary.shield - critDmg - pincerDmg)
+    const shred = bondCombo?.shieldShred ?? 0
+    const directBondDmg = bondCombo?.bonusDmg ?? 0
+    const relayExtraDmg = bondRelayCombo?.bonusDamage ?? 0
+    const effBondNormal = Math.max(0, directBondDmg - Math.max(0, shieldRemNormal - shred)) + relayExtraDmg
+    const effBondCrit = Math.max(0, directBondDmg - Math.max(0, shieldRemCrit - shred)) + relayExtraDmg
+    hpAfterNormal = Math.max(0, hpAfterNormal - effBondNormal)
+    hpAfterCrit = Math.max(0, hpAfterCrit - effBondCrit)
+  }
+
   const comboBonusDmg = elementalCombo?.bonusDamage ?? 0
   // Primary frontal melee counter-attack forecast
-  const primaryLethalNormal = (normalDmg + pincerDmg + (displacementPreview?.totalBonusDmg ?? 0) + comboBonusDmg) > 0 && hpAfterNormal <= 0
+  const primaryLethalNormal = (normalDmg + pincerDmg + (displacementPreview?.totalBonusDmg ?? 0) + comboBonusDmg + bondBonusDmg) > 0 && hpAfterNormal <= 0
   let canCounter = false
   let counterDmg = 0
   let counterLethal = false
@@ -6387,7 +6437,7 @@ export function computeCombatForecast(state: GameState, col: number, row: number
     targetHpAfterNormal: hpAfterNormal,
     targetHpAfterCrit: hpAfterCrit,
     lethalNormal: primaryLethalNormal,
-    lethalCrit: (critDmg + pincerDmg + (displacementPreview?.totalBonusDmg ?? 0) + comboBonusDmg) > 0 && hpAfterCrit <= 0,
+    lethalCrit: (critDmg + pincerDmg + (displacementPreview?.totalBonusDmg ?? 0) + comboBonusDmg + bondBonusDmg) > 0 && hpAfterCrit <= 0,
     ...(pincerAssister ? {
       pincerAssisterUid: pincerAssister.uid,
       pincerAssisterName: pincerAssister.name,
@@ -6436,6 +6486,7 @@ export function computeCombatForecast(state: GameState, col: number, row: number
         ...(bondPincerBonus ? { bondPincerBonus: true } : {})
       }
     })(),
+    ...(bondCombo ? { bondCombo } : {}),
     alternatives
   }
 }
@@ -6622,7 +6673,9 @@ function applyDamageDetailed(
     const aLvl = cellHeightAt(battle, attacker.col, attacker.row)
     const dLvl = cellHeightAt(battle, hitCell.col, hitCell.row)
     dmg *= elevationDamageMultiplier(aLvl, dLvl)
-    coverBonus = computeCoverBonus(battle, attacker.col, attacker.row, hitCell.col, hitCell.row, attacker)
+    coverBonus = hasPhalanxCoverIgnore(battle, attacker, defender, { campaignBonds: state.campaign.heroBonds })
+      ? 0
+      : computeCoverBonus(battle, attacker.col, attacker.row, hitCell.col, hitCell.row, attacker)
     attackArc = computeAttackArc(attacker.col, attacker.row, hitCell.col, hitCell.row, defender.facing)
     const arcMod = attackArcModifiers(attackArc)
     dmg *= arcMod.dmgMul
@@ -6825,6 +6878,44 @@ function handleUnitDefeat(state: GameState, unit: BattleUnit): void {
     state.vfx.push({ kind: 'revive', at: [unit.x, unit.y + 0.55, unit.z], uid: unit.uid })
     return
   }
+  // Cleric Rank 3 Miracle Tether: prevents a bonded partner's first KO once per battle
+  if (unit.team === 'ally') {
+    const tetherCleric = findMiracleTetherCleric(battle, unit, state.campaign.heroBonds)
+    if (tetherCleric) {
+      battle.miracleTetherUsed = true
+      unit.alive = true
+      unit.downed = false
+      unit.koCountdown = 0
+      unit.hp = Math.max(1, Math.round(unit.maxHp * MIRACLE_TETHER_HP_RATIO))
+      unit.shield += MIRACLE_TETHER_SHIELD
+      unit.path = []
+      unit.moveProgress = 0
+      unit.burnTurns = 0
+      unit.slowTurns = 0
+      unit.stunTurns = 0
+      unit.poisonStacks = 0
+      unit.animState = 'idle'
+      unit.animTimer = 0
+      recordBattleBondSpark(battle, tetherCleric.heroId, unit.heroId, 1)
+      addFloat(battle, unit.x, unit.y + 0.62, unit.z, '♥ MIRACLE TETHER!', '#ffe378')
+      addFloat(battle, unit.x, unit.y + 0.18, unit.z, `+${unit.hp} HP · +${MIRACLE_TETHER_SHIELD} SHD`, '#6effa8')
+      appendCombatLog(
+        battle,
+        'heal',
+        `♥ ${tetherCleric.name}'s Miracle Tether saves ${unit.name} (${unit.hp} HP, +${MIRACLE_TETHER_SHIELD} SHD)!`,
+        { accentHex: '#ffe378' }
+      )
+      state.sounds.push({ kind: 'heal', pitch: 1.22 })
+      state.vfx.push({ kind: 'revive', at: [unit.x, unit.y + 0.55, unit.z], uid: unit.uid })
+      triggerBattleBanter(battle, 'revive', {
+        speakerUnit: tetherCleric,
+        partnerUnit: unit,
+        force: true,
+        seed: state.campaign.seed
+      })
+      return
+    }
+  }
   unit.hp = 0
   unit.alive = false
   unit.shield = 0
@@ -6848,6 +6939,20 @@ function handleUnitDefeat(state: GameState, unit: BattleUnit): void {
     state.sounds.push({ kind: 'ko' })
     state.vfx.push({ kind: 'ko', at: [unit.x, unit.y + 0.6, unit.z], isBoss: false, downed: true })
     triggerBattleBanter(battle, 'ko', { partnerUnit: unit, allyDowned: true, seed: state.campaign.seed })
+    // Universal Rank 3 Unbroken Resolve: surviving Rank 3 bonded partners surge with Empower + CT
+    const resolvePartners = findUnbrokenResolvePartners(battle, unit, state.campaign.heroBonds)
+    for (const partner of resolvePartners) {
+      partner.empowerTurns = Math.max(partner.empowerTurns, 2)
+      partner.ct = Math.min(100, partner.ct + UNBROKEN_RESOLVE_CT)
+      addFloat(battle, partner.x, partner.y + 0.68, partner.z, `♥ UNBROKEN RESOLVE! +${UNBROKEN_RESOLVE_CT} CT`, '#ff96c5')
+      appendCombatLog(
+        battle,
+        'reaction',
+        `♥ ${partner.name} surges with Unbroken Resolve for ${unit.name} (Empower +${UNBROKEN_RESOLVE_CT} CT)!`,
+        { accentHex: '#ff96c5' }
+      )
+      state.vfx.push({ kind: 'burst', style: 'holy', at: [partner.x, partner.y + 0.7, partner.z], uid: partner.uid })
+    }
   } else {
     unit.downed = false
     unit.koCountdown = 0
@@ -7515,7 +7620,7 @@ function awardBattleVictory(state: GameState): void {
   for (const u of battle.units) {
     if (u.team === 'ally' && u.heroId) deployedHeroIds.push(u.heroId)
   }
-  const bondRankUps = recordSquadBattleBonds(campaign, deployedHeroIds)
+  const bondRankUps = recordSquadBattleBonds(campaign, deployedHeroIds, battle.bondSparkPairs)
 
   tickWorldMapEvents(campaign)
 
@@ -7694,6 +7799,7 @@ function executePincerFollowUp(state: GameState, attacker: BattleUnit, target: B
     if (!target.alive) break
     const rawDmg = computePincerAssistDamage(battle, assister, target, attacker)
     if (attacker.team === 'ally' && assister.team === 'ally') {
+      recordBattleBondSpark(battle, attacker.heroId, assister.heroId, 1)
       triggerBattleBanter(battle, 'pincer', {
         speakerUnit: assister,
         partnerUnit: attacker,
@@ -7771,11 +7877,257 @@ function executePincerFollowUp(state: GameState, attacker: BattleUnit, target: B
   return totalDealt
 }
 
+function executeBondedTacticFollowUp(
+  state: GameState,
+  actor: BattleUnit,
+  opts: {
+    readonly actionKind: 'attack' | 'skill' | 'heal' | 'guard'
+    readonly target: BattleUnit | null
+    readonly shieldAmount?: number
+    readonly didCrit?: boolean
+    readonly allowDeadTarget?: boolean
+  }
+): void {
+  const battle = state.battle
+  if (!battle || actor.team !== 'ally' || !actor.alive || !actor.heroId) return
+  const combo = resolveBondedTacticPreview(battle, actor, {
+    actionKind: opts.actionKind,
+    target: opts.target,
+    shieldAmount: opts.shieldAmount,
+    allowDeadTarget: opts.allowDeadTarget,
+    campaignBonds: state.campaign.heroBonds
+  })
+  if (!combo) return
+  const partner = getUnitByUid(battle, combo.partnerUid)
+  if (!partner || !partner.alive) return
+
+  recordBattleBondSpark(battle, actor.heroId, partner.heroId, 1)
+
+  // 1. Woven in Light (Support healing/shielding a bonded ally)
+  if (combo.id === 'woven_in_light' && opts.target && opts.target.alive) {
+    const tgt = opts.target
+    if (combo.cleansesDebuff) {
+      if (tgt.stunTurns > 0) tgt.stunTurns = 0
+      else if (tgt.burnTurns > 0) tgt.burnTurns = 0
+      else if (tgt.slowTurns > 0) tgt.slowTurns = 0
+      else if (tgt.poisonStacks > 0) tgt.poisonStacks = 0
+    }
+    if (combo.bonusShield > 0) {
+      tgt.shield += combo.bonusShield
+      addFloat(battle, tgt.x, tgt.y + 0.52, tgt.z, `♥ ${combo.label.toUpperCase()} +${combo.bonusShield} SHD`, '#ffe378')
+    }
+    if (combo.ctGain > 0) {
+      tgt.ct = Math.min(100, tgt.ct + combo.ctGain)
+      addFloat(battle, tgt.x, tgt.y + 0.85, tgt.z, `+${combo.ctGain} CT`, '#7ef0ff')
+    }
+    if (combo.grantsEmpower) {
+      tgt.empowerTurns = Math.max(tgt.empowerTurns, 2)
+    }
+    appendCombatLog(
+      battle,
+      'heal',
+      `♥ ${combo.label} (R${combo.rank}): ${actor.name} empowers ${tgt.name} (+${combo.bonusShield} SHD${combo.ctGain > 0 ? `, +${combo.ctGain} CT` : ''})!`,
+      { accentHex: '#ffe378' }
+    )
+    state.vfx.push({ kind: 'shield', at: [tgt.x, tgt.y + 0.55, tgt.z] })
+    return
+  }
+
+  // 2. Guard / Shield setups (Anvil & Hammer Shield Share + Phalanx Overwatch Guard Prime)
+  if (opts.actionKind === 'guard') {
+    if (combo.id === 'anvil_hammer') {
+      if (combo.bonusShield > 0) {
+        partner.shield += combo.bonusShield
+        addFloat(battle, partner.x, partner.y + 0.55, partner.z, `♥ ${combo.label.toUpperCase()} +${combo.bonusShield} SHD`, '#7ed9ff')
+        state.vfx.push({ kind: 'shield', at: [partner.x, partner.y + 0.55, partner.z] })
+        state.sounds.push({ kind: 'shield' })
+      }
+      if (combo.ctGain > 0) {
+        partner.ct = Math.min(100, partner.ct + combo.ctGain)
+      }
+      appendCombatLog(
+        battle,
+        'reaction',
+        `♥ ${combo.label} (R${combo.rank}): ${actor.name} shares +${combo.bonusShield} Shield with ${partner.name}!`,
+        { accentHex: '#7ed9ff' }
+      )
+      return
+    }
+    if (combo.id === 'phalanx_overwatch') {
+      if (combo.grantsEmpower) {
+        partner.empowerTurns = Math.max(partner.empowerTurns, 2)
+      }
+      if (combo.ctGain > 0) {
+        partner.ct = Math.min(100, partner.ct + combo.ctGain)
+      }
+      addFloat(
+        battle,
+        partner.x,
+        partner.y + 0.62,
+        partner.z,
+        combo.ctGain > 0 ? `♥ OVERWATCH! +${combo.ctGain} CT` : '♥ PHALANX SIGHT!',
+        '#ff96c5'
+      )
+      appendCombatLog(
+        battle,
+        'reaction',
+        `♥ ${combo.label} (R${combo.rank}): ${actor.name}'s guard primes ${partner.name} (Empower${combo.ctGain > 0 ? `, +${combo.ctGain} CT` : ''})!`,
+        { accentHex: '#ff96c5' }
+      )
+      state.vfx.push({ kind: 'burst', style: 'holy', at: [partner.x, partner.y + 0.65, partner.z], uid: partner.uid })
+      return
+    }
+  }
+
+  // 3. Offensive Bonded Tactics (Phalanx Overwatch, Crossfire, Anvil & Hammer strike, Elemental Relay)
+  const target = opts.target
+  if (!target || target.team === actor.team) return
+  if (!target.alive) {
+    // Crossfire R3: Striker's own KO still triggers +25 CT surge for bonded Ranged partner
+    if (combo.id === 'crossfire_flush' && combo.ctGain > 0) {
+      partner.ct = Math.min(100, partner.ct + combo.ctGain)
+      addFloat(battle, partner.x, partner.y + 0.68, partner.z, `♥ SHADOW & SIGHT +${combo.ctGain} CT`, '#7ef0ff')
+      appendCombatLog(
+        battle,
+        'reaction',
+        `♥ ${combo.label} (R${combo.rank}): ${actor.name}'s KO surges ${partner.name} (+${combo.ctGain} CT)!`,
+        { accentHex: '#ff96c5' }
+      )
+      triggerBattleBanter(battle, 'pincer', { speakerUnit: partner, partnerUnit: actor, seed: state.campaign.seed })
+    }
+    return
+  }
+
+  if (combo.turnsFacing) {
+    // Turn target to face actor so perpendicular partner gets exposed flank/back
+    faceToward(target, actor.x, actor.z)
+  }
+  if (combo.shieldShred > 0 && target.shield > 0) {
+    const shredded = Math.min(target.shield, combo.shieldShred)
+    target.shield -= shredded
+  }
+
+  let hpDmg = 0
+  let absorbed = 0
+  if (combo.bonusDmg > 0) {
+    faceToward(partner, target.x, target.z)
+    partner.animState = 'attack'
+    partner.animTimer = 0.34
+    if (partner.range > 1) {
+      const style = partner.heroId === 'archer' ? 'arrow'
+        : partner.heroId === 'cryomancer' ? 'frost'
+        : partner.heroId === 'mage' ? 'fire'
+        : 'arcane'
+      state.sounds.push({ kind: style === 'arrow' ? 'arrow' : 'magic', pitch: 1.18 })
+      state.vfx.push({
+        kind: 'projectile',
+        style,
+        from: [partner.x, partner.y + 0.95, partner.z],
+        to: [target.x, target.y + 0.75, target.z],
+        uid: partner.uid
+      })
+    } else {
+      const dx = target.x - partner.x
+      const dz = target.z - partner.z
+      const dist = Math.hypot(dx, dz) || 1
+      partner.lungeX = (dx / dist) * 0.42
+      partner.lungeZ = (dz / dist) * 0.42
+      state.sounds.push({ kind: 'slash', pitch: 1.2 })
+      state.vfx.push({ kind: 'burst', style: 'slash', at: [target.x, target.y + 0.75, target.z], uid: partner.uid })
+    }
+
+    let rem = combo.bonusDmg
+    if (target.shield > 0) {
+      absorbed = Math.min(target.shield, rem)
+      target.shield -= absorbed
+      rem -= absorbed
+    }
+    hpDmg = rem
+    target.hp = Math.max(0, target.hp - hpDmg)
+    target.hitFlash = 0.28
+    target.animState = 'hit'
+    target.animTimer = 0.28
+    battle.shake = Math.max(battle.shake, 0.22)
+
+    addFloat(battle, target.x, target.y + 0.74, target.z, `♥ ${combo.label.toUpperCase()}!`, '#ff96c5')
+    if (hpDmg > 0) {
+      addFloat(battle, target.x, target.y + 0.34, target.z, `-${hpDmg}`, '#ffe16b')
+      state.sounds.push({ kind: 'hit', pitch: 1.18 })
+    } else if (absorbed > 0) {
+      addFloat(battle, target.x, target.y + 0.34, target.z, `BLOCK ${absorbed}`, '#7ed9ff')
+    }
+    state.vfx.push({
+      kind: 'pincer',
+      attackerUid: actor.uid,
+      assisterUid: partner.uid,
+      targetUid: target.uid,
+      attackerPos: [actor.x, actor.y, actor.z],
+      assisterPos: [partner.x, partner.y, partner.z],
+      targetPos: [target.x, target.y, target.z],
+      damage: combo.bonusDmg
+    })
+  } else {
+    addFloat(battle, target.x, target.y + 0.68, target.z, `♥ ${combo.label.toUpperCase()}!`, '#ff96c5')
+  }
+
+  appendCombatLog(
+    battle,
+    'reaction',
+    `♥ ${combo.label} (R${combo.rank}): ${partner.name} follows ${actor.name} against ${target.name}${combo.bonusDmg > 0 ? ` for ${hpDmg} DMG` : ''}!`,
+    { accentHex: '#ff96c5' }
+  )
+
+  if (combo.appliesStatus && target.alive && target.hp > 0) {
+    applyStatus(battle, target, combo.appliesStatus)
+  }
+  if (combo.relayElement) {
+    const relayCombo = triggerElementalCombo(state, partner, combo.relayElement, target.hp > 0 ? target : null, target.col, target.row, handleUnitDefeat)
+    triggerBossPhasesAfterCombo(state, relayCombo, target)
+  }
+  if (combo.apRefund > 0) {
+    battle.bondRelayApUsedRound = battle.objective.roundsElapsed
+    battle.ap = Math.min(battle.maxAp, battle.ap + combo.apRefund)
+    addFloat(battle, actor.x, actor.y + 0.72, actor.z, `+${combo.apRefund} AP`, '#7ef0ff')
+  }
+
+  if (target.alive && target.hp <= 0) {
+    handleUnitDefeat(state, target)
+    if (!target.alive) {
+      triggerOnKoEffects(state, partner, target, { isSkillKill: false, rawHitDamage: combo.bonusDmg })
+    }
+  } else if (target.alive) {
+    triggerFrontierBossPhaseIfReady(state, target)
+  }
+
+  if (combo.ctGain > 0) {
+    if (combo.id === 'crossfire_flush') {
+      if (opts.didCrit || !target.alive) {
+        partner.ct = Math.min(100, partner.ct + combo.ctGain)
+        addFloat(battle, partner.x, partner.y + 0.68, partner.z, `+${combo.ctGain} CT`, '#7ef0ff')
+      }
+    } else {
+      actor.ct = Math.min(100, actor.ct + combo.ctGain)
+      addFloat(battle, actor.x, actor.y + 0.68, actor.z, `+${combo.ctGain} CT`, '#7ef0ff')
+    }
+  }
+
+  if (partner.team === 'ally' && target.team === 'enemy' && (hpDmg > 0 || absorbed > 0)) {
+    const koBonus = !target.alive ? (target.isBoss ? XP_ACTION_BOSS_KO : XP_ACTION_KO) : 0
+    awardHeroBattleXp(state, partner, XP_ACTION_DAMAGE + koBonus)
+  }
+  triggerBattleBanter(battle, 'pincer', {
+    speakerUnit: partner,
+    partnerUnit: actor,
+    seed: state.campaign.seed
+  })
+}
+
 function executeCounterAttack(
   state: GameState,
   defender: BattleUnit,
   attacker: BattleUnit,
-  paladinBonus?: { readonly counterMul: number; readonly shieldGain: number }
+  paladinBonus?: { readonly counterMul: number; readonly shieldGain: number },
+  isDualCounter = false
 ): number {
   const battle = state.battle
   if (!battle || !defender.alive || !attacker.alive) return 0
@@ -7871,6 +8223,15 @@ function executeCounterAttack(
     const koBonus = !attacker.alive ? (attacker.isBoss ? XP_ACTION_BOSS_KO : XP_ACTION_KO) : 0
     awardHeroBattleXp(state, defender, XP_ACTION_DAMAGE + koBonus)
   }
+  // Anvil & Hammer Rank 3 Unbroken Wall: adjacent bonded Vanguard/Striker dual-counters together
+  if (!isDualCounter && attacker.alive && defender.team === 'ally') {
+    const dualPartner = findDualCounterPartner(battle, defender, attacker, state.campaign.heroBonds)
+    if (dualPartner) {
+      recordBattleBondSpark(battle, defender.heroId, dualPartner.heroId, 1)
+      addFloat(battle, dualPartner.x, dualPartner.y + 0.74, dualPartner.z, '♥ UNBROKEN WALL!', '#ff96c5')
+      executeCounterAttack(state, dualPartner, attacker, undefined, true)
+    }
+  }
   checkBattleOutcome(state)
 
   if (!isBattleEnded(battle) && !attacker.alive && attacker.uid === battle.activeUnitUid && battle.phase === 'player') {
@@ -7959,6 +8320,14 @@ function executeBasicAttack(state: GameState, attacker: BattleUnit, target: Batt
       }
     }
     executePincerFollowUp(state, attacker, target)
+  }
+  if (attacker.team === 'ally' && target.team !== attacker.team) {
+    executeBondedTacticFollowUp(state, attacker, {
+      actionKind: 'attack',
+      target,
+      didCrit: dmgRes.isCrit,
+      allowDeadTarget: !target.alive
+    })
   }
   if (canCounterAttack(battle, attacker, target, attackArc, isRanged)) {
     const palBonus = computePaladinCounterBonus(target, attackArc, dmgRes.absorbed)
@@ -8050,6 +8419,13 @@ function executeHeroSkill(
       hitAny = true
     }
     if (skill.selfStatus) applyStatus(battle, caster, skill.selfStatus, skill.statusStacks)
+    if (caster.team === 'ally' && skill.shieldAmount > 0) {
+      executeBondedTacticFollowUp(state, caster, {
+        actionKind: 'guard',
+        target: caster,
+        shieldAmount: skill.shieldAmount
+      })
+    }
   } else if (skill.target === 'ally') {
     // Support skill can be cast on any tile in range (revives downed allies if capable, heals/shields living units, or whiffs on empty space!)
     for (const c of affected) {
@@ -8057,6 +8433,11 @@ function executeHeroSkill(
       if (downed && downed.team === caster.team) {
         if (reviveHero(state, downed, computeReviveHp(downed, skill.reviveHpRatio), skill.shieldAmount, caster.name, skill.name)) {
           supportXp += XP_ACTION_REVIVE
+          executeBondedTacticFollowUp(state, caster, {
+            actionKind: 'heal',
+            target: downed,
+            shieldAmount: skill.shieldAmount
+          })
         }
         if (skill.status && isBeneficialStatus(skill.status)) applyStatus(battle, downed, skill.status, skill.statusStacks)
         hitAny = true
@@ -8065,7 +8446,14 @@ function executeHeroSkill(
       const unit = unitAt(battle, c.col, c.row)
       if (!unit) continue
       applyHealAndShield(state, unit, skill.healAmount, skill.shieldAmount, caster, { sourceLabel: skill.name })
-      if (unit.team === caster.team && (skill.healAmount > 0 || skill.shieldAmount > 0)) supportXp += XP_ACTION_SUPPORT
+      if (unit.team === caster.team && (skill.healAmount > 0 || skill.shieldAmount > 0)) {
+        supportXp += XP_ACTION_SUPPORT
+        executeBondedTacticFollowUp(state, caster, {
+          actionKind: 'heal',
+          target: unit,
+          shieldAmount: skill.shieldAmount
+        })
+      }
       if (skill.status && isBeneficialStatus(skill.status)) applyStatus(battle, unit, skill.status, skill.statusStacks)
       hitAny = true
     }
@@ -8099,6 +8487,7 @@ function executeHeroSkill(
     }
     const displaceTargets: BattleUnit[] = []
     const hitTargetUids = new Set<string>()
+    let bondedComboTarget: { target: BattleUnit; didCrit: boolean } | null = null
     const skillElement = skill.powerMul > 0 ? classifyElement(skill) : null
     for (const c of affected) {
       if (isDawnsJudgmentSafe && skill.canRevive) {
@@ -8159,6 +8548,11 @@ function executeHeroSkill(
           state.vfx.push({ kind: 'burst', style: 'frost', at: [caster.x, caster.y + 0.65, caster.z], radius: 0.75 })
         }
         const aliveAfterDirect = target.alive
+        if (caster.team === 'ally' && target.team !== caster.team) {
+          if (!bondedComboTarget || (directTarget && target.uid === directTarget.uid)) {
+            bondedComboTarget = { target, didCrit: dmgRes.isCrit }
+          }
+        }
         if (skillElement) {
           const comboRes = triggerElementalCombo(state, caster, skillElement, target.alive ? target : null, c.col, c.row, handleUnitDefeat)
           triggerBossPhasesAfterCombo(state, comboRes, target)
@@ -8187,6 +8581,14 @@ function executeHeroSkill(
         }
         hitAny = true
       }
+    }
+    if (bondedComboTarget && caster.team === 'ally') {
+      executeBondedTacticFollowUp(state, caster, {
+        actionKind: 'skill',
+        target: bondedComboTarget.target,
+        didCrit: bondedComboTarget.didCrit,
+        allowDeadTarget: !bondedComboTarget.target.alive
+      })
     }
     if (skill.displacement && displaceTargets.length > 0) {
       const ordered = orderDisplacementTargets(displaceTargets, caster.col, caster.row, skill.displacement.kind)

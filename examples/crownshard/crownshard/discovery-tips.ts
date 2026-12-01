@@ -299,6 +299,16 @@ export const DISCOVERY_TIPS: readonly DiscoveryTipSpec[] = [
     icon: 'heart',
     accentHex: '#ff85c0'
   },
+  {
+    id: 'bond_tactic',
+    screen: 'battle',
+    title: 'Bonded Tactics & Formations',
+    body: 'Bonded partners trigger role combos from formation (Phalanx Overwatch, Crossfire, Anvil & Hammer, Elemental Relay, Woven in Light). Higher Bond Ranks unlock stronger reactions!',
+    touchBody: 'Bonded partners trigger role combos from formation (Phalanx Overwatch, Crossfire, Anvil & Hammer, Elemental Relay, Woven in Light). Higher Bond Ranks unlock stronger reactions!',
+    category: 'tactics',
+    icon: 'heart',
+    accentHex: '#ff96c5'
+  },
 
   // ── World Map tips (8) ────────────────────────────────────────────────────
   {
@@ -1059,6 +1069,10 @@ export function detectBattleDiscoveryTips(
     forecast?.willShatterCover === true
   ) {
     pushUnique('destructible_cover')
+  }
+
+  if (forecast?.bondCombo !== undefined) {
+    pushUnique('bond_tactic')
   }
 
   if (forecast?.bondAssistRank !== undefined) {

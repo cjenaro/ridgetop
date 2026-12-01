@@ -166,6 +166,7 @@ test('catalog covers all 37 cross-screen mechanics/terrains and simulation re-ex
     'boss_telegraph',
     'stage_mechanic',
     'bond_assist',
+    'bond_tactic',
     // 8 World Map tips
     'map_overview',
     'map_mastery',

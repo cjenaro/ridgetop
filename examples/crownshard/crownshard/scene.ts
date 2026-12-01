@@ -2213,7 +2213,7 @@ export function createCrownshardScene(renderer: LowPolyRenderer) {
     const isForecastAttacker = Boolean(
       activeForecast &&
       battle.phase === 'player' &&
-      (activeForecast.attackerUid === unit.uid || activeForecast.pincerAssisterUid === unit.uid) &&
+      (activeForecast.attackerUid === unit.uid || activeForecast.pincerAssisterUid === unit.uid || activeForecast.bondCombo?.partnerUid === unit.uid) &&
       unit.path.length === 0 &&
       st !== 'run' &&
       !fx.action
@@ -3423,6 +3423,41 @@ export function createCrownshardScene(renderer: LowPolyRenderer) {
               const sz = 0.10 + Math.sin(u * Math.PI) * 0.06
               const bCol = i % 2 === 0 ? C_PINCER_GOLD : C_PINCER_CYAN
               pool.add(crystalMesh, [bx, by, bz], [sz, sz, sz], -state.time * 4.6 + i, bCol, 1.0, 'additive')
+            }
+          }
+        }
+      }
+
+      // Live Bonded Tactic 3D tether arc + highlight ring under bonded partner
+      if (fc.bondCombo) {
+        const bc = fc.bondCombo
+        const bCell = battle.cells[bc.partnerRow]?.[bc.partnerCol]
+        if (bCell) {
+          const [bx0, by0, bz0] = gridToWorld(bc.partnerCol, bc.partnerRow, bCell.elevation, battle.cols, battle.rows)
+          const bPulse = 0.72 + Math.sin(state.time * 6.8 + 0.8) * 0.07
+          const C_BOND_ROSE: readonly [number, number, number, number] = [1.0, 0.48, 0.76, 1.0]
+          pool.add(flatRing, [bx0, by0 + 0.058, bz0], [bPulse, 1, bPulse], state.time * 2.4, C_BOND_ROSE, 0.96, 'additive')
+          pool.add(flatRing, [bx0, by0 + 0.064, bz0], [bPulse * 0.76, 1, bPulse * 0.76], -state.time * 3.1, C_PINCER_GOLD, 0.94, 'additive')
+          // Draw glowing tether from partner to target (or actor for guard)
+          const destX = fc.isOffensive ? tx : fx
+          const destY = fc.isOffensive ? ty : fy
+          const destZ = fc.isOffensive ? tz : fz
+          const bdx = destX - bx0
+          const bdz = destZ - bz0
+          const bDist = Math.hypot(bdx, bdz)
+          if (bDist > 0.2) {
+            const bPeak = Math.min(1.7, 0.65 + bDist * 0.20)
+            const bBeads = 8
+            const bFlow = (state.time * 1.55) % 1
+            for (let i = 0; i < bBeads; i++) {
+              const u = (i + bFlow) / bBeads
+              if (u < 0.06 || u > 0.96) continue
+              const px = bx0 + bdx * u
+              const pz = bz0 + bdz * u
+              const py = (by0 + 0.96) + ((destY + 0.88) - (by0 + 0.96)) * u + Math.sin(u * Math.PI) * bPeak
+              const sz = 0.10 + Math.sin(u * Math.PI) * 0.06
+              const bCol = i % 2 === 0 ? C_BOND_ROSE : C_PINCER_GOLD
+              pool.add(crystalMesh, [px, py, pz], [sz, sz, sz], state.time * 4.2 + i, bCol, 1.0, 'additive')
             }
           }
         }

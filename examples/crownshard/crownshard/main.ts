@@ -11759,7 +11759,7 @@ async function start() {
         ? `m:${hovCell.col},${hovCell.row}`
         : ''
       const fcSig = activeForecast
-        ? `${activeForecast.attackerUid}:${activeForecast.targetUid}:${activeForecast.mode}:${activeForecast.skillIndex}:${activeForecast.targetCol},${activeForecast.targetRow}:${activeForecast.pincerAssisterUid ?? ''}:${activeForecast.pincerDmg ?? 0}:${lockedForecastCell ? 1 : 0}`
+        ? `${activeForecast.attackerUid}:${activeForecast.targetUid}:${activeForecast.mode}:${activeForecast.skillIndex}:${activeForecast.targetCol},${activeForecast.targetRow}:${activeForecast.pincerAssisterUid ?? ''}:${activeForecast.pincerDmg ?? 0}:${activeForecast.bondCombo?.id ?? ''}:${activeForecast.bondCombo?.bonusDmg ?? 0}:${lockedForecastCell ? 1 : 0}`
         : hovMoveSig
       if (fcSig !== lastForecastSig) {
         lastForecastSig = fcSig

@@ -7,11 +7,18 @@ import {
   BOND_CRIT_BONUS,
   BOND_DEF_MUL,
   BOND_PINCER_MUL,
+  BOND_SPARKS_PER_BONUS_BATTLE,
+  HERO_BOND_ROLE,
   HERO_CLASS_IDS,
   MAX_BANTER_TEXT_LENGTH,
+  MIRACLE_TETHER_SHIELD,
+  UNBROKEN_RESOLVE_CT,
   bondPairKey,
   computePincerPairBondMultiplier,
   computeUnitBondAssist,
+  findDualCounterPartner,
+  findMiracleTetherCleric,
+  findUnbrokenResolvePartners,
   formatCompactBondChip,
   formatSquadBondChip,
   getActiveBattleBondPairs,
@@ -19,10 +26,15 @@ import {
   getBondRank,
   getBondRankFromBattles,
   getBondRankTitle,
+  getHeroBondRole,
+  getPairBondComboId,
   getSquadBondSummary,
   getTotalBondRanks,
+  hasPhalanxCoverIgnore,
   parseBondPairKey,
+  recordBattleBondSpark,
   recordSquadBattleBonds,
+  resolveBondedTacticPreview,
   sanitizeHeroBonds,
   stepBattleBanter,
   triggerBattleBanter
@@ -691,4 +703,181 @@ test('UI art drawBattleBanterToast, drawSquadBondsStrip, drawUnitCard, and drawC
   const m5 = makeMockCanvasContext()
   drawCombatForecast(m5.ctx, { x: 0, y: 0, width: 332, height: 112 }, fc, { compact: false })
   assert.ok(m5.texts.some(t => t.includes('BOND')))
+})
+
+test('Bonded Tactics: Phalanx Overwatch (Vanguard + Ranged) resolves in forecast and executes follow-up volley + Bond Spark', () => {
+  const state = createInitialState(777)
+  state.campaign.heroBonds = { 'archer+knight': 3 } // Rank 2 Sworn Allies
+  const battle = startChapterBattle(state, 0)
+  flattenArena(battle)
+
+  const knight = battle.units.find(u => u.team === 'ally' && u.heroId === 'knight')!
+  const archer = battle.units.find(u => u.team === 'ally' && u.heroId === 'archer')!
+  const enemy = battle.units.find(u => u.team === 'enemy')!
+  enemy.maxHp = 200
+  enemy.hp = 200
+  enemy.shield = 0
+  // Archer stands directly behind Knight relative to enemy -> Phalanx Overwatch
+  placeUnit(battle, archer, 2, 3)
+  placeUnit(battle, knight, 3, 3)
+  placeUnit(battle, enemy, 4, 3)
+  makeActiveHero(battle, knight)
+  refreshHighlights(battle, state.campaign)
+
+  armSkill(state, null)
+  const fc = computeCombatForecast(state, 4, 3)
+  assert.ok(fc?.bondCombo)
+  assert.equal(fc!.bondCombo!.id, 'phalanx_overwatch')
+  assert.equal(fc!.bondCombo!.rank, 2)
+  assert.equal(fc!.bondCombo!.partnerUid, archer.uid)
+  assert.ok(fc!.bondCombo!.bonusDmg >= 5)
+
+  // Render forecast card and verify the Bonded Tactic chip appears
+  const mock = makeMockCanvasContext()
+  drawCombatForecast(mock.ctx, { x: 0, y: 0, width: 340, height: 118 }, fc!, { compact: false })
+  assert.ok(mock.texts.some(t => t.includes('COVER VOLLEY')))
+
+  // Execute strike and verify Bond Spark is recorded + enemy took extra follow-up damage
+  const hpBefore = enemy.hp
+  selectTile(state, 4, 3)
+  assert.ok(enemy.hp < hpBefore - fc!.normalDmg + 4)
+  assert.equal(battle.bondSparkPairs?.['archer+knight'], 1)
+})
+
+test('Bonded Tactics: Crossfire, Anvil & Hammer, Elemental Relay, and Woven in Light resolve cleanly by Role × Position × Rank', () => {
+  assert.equal(getHeroBondRole('knight'), 'vanguard')
+  assert.equal(getHeroBondRole('rogue'), 'striker')
+  assert.equal(getHeroBondRole('mage'), 'ranged')
+  assert.equal(getHeroBondRole('cleric'), 'support')
+  assert.equal(getPairBondComboId('vanguard', 'ranged'), 'phalanx_overwatch')
+  assert.equal(getPairBondComboId('striker', 'ranged'), 'crossfire_flush')
+  assert.equal(getPairBondComboId('vanguard', 'vanguard'), 'anvil_hammer')
+  assert.equal(getPairBondComboId('ranged', 'ranged'), 'elemental_relay')
+  assert.equal(getPairBondComboId('support', 'ranged'), 'woven_in_light')
+
+  const state = createInitialState(888)
+  state.campaign.heroBonds = {
+    'archer+rogue': 6,
+    'knight+paladin': 6,
+    'cryomancer+mage': 6,
+    'cleric+knight': 6
+  }
+  const battle = startChapterBattle(state, 0)
+  flattenArena(battle)
+
+  const units = battle.units.filter(u => u.team === 'ally')
+  const enemy = battle.units.find(u => u.team === 'enemy')!
+  enemy.hp = 150
+  enemy.maxHp = 150
+
+  // 1. Crossfire (90° L-angle Rogue + Archer)
+  const rogue = { ...units[0], uid: 'u_rogue', heroId: 'rogue' as HeroClassId, name: 'Kael', range: 1, atk: 20 }
+  const archer = { ...units[1], uid: 'u_archer', heroId: 'archer' as HeroClassId, name: 'Lyra', range: 4, atk: 20 }
+  battle.units.splice(0, battle.units.length, rogue, archer, enemy)
+  battle.bondPairsActive = getActiveBattleBondPairs(state.campaign.heroBonds, ['rogue', 'archer'])
+  placeUnit(battle, enemy, 5, 4)
+  placeUnit(battle, rogue, 4, 4)   // West of enemy
+  placeUnit(battle, archer, 5, 2)  // North of enemy (90° crossfire!)
+  const cross = resolveBondedTacticPreview(battle, rogue, { actionKind: 'attack', target: enemy })
+  assert.ok(cross)
+  assert.equal(cross!.id, 'crossfire_flush')
+  assert.equal(cross!.rank, 3)
+  assert.equal(cross!.turnsFacing, true)
+  assert.equal(cross!.ctGain, 25)
+
+  // 2. Anvil & Hammer (Guard shield share + Dual Counter helper)
+  const knight = { ...units[0], uid: 'u_knight', heroId: 'knight' as HeroClassId, name: 'Sir Aldric', range: 1, atk: 18 }
+  const paladin = { ...units[1], uid: 'u_paladin', heroId: 'paladin' as HeroClassId, name: 'Dame Isolde', range: 1, atk: 18 }
+  battle.units.splice(0, battle.units.length, knight, paladin, enemy)
+  battle.bondPairsActive = getActiveBattleBondPairs(state.campaign.heroBonds, ['knight', 'paladin'])
+  placeUnit(battle, knight, 4, 4)
+  placeUnit(battle, paladin, 4, 5)
+  placeUnit(battle, enemy, 5, 4)
+  const guardCombo = resolveBondedTacticPreview(battle, knight, { actionKind: 'guard', target: knight, shieldAmount: 20 })
+  assert.ok(guardCombo)
+  assert.equal(guardCombo!.id, 'anvil_hammer')
+  assert.ok(guardCombo!.bonusShield >= 10)
+  // Side-by-side Phalanx line: Knight at (4,4), Paladin at (4,5), Enemy at (5,4)
+  placeUnit(battle, knight, 4, 4)
+  placeUnit(battle, paladin, 4, 5)
+  placeUnit(battle, enemy, 5, 4)
+  assert.equal(findDualCounterPartner(battle, knight, enemy)?.uid, paladin.uid)
+
+  // 3. Elemental Relay (Cryomancer + Mage R3 AP refund)
+  const cryo = { ...units[0], uid: 'u_cryo', heroId: 'cryomancer' as HeroClassId, name: 'Freya', range: 3, atk: 20 }
+  const mage = { ...units[1], uid: 'u_mage', heroId: 'mage' as HeroClassId, name: 'Vesper', range: 3, atk: 22 }
+  battle.units.splice(0, battle.units.length, cryo, mage, enemy)
+  battle.bondPairsActive = getActiveBattleBondPairs(state.campaign.heroBonds, ['cryomancer', 'mage'])
+  placeUnit(battle, cryo, 3, 4)
+  placeUnit(battle, mage, 3, 5)
+  placeUnit(battle, enemy, 5, 4)
+  const relay = resolveBondedTacticPreview(battle, cryo, { actionKind: 'skill', target: enemy })
+  assert.ok(relay)
+  assert.equal(relay!.id, 'elemental_relay')
+  assert.equal(relay!.relayElement, 'fire')
+  assert.equal(relay!.apRefund, 1)
+
+  // 3b. Phalanx cover-ignore + Vanguard Guard Overwatch + Crossfire R3 direct-KO CT surge
+  battle.units.splice(0, battle.units.length, knight, archer, enemy)
+  battle.bondPairsActive = getActiveBattleBondPairs({ 'archer+knight': 3 }, ['knight', 'archer'])
+  placeUnit(battle, archer, 2, 4)
+  placeUnit(battle, knight, 4, 4)
+  placeUnit(battle, enemy, 5, 4)
+  assert.equal(hasPhalanxCoverIgnore(battle, archer, enemy), true)
+  const vanguardGuard = resolveBondedTacticPreview(battle, knight, { actionKind: 'guard', target: knight, shieldAmount: 16 })
+  assert.ok(vanguardGuard)
+  assert.equal(vanguardGuard!.id, 'phalanx_overwatch')
+  assert.equal(vanguardGuard!.grantsEmpower, true)
+  assert.equal(vanguardGuard!.ctGain, 15)
+
+  battle.units.splice(0, battle.units.length, rogue, archer, enemy)
+  battle.bondPairsActive = getActiveBattleBondPairs({ 'archer+rogue': 6 }, ['rogue', 'archer'])
+  enemy.alive = false
+  placeUnit(battle, enemy, 5, 4)
+  placeUnit(battle, rogue, 4, 4)
+  placeUnit(battle, archer, 5, 2)
+  const crossKo = resolveBondedTacticPreview(battle, rogue, { actionKind: 'attack', target: enemy, allowDeadTarget: true })
+  assert.ok(crossKo)
+  assert.equal(crossKo!.id, 'crossfire_flush')
+  assert.equal(crossKo!.ctGain, 25)
+  enemy.alive = true
+
+  // 4. Woven in Light (Cleric R3 heal + Miracle Tether + Unbroken Resolve)
+  const cleric = { ...units[0], uid: 'u_cleric', heroId: 'cleric' as HeroClassId, name: 'Sera', range: 3, atk: 14 }
+  battle.units.splice(0, battle.units.length, cleric, knight, enemy)
+  battle.bondPairsActive = getActiveBattleBondPairs(state.campaign.heroBonds, ['cleric', 'knight'])
+  placeUnit(battle, cleric, 3, 4)
+  placeUnit(battle, knight, 4, 4)
+  const light = resolveBondedTacticPreview(battle, cleric, { actionKind: 'heal', target: knight })
+  assert.ok(light)
+  assert.equal(light!.id, 'woven_in_light')
+  assert.equal(light!.cleansesDebuff, true)
+  assert.equal(light!.grantsEmpower, true)
+  assert.equal(light!.ctGain, 25)
+  assert.equal(findMiracleTetherCleric(battle, knight)?.uid, cleric.uid)
+  assert.equal(findUnbrokenResolvePartners(battle, knight).length, 1)
+  assert.equal(MIRACLE_TETHER_SHIELD, 12)
+  assert.equal(UNBROKEN_RESOLVE_CT, 30)
+})
+
+test('In-battle Bond Sparks accelerate relationship growth on victory and serialize cleanly', () => {
+  const state = createInitialState(909)
+  const battle = startChapterBattle(state, 0)
+  confirmDeployment(state)
+  recordBattleBondSpark(battle, 'knight', 'archer', 1)
+  recordBattleBondSpark(battle, 'knight', 'archer', 1)
+  assert.equal(battle.bondSparkPairs?.['archer+knight'], BOND_SPARKS_PER_BONUS_BATTLE)
+
+  const snap = serializeBattleState(battle)
+  assert.equal(snap?.bondSparkPairs?.['archer+knight'], 2)
+
+  const resumed = createInitialState(909)
+  assert.equal(restoreBattleState(resumed, snap), true)
+  assert.equal(resumed.battle?.bondSparkPairs?.['archer+knight'], 2)
+
+  // Victory with 2 sparks awards +1 base + +1 spark bonus = 2 battles!
+  const campaign = { heroBonds: {} as Record<string, number> }
+  recordSquadBattleBonds(campaign, ['knight', 'archer'], battle.bondSparkPairs)
+  assert.equal(campaign.heroBonds['archer+knight'], 2)
+  assert.equal(HERO_BOND_ROLE.knight, 'vanguard')
 })

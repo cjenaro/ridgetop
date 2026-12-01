@@ -3780,7 +3780,28 @@ export function drawCombatForecast(
       border: fc.bondPincerBonus ? '#ff99cc' : '#ffd45c'
     })
   }
-  if (fc.bondAssistRank && fc.bondAssistAtkPct && fc.isOffensive && !isEmpty) {
+  if (fc.bondCombo) {
+    const bc = fc.bondCombo
+    const fullCombo = `♥ BOND · ${bc.badgeText.replace(/^♥/, '')}`
+    const fullComboW = Math.round(measureText(ctx, fullCombo, 8.5, 900, true) + 12)
+    const badgeW = Math.round(measureText(ctx, bc.badgeText, 8.5, 900, true) + 12)
+    const ultraCompact = bc.bonusDmg > 0
+      ? `♥R${bc.rank} +${bc.bonusDmg}`
+      : bc.ctGain > 0
+        ? `♥R${bc.rank} +${bc.ctGain}CT`
+        : `♥R${bc.rank} BOND`
+    const comboText = fullComboW <= midW + 6
+      ? fullCombo
+      : badgeW <= midW + 6
+        ? bc.badgeText
+        : ultraCompact
+    tags.push({
+      text: comboText,
+      bg: bc.rank >= 3 ? '#6b1d4a' : '#57183c',
+      color: bc.rank >= 3 ? '#ffe89c' : '#ffd1e8',
+      border: bc.rank >= 3 ? '#ffd978' : '#ff8ec4'
+    })
+  } else if (fc.bondAssistRank && fc.bondAssistAtkPct && fc.isOffensive && !isEmpty) {
     const bondLabel = fc.bondAssistCritPct
       ? `♥+5% BOND · +${fc.bondAssistCritPct}% CRIT`
       : `♥+${fc.bondAssistAtkPct}% BOND`

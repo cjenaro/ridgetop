@@ -1,14 +1,20 @@
 import { appendCombatLog } from './combat-log.ts'
+import { cellHeightAt } from './types.ts'
 import type {
   ActiveBattleBondPair,
   BanterTriggerKind,
   BattleBanterEntry,
   BattleState,
   BattleUnit,
+  BondComboId,
+  BondComboPreview,
   BondRankUp,
+  BondRole,
   CampaignState,
+  ElementKind,
   HeroBondRank,
-  HeroClassId
+  HeroClassId,
+  StatusKind
 } from './types.ts'
 
 export const BOND_ASSIST_RANGE = 2
@@ -16,9 +22,25 @@ export const BOND_ATK_MUL = 1.05
 export const BOND_DEF_MUL = 1.05
 export const BOND_CRIT_BONUS = 0.05
 export const BOND_PINCER_MUL = 1.1
+export const BOND_SPARKS_PER_BONUS_BATTLE = 2
+export const MIRACLE_TETHER_RANGE = 3
+export const MIRACLE_TETHER_HP_RATIO = 0.15
+export const MIRACLE_TETHER_SHIELD = 12
+export const UNBROKEN_RESOLVE_CT = 30
 export const BANTER_DURATION_SECONDS = 3.8
 export const BANTER_COOLDOWN_SECONDS = 4.5
 export const MAX_BANTER_TEXT_LENGTH = 56
+
+export const HERO_BOND_ROLE: Readonly<Record<HeroClassId, BondRole>> = {
+  knight: 'vanguard',
+  paladin: 'vanguard',
+  rogue: 'striker',
+  champion: 'striker',
+  archer: 'ranged',
+  mage: 'ranged',
+  cryomancer: 'ranged',
+  cleric: 'support'
+}
 
 export const BOND_RANK_THRESHOLDS: Readonly<Record<HeroBondRank, number>> = {
   0: 0,
@@ -613,11 +635,13 @@ export function getSquadBondSummary(
 
 /**
  * Increment battles fought together for every unique hero class pair deployed in a victorious battle.
+ * Pairs that earned >= BOND_SPARKS_PER_BONUS_BATTLE tactical sparks in battle gain +1 bonus progress.
  * Returns any pairs that reached a new Bond Rank (1, 2, or 3).
  */
 export function recordSquadBattleBonds(
   campaign: Pick<CampaignState, 'heroBonds'>,
-  deployedHeroIds: readonly HeroClassId[]
+  deployedHeroIds: readonly HeroClassId[],
+  battleSparkPairs?: Readonly<Record<string, number>> | null
 ): BondRankUp[] {
   const unique = Array.from(new Set(deployedHeroIds))
   const rankUps: BondRankUp[] = []
@@ -630,7 +654,9 @@ export function recordSquadBattleBonds(
       const key = bondPairKey(heroA, heroB)
       const oldBattles = getBondBattles(campaign.heroBonds, heroA, heroB)
       const oldRank = getBondRankFromBattles(oldBattles)
-      const newBattles = oldBattles + 1
+      const sparks = battleSparkPairs?.[key] ?? 0
+      const sparkBonus = sparks >= BOND_SPARKS_PER_BONUS_BATTLE ? 1 : 0
+      const newBattles = oldBattles + 1 + sparkBonus
       campaign.heroBonds[key] = newBattles
       const newRank = getBondRankFromBattles(newBattles)
       if (newRank > oldRank && newRank !== 0) {
@@ -649,6 +675,21 @@ export function recordSquadBattleBonds(
     }
   }
   return rankUps
+}
+
+/** Record an in-battle tactical bond spark between two heroes (accelerates relationship growth on victory). */
+export function recordBattleBondSpark(
+  battle: Pick<BattleState, 'bondSparkPairs'>,
+  heroA: HeroClassId | undefined,
+  heroB: HeroClassId | undefined,
+  amount = 1
+): number {
+  if (!heroA || !heroB || heroA === heroB || amount <= 0) return 0
+  if (!battle.bondSparkPairs) battle.bondSparkPairs = {}
+  const key = bondPairKey(heroA, heroB)
+  const next = (battle.bondSparkPairs[key] ?? 0) + amount
+  battle.bondSparkPairs[key] = next
+  return next
 }
 
 function lookupBattlePairRank(
@@ -965,4 +1006,365 @@ export function formatCompactBondChip(pair: Pick<ActiveBattleBondPair, 'heroA' |
   const a = HERO_SHORT_NAMES[pair.heroA]
   const b = HERO_SHORT_NAMES[pair.heroB]
   return `${a} ♥ ${b} R${pair.rank}`
+}
+
+export function getHeroBondRole(heroId: HeroClassId): BondRole {
+  return HERO_BOND_ROLE[heroId]
+}
+
+export function getPairBondComboId(roleA: BondRole, roleB: BondRole): BondComboId {
+  if (roleA === 'support' || roleB === 'support') return 'woven_in_light'
+  if ((roleA === 'vanguard' && roleB === 'ranged') || (roleA === 'ranged' && roleB === 'vanguard')) {
+    return 'phalanx_overwatch'
+  }
+  if ((roleA === 'striker' && roleB === 'ranged') || (roleA === 'ranged' && roleB === 'striker')) {
+    return 'crossfire_flush'
+  }
+  if (roleA === 'ranged' && roleB === 'ranged') {
+    return 'elemental_relay'
+  }
+  return 'anvil_hammer'
+}
+
+function partnerSignatureStatus(heroId: HeroClassId): StatusKind | undefined {
+  if (heroId === 'cryomancer') return 'slow'
+  if (heroId === 'mage') return 'burn'
+  return undefined
+}
+
+function partnerRelayElement(heroId: HeroClassId): ElementKind {
+  if (heroId === 'cryomancer') return 'frost'
+  if (heroId === 'mage') return 'fire'
+  return 'arcane'
+}
+
+export interface BondedTacticResolveOptions {
+  readonly actionKind: 'attack' | 'skill' | 'heal' | 'guard'
+  readonly target: BattleUnit | null
+  readonly actorCol?: number
+  readonly actorRow?: number
+  readonly shieldAmount?: number
+  readonly allowDeadTarget?: boolean
+  readonly campaignBonds?: Readonly<Record<string, number>>
+}
+
+function makeBondCombo(
+  base: Pick<BondComboPreview, 'id' | 'label' | 'badgeText' | 'rank' | 'partnerUid' | 'partnerHeroId' | 'partnerName' | 'partnerCol' | 'partnerRow'>,
+  extra?: Partial<Omit<BondComboPreview, 'id' | 'label' | 'badgeText' | 'rank' | 'partnerUid' | 'partnerHeroId' | 'partnerName' | 'partnerCol' | 'partnerRow'>>
+): BondComboPreview {
+  return {
+    ...base,
+    bonusDmg: extra?.bonusDmg ?? 0,
+    bonusShield: extra?.bonusShield ?? 0,
+    shieldShred: extra?.shieldShred ?? 0,
+    ctGain: extra?.ctGain ?? 0,
+    apRefund: extra?.apRefund ?? 0,
+    ...(extra?.ignoreCover ? { ignoreCover: true } : {}),
+    ...(extra?.turnsFacing ? { turnsFacing: true } : {}),
+    ...(extra?.cleansesDebuff ? { cleansesDebuff: true } : {}),
+    ...(extra?.grantsEmpower ? { grantsEmpower: true } : {}),
+    ...(extra?.appliesStatus ? { appliesStatus: extra.appliesStatus } : {}),
+    ...(extra?.relayElement ? { relayElement: extra.relayElement } : {})
+  }
+}
+
+/**
+ * Phalanx Overwatch R1+: When a Ranged/Caster hero attacks an enemy engaged (adjacent) by a
+ * living bonded Vanguard partner within 3 tiles, the Ranged hero ignores enemy Cover DEF.
+ */
+export function hasPhalanxCoverIgnore(
+  battle: Pick<BattleState, 'units'> & Partial<Pick<BattleState, 'bondPairsActive'>>,
+  attacker: Pick<BattleUnit, 'uid' | 'team' | 'col' | 'row' | 'alive'> & Partial<Pick<BattleUnit, 'heroId' | 'downed'>>,
+  target: Pick<BattleUnit, 'team' | 'col' | 'row'>,
+  opts?: { readonly col?: number; readonly row?: number; readonly campaignBonds?: Readonly<Record<string, number>> }
+): boolean {
+  if (attacker.team !== 'ally' || !attacker.alive || attacker.downed || !attacker.heroId) return false
+  if (target.team === attacker.team) return false
+  if (getHeroBondRole(attacker.heroId) !== 'ranged') return false
+  const aCol = opts?.col ?? attacker.col
+  const aRow = opts?.row ?? attacker.row
+  for (const other of battle.units) {
+    if (other.uid === attacker.uid || other.team !== 'ally' || !other.alive || other.downed || !other.heroId) continue
+    if (getHeroBondRole(other.heroId) !== 'vanguard') continue
+    if (manhattanDist(other.col, other.row, target.col, target.row) !== 1) continue
+    if (manhattanDist(aCol, aRow, other.col, other.row) > 3) continue
+    const rank = lookupBattlePairRank(battle, attacker.heroId, other.heroId, opts?.campaignBonds)
+    if (rank !== 0) return true
+  }
+  return false
+}
+
+/**
+ * Pure deterministic preview of Relationship-Driven Bonded Tactics
+ * (Position × Archetype × Action × Bond Rank).
+ */
+export function resolveBondedTacticPreview(
+  battle: Pick<BattleState, 'units' | 'cells' | 'cols' | 'rows'> & Partial<Pick<BattleState, 'bondPairsActive' | 'bondRelayApUsedRound' | 'objective'>>,
+  actor: Pick<BattleUnit, 'uid' | 'team' | 'col' | 'row' | 'alive' | 'atk' | 'range'> & Partial<Pick<BattleUnit, 'heroId' | 'downed'>>,
+  opts: BondedTacticResolveOptions
+): BondComboPreview | null {
+  if (actor.team !== 'ally' || !actor.alive || actor.downed || !actor.heroId) return null
+  const hasBattlePairs = Boolean(battle.bondPairsActive && battle.bondPairsActive.length > 0)
+  if (!hasBattlePairs && !opts.campaignBonds) return null
+
+  const actorRole = getHeroBondRole(actor.heroId)
+  const actorCol = opts.actorCol ?? actor.col
+  const actorRow = opts.actorRow ?? actor.row
+  const target = opts.target
+
+  const candidates: BondComboPreview[] = []
+
+  // 1. Woven in Light (Support healing/shielding a bonded ally within 3 tiles)
+  if (opts.actionKind === 'heal' && actorRole === 'support' && target && target.team === 'ally' && target.uid !== actor.uid && target.heroId) {
+    const rank = lookupBattlePairRank(battle, actor.heroId, target.heroId, opts.campaignBonds)
+    const dist = manhattanDist(actorCol, actorRow, target.col, target.row)
+    if (rank !== 0 && dist <= 3) {
+      const bonusShield = rank >= 3 ? 12 : rank === 2 ? 8 : 6
+      const ctGain = rank >= 3 ? 25 : rank === 2 ? 20 : 0
+      const grantsEmpower = rank >= 2
+      const label = rank >= 3 ? 'Radiant Oath' : rank === 2 ? 'Light Surge' : 'Cleansing Grace'
+      const badgeText = rank >= 2
+        ? `♥R${rank} ${label.toUpperCase()} +${ctGain}CT`
+        : `♥R1 ${label.toUpperCase()} +${bonusShield}SHD`
+      candidates.push(makeBondCombo({
+        id: 'woven_in_light',
+        label,
+        badgeText,
+        rank,
+        partnerUid: target.uid,
+        partnerHeroId: target.heroId,
+        partnerName: target.name,
+        partnerCol: target.col,
+        partnerRow: target.row
+      }, { bonusShield, ctGain, cleansesDebuff: true, grantsEmpower }))
+    }
+  }
+
+  // 2. Guard / Shield setups (Anvil & Hammer Shield Share + Phalanx Overwatch Guard Prime)
+  if (opts.actionKind === 'guard' && (actorRole === 'vanguard' || actorRole === 'striker')) {
+    const baseShield = Math.max(8, opts.shieldAmount ?? 12)
+    for (const other of battle.units) {
+      if (other.uid === actor.uid || other.team !== 'ally' || !other.alive || other.downed || !other.heroId) continue
+      const rank = lookupBattlePairRank(battle, actor.heroId, other.heroId, opts.campaignBonds)
+      if (rank === 0) continue
+      const otherRole = getHeroBondRole(other.heroId)
+      const dist = manhattanDist(actorCol, actorRow, other.col, other.row)
+
+      if ((otherRole === 'vanguard' || otherRole === 'striker') && dist === 1) {
+        const bonusShield = Math.max(4, Math.round(baseShield * (rank >= 3 ? 0.65 : 0.5)))
+        const ctGain = rank >= 3 ? 10 : 0
+        const label = rank >= 3 ? 'Unbroken Wall' : 'Shared Wall'
+        candidates.push(makeBondCombo({
+          id: 'anvil_hammer',
+          label,
+          badgeText: `♥R${rank} ${label.toUpperCase()} +${bonusShield}SHD`,
+          rank,
+          partnerUid: other.uid,
+          partnerHeroId: other.heroId,
+          partnerName: other.name,
+          partnerCol: other.col,
+          partnerRow: other.row
+        }, { bonusShield, ctGain }))
+      } else if (actorRole === 'vanguard' && otherRole === 'ranged' && dist <= 3) {
+        const ctGain = rank >= 3 ? 20 : rank === 2 ? 15 : 0
+        const label = rank >= 2 ? 'Phalanx Overwatch' : 'Phalanx Sight'
+        candidates.push(makeBondCombo({
+          id: 'phalanx_overwatch',
+          label,
+          badgeText: ctGain > 0 ? `♥R${rank} OVERWATCH +${ctGain}CT` : `♥R1 PHALANX SIGHT`,
+          rank,
+          partnerUid: other.uid,
+          partnerHeroId: other.heroId,
+          partnerName: other.name,
+          partnerCol: other.col,
+          partnerRow: other.row
+        }, { ctGain, grantsEmpower: true, ignoreCover: true }))
+      }
+    }
+  }
+
+  // 3. Offensive Bonded Tactics (require enemy target; allowDeadTarget supports Crossfire R3 KO CT surge)
+  if ((opts.actionKind === 'attack' || opts.actionKind === 'skill') && target && (target.alive || opts.allowDeadTarget) && target.team !== actor.team) {
+    const actorHeight = cellHeightAt(battle, actorCol, actorRow)
+    const targetDef = Math.max(0, target.def * 0.55)
+    const vAx = actorCol - target.col
+    const vAy = actorRow - target.row
+
+    for (const other of battle.units) {
+      if (other.uid === actor.uid || other.team !== 'ally' || !other.alive || other.downed || other.stunTurns > 0 || !other.heroId) continue
+      const rank = lookupBattlePairRank(battle, actor.heroId, other.heroId, opts.campaignBonds)
+      if (rank === 0) continue
+
+      const otherRole = getHeroBondRole(other.heroId)
+      const distToActor = manhattanDist(actorCol, actorRow, other.col, other.row)
+      const distToTarget = manhattanDist(other.col, other.row, target.col, target.row)
+      const otherHeight = cellHeightAt(battle, other.col, other.row)
+      const partnerRange = Math.max(other.range, 3)
+
+      // 3a. Phalanx Overwatch: Vanguard acts -> Ranged/Caster behind or on high ground fires Cover Volley
+      if (target.alive && actorRole === 'vanguard' && otherRole === 'ranged' && distToActor <= 3 && distToTarget <= partnerRange) {
+        const toTargetX = target.col - actorCol
+        const toTargetY = target.row - actorRow
+        const toPartnerX = other.col - actorCol
+        const toPartnerY = other.row - actorRow
+        const isBehind = (toPartnerX * toTargetX + toPartnerY * toTargetY) <= 0
+        const isHighGround = otherHeight > actorHeight
+        if (isBehind || isHighGround) {
+          const mul = rank >= 3 ? 0.6 : rank === 2 ? 0.4 : 0.2
+          const bonusDmg = Math.max(rank >= 2 ? 5 : 3, Math.round(other.atk * mul - targetDef * 0.35))
+          const ctGain = rank >= 3 ? 10 : 0
+          const appliesStatus = rank >= 3 ? partnerSignatureStatus(other.heroId) : undefined
+          const label = rank >= 3 ? 'Unbroken Volley' : rank === 2 ? 'Cover Volley' : 'Phalanx Sight'
+          candidates.push(makeBondCombo({
+            id: 'phalanx_overwatch',
+            label,
+            badgeText: `♥R${rank} ${label.toUpperCase()} +${bonusDmg}`,
+            rank,
+            partnerUid: other.uid,
+            partnerHeroId: other.heroId,
+            partnerName: other.name,
+            partnerCol: other.col,
+            partnerRow: other.row
+          }, { bonusDmg, ctGain, ignoreCover: true, appliesStatus }))
+          continue
+        }
+      }
+
+      // 3b. Crossfire / Flush Out: Striker attacks -> Ranged/Caster at non-collinear (90° crossfire) angle snaps
+      if (actorRole === 'striker' && otherRole === 'ranged' && distToTarget <= Math.max(other.range, 4)) {
+        const vPx = other.col - target.col
+        const vPy = other.row - target.row
+        const cross = vAx * vPy - vAy * vPx
+        if (cross !== 0) {
+          if (!target.alive && rank < 3) continue
+          const mul = rank >= 3 ? 0.55 : rank === 2 ? 0.45 : 0
+          const bonusDmg = target.alive && mul > 0 ? Math.max(5, Math.round(other.atk * mul - targetDef * 0.35)) : 0
+          const ctGain = rank >= 3 ? 25 : 0
+          const label = rank >= 3 ? 'Shadow & Sight' : rank === 2 ? 'Crossfire Shot' : 'Flank Spin'
+          candidates.push(makeBondCombo({
+            id: 'crossfire_flush',
+            label,
+            badgeText: bonusDmg > 0 ? `♥R${rank} ${label.toUpperCase()} +${bonusDmg}` : `♥R${rank} ${label.toUpperCase()}`,
+            rank,
+            partnerUid: other.uid,
+            partnerHeroId: other.heroId,
+            partnerName: other.name,
+            partnerCol: other.col,
+            partnerRow: other.row
+          }, { bonusDmg, ctGain, turnsFacing: true }))
+          continue
+        }
+      }
+
+      // 3c. Anvil & Hammer: Vanguard/Striker attacks -> bonded Vanguard/Striker adjacent to same target follows up
+      if (target.alive && (actorRole === 'vanguard' || actorRole === 'striker') && (otherRole === 'vanguard' || otherRole === 'striker') && distToTarget === 1) {
+        const isOppositePincer = (other.col === target.col - vAx) && (other.row === target.row - vAy) && manhattanDist(actorCol, actorRow, target.col, target.row) === 1
+        if (!isOppositePincer || rank >= 2) {
+          const mul = rank >= 3 ? 0.55 : rank === 2 ? 0.4 : 0.2
+          const bonusDmg = Math.max(rank >= 2 ? 5 : 3, Math.round(other.atk * mul - targetDef * 0.35))
+          const shieldShred = rank >= 3 ? 12 : rank === 2 ? 8 : 6
+          const ctGain = rank >= 3 ? 10 : 0
+          const label = rank >= 3 ? 'Anvil & Hammer' : rank === 2 ? 'Tag-Team Bash' : 'Shield Press'
+          candidates.push(makeBondCombo({
+            id: 'anvil_hammer',
+            label,
+            badgeText: `♥R${rank} ${label.toUpperCase()} +${bonusDmg}`,
+            rank,
+            partnerUid: other.uid,
+            partnerHeroId: other.heroId,
+            partnerName: other.name,
+            partnerCol: other.col,
+            partnerRow: other.row
+          }, { bonusDmg, shieldShred, ctGain }))
+          continue
+        }
+      }
+
+      // 3d. Elemental Relay: Ranged/Caster acts -> bonded Ranged/Caster within 3 tiles arcs a Relay Spark
+      if (target.alive && actorRole === 'ranged' && otherRole === 'ranged' && distToActor <= 3 && distToTarget <= Math.max(other.range, 4)) {
+        const mul = rank >= 3 ? 0.55 : rank === 2 ? 0.4 : 0.25
+        const bonusDmg = Math.max(4, Math.round(other.atk * mul - targetDef * 0.3))
+        const relayElement = rank >= 2 ? partnerRelayElement(other.heroId) : undefined
+        const currentRound = battle.objective?.roundsElapsed ?? 0
+        const apRefund = rank >= 3 && battle.bondRelayApUsedRound !== currentRound ? 1 : 0
+        const label = rank >= 3 ? 'Frostfire Relay' : rank === 2 ? 'Relay Spark' : 'Resonant Arc'
+        candidates.push(makeBondCombo({
+          id: 'elemental_relay',
+          label,
+          badgeText: apRefund > 0
+            ? `♥R3 ${label.toUpperCase()} +${bonusDmg} · +1AP`
+            : `♥R${rank} ${label.toUpperCase()} +${bonusDmg}`,
+          rank,
+          partnerUid: other.uid,
+          partnerHeroId: other.heroId,
+          partnerName: other.name,
+          partnerCol: other.col,
+          partnerRow: other.row
+        }, { bonusDmg, apRefund, relayElement }))
+      }
+    }
+  }
+
+  if (candidates.length === 0) return null
+  candidates.sort((a, b) => {
+    if (b.rank !== a.rank) return b.rank - a.rank
+    if (b.bonusDmg !== a.bonusDmg) return b.bonusDmg - a.bonusDmg
+    return a.partnerUid.localeCompare(b.partnerUid)
+  })
+  return candidates[0]
+}
+
+/** Find a living Cleric within 3 tiles sharing a Rank 3 Unbroken Bond for Miracle Tether (once per battle). */
+export function findMiracleTetherCleric(
+  battle: Pick<BattleState, 'units'> & Partial<Pick<BattleState, 'bondPairsActive' | 'miracleTetherUsed'>>,
+  unit: Pick<BattleUnit, 'uid' | 'team' | 'col' | 'row'> & Partial<Pick<BattleUnit, 'heroId'>>,
+  campaignBonds?: Readonly<Record<string, number>>
+): BattleUnit | null {
+  if (battle.miracleTetherUsed || unit.team !== 'ally' || !unit.heroId) return null
+  for (const other of battle.units) {
+    if (other.uid === unit.uid || other.team !== 'ally' || !other.alive || other.downed || other.heroId !== 'cleric') continue
+    if (manhattanDist(unit.col, unit.row, other.col, other.row) > MIRACLE_TETHER_RANGE) continue
+    const rank = lookupBattlePairRank(battle, unit.heroId, 'cleric', campaignBonds)
+    if (rank >= 3) return other
+  }
+  return null
+}
+
+/** Find living allies sharing a Rank 3 Unbroken Bond with a newly downed hero for Unbroken Resolve. */
+export function findUnbrokenResolvePartners(
+  battle: Pick<BattleState, 'units'> & Partial<Pick<BattleState, 'bondPairsActive'>>,
+  downedUnit: Pick<BattleUnit, 'uid' | 'team'> & Partial<Pick<BattleUnit, 'heroId'>>,
+  campaignBonds?: Readonly<Record<string, number>>
+): BattleUnit[] {
+  if (downedUnit.team !== 'ally' || !downedUnit.heroId) return []
+  const partners: BattleUnit[] = []
+  for (const other of battle.units) {
+    if (other.uid === downedUnit.uid || other.team !== 'ally' || !other.alive || other.downed || !other.heroId) continue
+    const rank = lookupBattlePairRank(battle, downedUnit.heroId, other.heroId, campaignBonds)
+    if (rank >= 3) partners.push(other)
+  }
+  return partners
+}
+
+/** Find a Rank 3 adjacent Vanguard/Striker partner who can dual-counter alongside `defender` against `attacker`. */
+export function findDualCounterPartner(
+  battle: Pick<BattleState, 'units'> & Partial<Pick<BattleState, 'bondPairsActive'>>,
+  defender: Pick<BattleUnit, 'uid' | 'team' | 'col' | 'row'> & Partial<Pick<BattleUnit, 'heroId'>>,
+  attacker: Pick<BattleUnit, 'uid' | 'col' | 'row' | 'alive'>,
+  campaignBonds?: Readonly<Record<string, number>>
+): BattleUnit | null {
+  if (defender.team !== 'ally' || !defender.heroId || !attacker.alive) return null
+  const defRole = getHeroBondRole(defender.heroId)
+  if (defRole !== 'vanguard' && defRole !== 'striker') return null
+  for (const other of battle.units) {
+    if (other.uid === defender.uid || other.team !== 'ally' || !other.alive || other.downed || other.stunTurns > 0 || !other.heroId) continue
+    const otherRole = getHeroBondRole(other.heroId)
+    if (otherRole !== 'vanguard' && otherRole !== 'striker') continue
+    if (manhattanDist(defender.col, defender.row, other.col, other.row) !== 1) continue
+    // Chebyshev distance <= 1 (orthogonal or diagonal to attacker) so a side-by-side Phalanx line can dual-counter
+    if (Math.max(Math.abs(other.col - attacker.col), Math.abs(other.row - attacker.row)) > 1) continue
+    const rank = lookupBattlePairRank(battle, defender.heroId, other.heroId, campaignBonds)
+    if (rank >= 3) return other
+  }
+  return null
 }
