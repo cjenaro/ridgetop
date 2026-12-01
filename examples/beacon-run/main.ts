@@ -323,22 +323,41 @@ async function start() {
     const key = local?.finished ? 'overlay' : [courseId, mode, collected, chip, status, best, checkpoint].join('|')
     ui.setUnderlay(local?.finished ? null : painter => {
       const inset = Math.max(10, Math.min(24, painter.width * .02))
-      const width = Math.min(230, Math.max(150, painter.width * .46))
-      const x = inset + 12
-      const label = { size: 11, fill: '#b8d8c7', mono: true, maxWidth: width - 24 }
-      painter.panel(inset, inset, width, 108 + (best ? 16 : 0) + (checkpoint ? 16 : 0), {
-        fill: '#11242beb', stroke: '#a5e3bf66', radius: 8
+      const width = Math.min(252, Math.max(176, painter.width * .46))
+      const x = inset + 14
+      const right = inset + width - 14
+      const label = { size: 11, fill: '#b8d8c7', mono: true, maxWidth: width - 28 }
+      const extraRows = (checkpoint ? 18 : 0)
+      painter.panel(inset, inset, width, 122 + extraRows, {
+        fill: '#102229ed', stroke: '#9cdbb577', radius: 8
       })
-      painter.text(chapter.toUpperCase(), x, inset + 10, { ...label, fill: '#a9efb4' })
-      painter.text(course.name, x, inset + 26, { fill: '#f1f9ef', size: 22, weight: 800, maxWidth: width - 24 })
+      painter.text(chapter.toUpperCase(), x, inset + 11, { ...label, size: 10, weight: 800, fill: '#a9efb4' })
+      if (mode !== 'expedition') {
+        painter.text(elapsed, right, inset + 11, { size: 11, weight: 800, fill: '#f1f9ef', align: 'right', mono: true })
+      }
+      painter.text(course.name, x, inset + 26, { fill: '#f1f9ef', size: 22, weight: 900, maxWidth: width - 28 })
+      painter.panel(x, inset + 53, width - 28, 1, { fill: '#6e9a8744', radius: 0 })
       for (let i = 0; i < course.crystals.length; i++) {
         const found = Boolean(crystalBits & (1 << i))
-        painter.text(found ? '◆' : '◇', x + i * 19, inset + 53, { size: 16, fill: found ? '#a6ffee' : '#9bb9b0' })
+        const sx = x + i * 22
+        painter.panel(sx, inset + 60, 18, 18, {
+          fill: found ? '#1c4a49e0' : '#0b181eb8',
+          stroke: found ? '#92ffdd99' : '#5f847d55',
+          radius: 4
+        })
+        painter.text(found ? '◆' : '◇', sx + 9, inset + 62, { size: 13, fill: found ? '#a6ffee' : '#85a69d', align: 'center' })
       }
-      painter.text(chip, x, inset + 73, { ...label, fill: local?.signal ? '#f8d782' : label.fill })
-      painter.text(status, x, inset + 90, label)
-      if (best) painter.text(best, x, inset + 106, label)
-      if (checkpoint) painter.text(checkpoint, x, inset + (best ? 122 : 106), { ...label, fill: '#a9efb4' })
+      painter.text(`${collected}/${course.crystals.length}`, right, inset + 63, {
+        size: 11, weight: 800, fill: collected === course.crystals.length ? '#a6ffee' : '#b8d8c7', align: 'right', mono: true
+      })
+      painter.text(chip, x, inset + 85, { ...label, fill: local?.signal ? '#f8d782' : '#a8c6b9', weight: local?.signal ? 800 : 600 })
+      if (mode === 'expedition') {
+        painter.text(connectionLabel, x, inset + 102, { ...label, fill: connectionOnline ? '#a9efb4' : label.fill })
+      } else {
+        painter.text(falls, x, inset + 102, label)
+        if (best) painter.text(best, right, inset + 102, { ...label, align: 'right', fill: '#d6e9df' })
+      }
+      if (checkpoint) painter.text('● ' + checkpoint, x, inset + 120, { ...label, fill: '#a9efb4', weight: 700 })
     }, key)
     if (!local) return
 
@@ -430,31 +449,32 @@ async function start() {
       }),
 
       // Title screen
-      boxNode({ id: 'title-scrim', hidden: screen !== 'title', style: { anchor: 'fill' }, widget: { type: 'panel', scrim: true, fill: '#0b161fcc' } }),
+      boxNode({ id: 'title-scrim', hidden: screen !== 'title', style: { anchor: 'fill' }, widget: { type: 'panel', scrim: true, fill: '#08131a24' } }),
       column({
         id: 'title-card',
         hidden: screen !== 'title',
-        style: { anchor: compact ? 'center' : 'top-left', width: Math.min(w - 32, 430), inset: compact ? 16 : 48, padding: 24, gap: 12, respectSafeArea: true },
+        style: { anchor: compact ? 'center' : 'top-left', width: Math.min(w - 32, 430), inset: compact ? 16 : 44, padding: 24, gap: 11, respectSafeArea: true },
         widget: { type: 'panel' }
       }, [
-        row({ id: 'hero-mark', style: { height: 44, gap: 10, align: 'center' } }, [
-          ...(portraitReady ? [boxNode({ id: 'hero-portrait', style: { width: 38, height: 44 }, widget: { type: 'icon', image: portrait, pixelated: true } })] : []),
+        row({ id: 'hero-mark', style: { height: 42, gap: 10, align: 'center' } }, [
+          ...(portraitReady ? [boxNode({ id: 'hero-portrait', style: { width: 36, height: 42 }, widget: { type: 'icon', image: portrait, pixelated: true } })] : []),
           boxNode({ id: 'hero-kicker', style: { grow: 1, height: 22 }, widget: { type: 'text', text: "WAYFARERS' GUILD", size: 12, weight: 800, color: ui.theme.accent, mono: true } })
         ]),
         boxNode({ id: 'hero-title', style: { height: 50 }, widget: { type: 'text', text: 'BEACON RUN', size: compact ? 36 : 44, weight: 900 } }),
         boxNode({ id: 'hero-desc', style: { height: 42 }, widget: { type: 'text', text: 'Join the Wayfarers’ Guild and bring six island beacons back online.', size: 14, color: ui.theme.muted, wrap: true } }),
         boxNode({ id: 'campaign-progress', style: { height: 20 }, widget: { type: 'text', text: campaignProgress.toUpperCase(), size: 12, weight: 700, color: ui.theme.accent, mono: true } }),
-        boxNode({ id: 'expedition', style: { height: 44 }, widget: { type: 'button', label: expeditionLoading ? 'Joining…' : 'Join expedition', primary: true, disabled: expeditionLoading, onPress: () => { void joinExpedition() } } }),
+        boxNode({ id: 'expedition', style: { height: 46 }, widget: { type: 'button', label: expeditionLoading ? 'Joining…' : 'Join expedition', primary: true, disabled: expeditionLoading, onPress: () => { void joinExpedition() } } }),
         row({ id: 'title-row-2', style: { gap: 8 } }, [
           boxNode({ id: 'campaign', style: { grow: 1, height: 42 }, widget: { type: 'button', label: campaignLabel, onPress: () => { unlockSound(); enter('campaign', campaignSummary(progress).next ?? ROUTE[0]) } } }),
           boxNode({ id: 'practice', style: { width: 112, height: 42 }, widget: { type: 'button', label: 'Practice', onPress: () => { unlockSound(); enter('practice', ROUTE[0]) } } })
         ]),
         boxNode({ id: 'view-ending', hidden: !summary.complete, style: { height: 40 }, widget: { type: 'button', label: 'View ending', onPress: () => { unlockSound(); showEnding() } } }),
         row({ id: 'title-footer', style: { gap: 8 } }, [
-          boxNode({ id: 'sound', style: { grow: 1, height: 38 }, widget: { type: 'toggle', label: 'Sound', checked: progress.sound, onToggle: setSound } }),
+          boxNode({ id: 'sound', style: { grow: 1, height: 38 }, widget: { type: 'button', label: progress.sound ? 'Sound: On' : 'Sound: Off', onPress: () => setSound(!progress.sound) } }),
           boxNode({ id: 'play-racing', hidden: !isHosted, style: { grow: 1, height: 38 }, widget: { type: 'button', label: 'Play Signal Drift', onPress: () => { location.href = '/racing' } } }),
           boxNode({ id: 'quit', hidden: !page.platform.canQuit, style: { width: 88, height: 38 }, widget: { type: 'button', label: 'Quit', onPress: () => { void page.platform.quit() } } })
-        ])
+        ]),
+        boxNode({ id: 'title-guide', style: { height: 18 }, widget: { type: 'text', text: 'Move: A/D or Arrows  ·  Jump: Space  ·  Menu: Esc', size: 11, color: ui.theme.muted, mono: true } })
       ]),
 
       // Pause / Room menu

@@ -83,65 +83,108 @@ export interface BakedSpritePixels {
   manifest: BakedSpriteManifest
 }
 
-const { box, prism, cylinder: trunk, cone: canopy, octahedron } = artShapes
-function part(name: string, mesh: Mesh, position: Vec3, scale: Vec3, tone: ArtTone, yaw = 0, unlit = 0): ArtPart {
-  return { name, mesh, position, scale, tone, yaw, unlit }
+const { box, prism, cylinder: trunk, cone: canopy, octahedron, dome, ring, taper, wedge, teardrop } = artShapes
+type PartOpts = Pick<ArtPart, 'pitch' | 'yaw' | 'roll' | 'unlit' | 'alpha' | 'blend' | 'shade'>
+function part(name: string, mesh: Mesh, position: Vec3, scale: Vec3, tone: ArtTone, opts: PartOpts = {}): ArtPart {
+  return { name, mesh, position, scale, tone, yaw: opts.yaw ?? 0, unlit: opts.unlit ?? 0, ...opts }
 }
 
 export const artModels = {
-  ranger: { span: 1.8, centerY: .70, parts: [
-    part('left-boot', prism, [-.16, .12, .06], [.24, .24, .38], 'ink'),
-    part('right-boot', prism, [.16, .12, .06], [.24, .24, .38], 'ink'),
-    part('jacket', prism, [0, .49, 0], [.56, .56, .40], 'accent'),
-    part('belt', box, [0, .35, .02], [.55, .08, .40], 'ink'),
-    part('backpack', prism, [0, .54, -.26], [.39, .42, .22], 'wood'),
-    part('left-sleeve', prism, [-.33, .52, .04], [.16, .34, .19], 'wood', -.12),
-    part('right-sleeve', prism, [.33, .52, .04], [.16, .34, .19], 'wood', .12),
-    part('collar', prism, [0, .80, .02], [.60, .12, .51], 'glow'),
-    part('helmet', prism, [0, 1.03, 0], [.68, .46, .55], 'accent'),
-    part('visor', prism, [0, 1.01, .23], [.51, .22, .15], 'ink'),
-    part('visor-light', box, [.07, 1.06, .309], [.19, .045, .02], 'glow', 0, .8),
-    part('antenna', prism, [-.19, 1.28, -.01], [.13, .19, .16], 'light')
+  ranger: { span: 2.05, centerY: .78, parts: [
+    part('left-boot', prism, [-.16, .12, .05], [.23, .24, .37], 'ink', { shade: -.06 }),
+    part('right-boot', prism, [.16, .12, .05], [.23, .24, .37], 'ink', { shade: -.06 }),
+    part('left-boot-cuff', prism, [-.16, .24, .03], [.25, .07, .31], 'wood', { shade: -.14 }),
+    part('right-boot-cuff', prism, [.16, .24, .03], [.25, .07, .31], 'wood', { shade: -.14 }),
+    part('jacket', prism, [0, .50, 0], [.56, .54, .40], 'accent'),
+    part('chest-trim', box, [0, .56, .195], [.14, .34, .04], 'accent', { shade: .14 }),
+    part('belt', box, [0, .35, .01], [.58, .085, .42], 'ink', { shade: -.04 }),
+    part('belt-buckle', box, [0, .35, .225], [.13, .10, .04], 'light', { shade: .04 }),
+    part('belt-pouch', prism, [.29, .34, .06], [.11, .14, .16], 'wood', { shade: -.16 }),
+    part('backpack', prism, [0, .54, -.26], [.40, .42, .22], 'wood', { shade: -.04 }),
+    part('pack-lid', prism, [0, .72, -.25], [.43, .10, .25], 'wood', { shade: -.18 }),
+    part('pack-clasp', box, [0, .63, -.37], [.10, .09, .04], 'light'),
+    part('pack-bedroll', trunk, [0, .79, -.26], [.11, .42, .11], 'ground', { roll: Math.PI / 2, shade: .06 }),
+    part('left-pauldron', prism, [-.33, .67, .02], [.20, .13, .25], 'accent', { yaw: -.12, roll: .18, shade: .14 }),
+    part('right-pauldron', prism, [.33, .67, .02], [.20, .13, .25], 'accent', { yaw: .12, roll: -.18, shade: .14 }),
+    part('left-sleeve', prism, [-.36, .49, .03], [.15, .30, .18], 'wood', { yaw: -.10, roll: .14 }),
+    part('right-sleeve', prism, [.36, .49, .03], [.15, .30, .18], 'wood', { yaw: .10, roll: -.14 }),
+    part('left-glove', prism, [-.39, .32, .04], [.15, .13, .17], 'ink', { shade: -.08 }),
+    part('right-glove', prism, [.39, .32, .04], [.15, .13, .17], 'ink', { shade: -.08 }),
+    part('collar', prism, [0, .79, .02], [.62, .11, .50], 'glow', { shade: .04 }),
+    part('helmet', prism, [0, 1.03, 0], [.66, .44, .54], 'accent'),
+    part('helmet-crown', dome, [0, 1.24, -.01], [.58, .15, .48], 'accent', { shade: .12 }),
+    part('helmet-brim', wedge, [0, 1.15, .26], [.60, .09, .18], 'accent', { shade: -.14 }),
+    part('visor', prism, [0, 1.00, .23], [.50, .21, .15], 'ink', { shade: -.12 }),
+    part('visor-light', box, [.08, 1.04, .308], [.18, .045, .02], 'glow', { unlit: .92 }),
+    part('visor-pip', box, [-.11, 1.04, .308], [.06, .045, .02], 'light', { unlit: .85 }),
+    part('ear-pod', prism, [.34, 1.02, .01], [.09, .16, .16], 'stone', { shade: -.08 }),
+    part('antenna-base', prism, [-.20, 1.27, -.03], [.11, .09, .11], 'ink'),
+    part('antenna', taper, [-.20, 1.43, -.03], [.065, .26, .065], 'stone', { shade: .12 }),
+    part('antenna-tip', octahedron, [-.20, 1.57, -.03], [.065, .075, .065], 'glow', { unlit: .95 })
   ] },
-  tile: { span: 1.52, centerY: -.11, parts: [
-    part('earth', prism, [0, -.18, 0], [1, .32, 1], 'wood'),
-    part('grass', box, [0, -.035, 0], [.955, .09, .955], 'ground')
+  tile: { span: 1.56, centerY: -.11, parts: [
+    part('subsoil', prism, [0, -.24, 0], [.96, .18, .96], 'wood', { shade: -.18 }),
+    part('earth', prism, [0, -.12, 0], [1, .18, 1], 'wood'),
+    part('grass', box, [0, -.025, 0], [.98, .085, .98], 'ground', { shade: .06 }),
+    part('turf-crown', prism, [0, .015, 0], [.88, .035, .88], 'ground', { shade: .14 })
   ] },
-  pine: { span: 2.5, centerY: 1, parts: [
-    part('trunk', trunk, [0, .33, 0], [.15, .66, .15], 'wood'),
-    part('lower-branches', canopy, [0, .85, 0], [.57, .91, .57], 'leaf'),
-    part('middle-branches', canopy, [0, 1.24, 0], [.45, .84, .45], 'leaf', .36),
-    part('crown', canopy, [0, 1.62, 0], [.31, .72, .31], 'ground', .12)
+  pine: { span: 2.6, centerY: 1.05, parts: [
+    part('roots', taper, [0, .11, 0], [.28, .22, .28], 'wood', { shade: -.20 }),
+    part('trunk', trunk, [0, .38, 0], [.15, .64, .15], 'wood'),
+    part('lower-branches', canopy, [0, .82, 0], [.62, .76, .62], 'leaf', { shade: -.14 }),
+    part('middle-branches', canopy, [0, 1.18, 0], [.50, .72, .50], 'leaf', { yaw: .42 }),
+    part('upper-branches', canopy, [0, 1.50, 0], [.38, .64, .38], 'leaf', { yaw: .84, shade: .14 }),
+    part('crown', canopy, [0, 1.78, 0], [.26, .54, .26], 'ground', { yaw: .22, shade: .12 })
   ] },
-  rock: { span: 1.65, centerY: .30, parts: [
-    part('boulder', prism, [-.10, .30, 0], [.89, .60, .69], 'stone', .38),
-    part('pebble', prism, [.31, .14, .20], [.48, .28, .44], 'ink', -.36),
-    part('moss', prism, [-.12, .59, 0], [.51, .05, .41], 'ground', .38)
+  rock: { span: 1.70, centerY: .30, parts: [
+    part('base-slab', prism, [-.04, .10, .04], [.98, .20, .80], 'stone', { yaw: .22, shade: -.22 }),
+    part('boulder', prism, [-.10, .34, 0], [.86, .58, .68], 'stone', { yaw: .38, shade: .04 }),
+    part('side-crag', prism, [-.38, .22, -.14], [.44, .36, .42], 'stone', { yaw: -.48, shade: -.14 }),
+    part('pebble', prism, [.33, .16, .20], [.44, .28, .40], 'ink', { yaw: -.36, shade: .10 }),
+    part('moss', prism, [-.12, .63, 0], [.50, .06, .40], 'ground', { yaw: .38, shade: .08 }),
+    part('moss-tuft', prism, [-.38, .41, -.14], [.30, .06, .28], 'leaf', { yaw: -.48, shade: .14 })
   ] },
-  crate: { span: 1.55, centerY: .4, parts: [
-    part('case', prism, [0, .39, 0], [.79, .78, .76], 'wood'),
-    part('left-band', box, [-.25, .41, 0], [.09, .78, .78], 'ink'),
-    part('right-band', box, [.25, .41, 0], [.09, .78, .78], 'ink'),
-    part('latch', box, [0, .42, .375], [.32, .18, .045], 'accent')
+  crate: { span: 1.58, centerY: .41, parts: [
+    part('case', prism, [0, .40, 0], [.78, .76, .76], 'wood'),
+    part('top-lid', prism, [0, .77, 0], [.82, .08, .80], 'wood', { shade: .12 }),
+    part('bottom-rim', box, [0, .08, 0], [.81, .09, .80], 'ink', { shade: -.06 }),
+    part('top-rim', box, [0, .71, 0], [.81, .08, .80], 'ink', { shade: -.06 }),
+    part('left-band', box, [-.25, .40, 0], [.09, .74, .79], 'ink'),
+    part('right-band', box, [.25, .40, 0], [.09, .74, .79], 'ink'),
+    part('latch', box, [0, .44, .385], [.28, .18, .045], 'accent', { shade: .04 }),
+    part('latch-pin', box, [0, .44, .412], [.08, .08, .03], 'light')
   ] },
-  crystal: { span: 1.35, centerY: .49, parts: [
-    part('base', prism, [0, .13, 0], [.44, .18, .43], 'accent', .3),
-    part('main-crystal', octahedron, [0, .54, 0], [.30, .43, .26], 'glow', .38, .35),
-    part('shard', octahedron, [-.22, .39, .06], [.12, .21, .12], 'light', .18, .45)
+  crystal: { span: 1.45, centerY: .52, parts: [
+    part('socket', prism, [0, .08, 0], [.54, .16, .52], 'ink', { yaw: .28, shade: -.08 }),
+    part('base', prism, [0, .19, 0], [.42, .14, .40], 'stone', { yaw: .30, shade: .06 }),
+    part('main-crystal', octahedron, [0, .58, 0], [.30, .46, .26], 'glow', { yaw: .38, unlit: .40 }),
+    part('shard', octahedron, [-.22, .42, .07], [.13, .24, .12], 'light', { yaw: .18, roll: .22, unlit: .55 }),
+    part('right-shard', octahedron, [.21, .39, -.06], [.12, .22, .11], 'glow', { yaw: -.32, roll: -.26, shade: .14, unlit: .50 })
   ] },
-  lantern: { span: 2.2, centerY: .80, parts: [
-    part('foot', prism, [0, .12, 0], [.85, .24, .83], 'stone'),
-    part('post', trunk, [0, .49, 0], [.13, .56, .13], 'wood'),
-    part('lamp-base', prism, [0, .81, 0], [.57, .14, .57], 'ink'),
-    part('light', prism, [0, 1.08, 0], [.38, .47, .38], 'light', 0, .85),
-    part('left-frame', box, [-.20, 1.08, .20], [.055, .47, .055], 'wood'),
-    part('right-frame', box, [.20, 1.08, .20], [.055, .47, .055], 'wood'),
-    part('roof', canopy, [0, 1.47, 0], [.43, .42, .43], 'accent')
+  lantern: { span: 2.35, centerY: .94, parts: [
+    part('plinth', prism, [0, .08, 0], [.92, .16, .90], 'stone', { shade: -.16 }),
+    part('foot', prism, [0, .21, 0], [.72, .14, .70], 'stone', { shade: .04 }),
+    part('post-collar', prism, [0, .30, 0], [.30, .09, .30], 'ink'),
+    part('post', trunk, [0, .56, 0], [.14, .52, .14], 'wood', { shade: -.06 }),
+    part('lamp-base', prism, [0, .85, 0], [.60, .13, .60], 'ink', { shade: -.06 }),
+    part('lamp-rim', prism, [0, .93, 0], [.50, .05, .50], 'accent', { shade: .08 }),
+    part('ember-core', teardrop, [0, 1.13, 0], [.20, .28, .20], 'light', { unlit: .98 }),
+    part('light', prism, [0, 1.15, 0], [.39, .42, .39], 'glow', { alpha: .30, blend: 'alpha', unlit: .35 }),
+    part('fl-frame', box, [-.21, 1.15, .21], [.052, .44, .052], 'ink', { shade: .06 }),
+    part('fr-frame', box, [.21, 1.15, .21], [.052, .44, .052], 'ink', { shade: .06 }),
+    part('bl-frame', box, [-.21, 1.15, -.21], [.052, .44, .052], 'ink', { shade: .06 }),
+    part('br-frame', box, [.21, 1.15, -.21], [.052, .44, .052], 'ink', { shade: .06 }),
+    part('eaves-collar', prism, [0, 1.37, 0], [.66, .09, .66], 'ink', { shade: -.06 }),
+    part('roof', canopy, [0, 1.61, 0], [.48, .38, .48], 'accent'),
+    part('roof-cap', taper, [0, 1.78, 0], [.16, .12, .16], 'accent', { shade: -.18 }),
+    part('finial', ring, [0, 1.87, 0], [.14, .055, .14], 'ink', { pitch: Math.PI / 2, shade: .08 })
   ] },
-  spark: { span: 1.2, centerY: .49, parts: [
-    part('vertical-ray', octahedron, [0, .49, 0], [.15, .36, .13], 'light', 0, 1),
-    part('cross-ray', octahedron, [0, .49, 0], [.32, .10, .13], 'glow', 0, 1),
-    part('glint', octahedron, [.28, .75, 0], [.06, .11, .05], 'light', 0, 1)
+  spark: { span: 1.25, centerY: .50, parts: [
+    part('core', octahedron, [0, .50, 0], [.16, .16, .16], 'light', { unlit: 1 }),
+    part('vertical-ray', octahedron, [0, .50, 0], [.13, .38, .12], 'light', { unlit: 1 }),
+    part('cross-ray', octahedron, [0, .50, 0], [.34, .10, .12], 'glow', { unlit: 1 }),
+    part('glint', octahedron, [.28, .76, 0], [.06, .11, .05], 'light', { unlit: 1 }),
+    part('sub-glint', octahedron, [-.24, .30, .06], [.05, .08, .05], 'glow', { unlit: .95 })
   ] }
 } satisfies Record<string, ArtModel>
 

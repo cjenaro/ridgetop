@@ -13,15 +13,32 @@
     <header class="masthead">
       <!-- hosted navigation -->
       <a class="identity" href="/"><span aria-hidden="true">◈</span> RIDGETOP</a>
-      <nav><a class="text-link" href="/models">Low-poly models</a> · <a class="text-link" href="/starter/">Play the starter</a> · <a class="text-link" href="/benchmark">Renderer benchmark</a></nav>
+      <nav>
+        <a class="text-link" href="/models">Low-poly models</a>
+        <span class="nav-sep" aria-hidden="true">·</span>
+        <a class="text-link" href="/starter/">Play the starter</a>
+        <span class="nav-sep" aria-hidden="true">·</span>
+        <a class="text-link" href="/benchmark">Renderer benchmark</a>
+      </nav>
       <!-- end navigation -->
     </header>
-    <div class="intro"><div><h1>Sprite workshop</h1><p>Make a 2D sprite from PNG artwork or render eight views of a 3D model.</p></div></div>
+    <div class="intro">
+      <div>
+        <h1>Sprite workshop</h1>
+        <p>Make a 2D sprite from PNG artwork or render eight views of a 3D model.</p>
+      </div>
+    </div>
     <div class="workbench">
       <section class="playback" aria-label="Animation preview">
-        <div class="preview-stage checker"><canvas id="preview" width="40" height="48" aria-label="Current sprite pose"></canvas></div>
+        <div class="preview-stage checker">
+          <span id="stage-badge" class="stage-badge" aria-live="polite"></span>
+          <canvas id="preview" width="40" height="48" aria-label="Current sprite pose"></canvas>
+        </div>
         <div class="transport">
-          <div><strong id="clip-name"></strong><span id="clip-details"></span></div>
+          <div>
+            <strong id="clip-name"></strong>
+            <span id="clip-details"></span>
+          </div>
           <button class="quiet" type="button" id="play">Pause</button>
         </div>
         <div id="frames" role="group" aria-label="Select a frame"></div>
@@ -33,7 +50,11 @@
         </details>
         <div class="export">
           <span id="sheet-details"></span>
-          <div><button type="button" id="save-png">Save PNG</button><button type="button" id="save-json" class="quiet">Save animation JSON</button><button type="button" id="save-recipe" class="quiet" hidden>Save editable model</button></div>
+          <div class="export-actions">
+            <button type="button" id="save-png">Save PNG</button>
+            <button type="button" id="save-json" class="quiet">Save animation JSON</button>
+            <button type="button" id="save-recipe" class="quiet" hidden>Save editable model</button>
+          </div>
           <details id="usage">
             <summary>Use in your game</summary>
             <p>Keep the PNG and animation JSON together in <code>game/art/</code>. In a starter game module, draw onto a transparent <code>layer</code> canvas over your game canvas, <code>stage</code>.</p>
@@ -43,34 +64,47 @@
         </div>
       </section>
       <section class="settings" aria-label="Sprite settings">
-        <label for="art">Artwork</label>
-        <select id="art"></select>
-        <label for="import-files">Import PNG artwork</label>
-        <input id="import-files" type="file" accept="image/png,.png" multiple aria-describedby="import-help">
-        <p id="import-help">One image generates a hover animation. A set of equal-size images plays in numbered filename order.</p>
-        <button type="button" id="open-model" class="quiet">Open editable model…</button>
-        <input id="recipe-file" type="file" accept=".json,application/json" hidden>
-        <p id="import-status" role="status"></p>
-        <fieldset id="colors">
-          <legend>Palette</legend>
+        <div class="setting-group">
+          <label for="art">Artwork</label>
+          <select id="art"></select>
+        </div>
+        <div class="setting-group">
+          <label for="import-files">Import PNG artwork</label>
+          <input id="import-files" type="file" accept="image/png,.png" multiple aria-describedby="import-help">
+          <p id="import-help">One image generates a hover animation. A set of equal-size images plays in numbered filename order.</p>
+          <div class="import-actions">
+            <button type="button" id="open-model" class="quiet">Open editable model…</button>
+            <input id="recipe-file" type="file" accept=".json,application/json" hidden>
+          </div>
+          <p id="import-status" role="status"></p>
+        </div>
+        <fieldset id="colors" class="setting-group">
+          <div class="fieldset-header">
+            <legend>Palette</legend>
+            <button type="button" id="next-palette" class="quiet">Next palette</button>
+          </div>
           <div id="swatches"></div>
-          <button type="button" id="next-palette" class="quiet">Next palette</button>
         </fieldset>
         <details id="part-editor" hidden>
           <summary>Edit model parts</summary>
           <form id="part-form">
             <label>Part <select id="part-name"></select></label>
-            <div class="part-pair"><label>Shape <select id="part-shape"></select></label><label>Palette color <select id="part-tone"></select></label></div>
+            <div class="part-pair">
+              <label>Shape <select id="part-shape"></select></label>
+              <label>Palette color <select id="part-tone"></select></label>
+            </div>
             <fieldset><legend>Position</legend><div id="part-position" class="part-vector"></div></fieldset>
             <fieldset><legend>Size</legend><div id="part-scale" class="part-vector"></div></fieldset>
             <fieldset><legend>Rotation (degrees)</legend><div id="part-rotation" class="part-vector"></div></fieldset>
             <label>Sprite size (px) <input id="model-frame-size" type="number" step="1" min="1" max="1024" required></label>
-            <button type="submit" class="quiet">Apply changes</button>
-            <button type="submit" id="fit-model" class="quiet">Apply, ground and fit all views</button>
+            <div class="part-actions">
+              <button type="submit" class="quiet">Apply changes</button>
+              <button type="submit" id="fit-model" class="quiet">Apply, ground and fit all views</button>
+            </div>
             <output id="part-status" role="status"></output>
           </form>
         </details>
-        <div class="timing">
+        <div class="setting-group timing">
           <div><label for="clip">Animation</label><select id="clip"></select></div>
           <div><label for="frame-ms">Frame time (ms)</label><input id="frame-ms" type="number" min="1" step="1" required></div>
         </div>

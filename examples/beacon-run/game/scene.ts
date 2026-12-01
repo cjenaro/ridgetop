@@ -83,11 +83,15 @@ export function createCourseScene(renderer: LowPolyRenderer, course: Course, red
     const tint = t < .65 ? blend(horizon, skyMiddle, t / .65) : blend(skyMiddle, sky, (t - .65) / .35)
     skyBands.add([10, -9.3 + i * .25, -25], [110, .251, 1], 0, tint, 1)
   }
-  for (let i = 0; i < 6; i++) {
-    const radius = 1.47 - i * .075
-    discs.add([15.2, .8, -24.15 + i * .037], [radius, radius, 1], 0, blend(skyMiddle, sun, .16 + i * .083), 1)
+  const haloSteps = 14
+  for (let i = 0; i < haloSteps; i++) {
+    const t = i / (haloSteps - 1)
+    const radius = 1.85 - t * .82
+    const falloff = t * t * .55 + t * .12
+    discs.add([15.2, .8, -24.28 + i * .026], [radius, radius, 1], 0, blend(skyMiddle, sun, .04 + falloff), 1)
   }
   discs.add([15.2, .8, -23.9], [1.03, 1.03, 1], 0, sun, 1)
+  discs.add([15.16, .84, -23.88], [.84, .84, 1], 0, blend(sun, [1, 1, 1, 1], .18), 1)
   for (let i = 0; i < 23; i++) {
     const x = -23 + i * 3.4
     const y = i % 3 === 0 ? -.75 : -4.9 - (i % 5) * .48

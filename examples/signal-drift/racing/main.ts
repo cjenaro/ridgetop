@@ -225,14 +225,14 @@ async function start() {
       ]),
 
       // Home / Events / Paused / Results overlay
-      boxNode({ id: 'overlay-scrim', hidden: !showOverlay, style: { anchor: 'fill' }, widget: { type: 'panel', scrim: true, fill: home ? '#140f12b8' : '#120e0ec4' } }),
+      boxNode({ id: 'overlay-scrim', hidden: !showOverlay, style: { anchor: 'fill' }, widget: { type: 'panel', scrim: true, fill: home ? '#140f1224' : '#120e0ec4' } }),
       column({
         id: 'race-overlay-card',
         hidden: !showOverlay,
         style: {
           anchor: home && !compact ? 'top-left' : 'center',
           width: Math.min(w - 32, events ? 520 : 440),
-          inset: home && !compact ? 48 : 16,
+          inset: home && !compact ? 44 : 16,
           padding: 24,
           gap: 10,
           respectSafeArea: true
@@ -298,8 +298,8 @@ async function start() {
         boxNode({
           id: 'race-guide',
           hidden: !(home || paused),
-          style: { height: 20 },
-          widget: { type: 'text', text: 'W/RT Gas · A/D Steer · S/LT Brake · Space/LB Drift · J/RB Pulse · K/Y Snare', size: 11, color: ui.theme.muted, mono: true }
+          style: { height: 34 },
+          widget: { type: 'text', text: 'W/S Gas & Brake  ·  A/D Steer  ·  Space Drift\nJ Pulse  ·  K Snare  ·  R Recover  ·  Esc Pause', size: 11, color: ui.theme.muted, mono: true, wrap: true }
         })
       ]),
 
@@ -458,32 +458,73 @@ async function start() {
         const key = racing ? [circuit.id, lap, position, speed, elapsed, surface, shield, ammo, count, page.touch.matches].join('|') : 'overlay'
         ui.setUnderlay(racing ? painter => {
           const inset = Math.max(10, Math.min(24, painter.width * .02))
-          const width = painter.width <= 520 ? 156 : 191
-          const left = inset + 12
-          const right = inset + width - 12
-          const label = { size: 11, mono: true, fill: '#f3bd88' }
-          const number = { size: 25, weight: 800, mono: true, fill: '#fff0dc' }
-          const panel = { fill: '#251b18ee', stroke: '#f6b57c6b', radius: 7 }
-          painter.panel(inset, inset, width, 88, panel)
-          painter.text('POSITION', left, inset + 10, label)
-          painter.text(lap.toUpperCase(), right, inset + 10, { ...label, align: 'right' })
-          painter.text(position, left, inset + 26, number)
-          painter.text(elapsed, right, inset + 32, { ...label, align: 'right', fill: '#fff0dc' })
-          painter.text(circuit.name.toUpperCase(), left, inset + 63, label)
-          const bottom = page.touch.matches || painter.width <= 520 ? inset + 96 : painter.height - inset - 107
-          painter.panel(inset, bottom, width, 107, panel)
-          painter.text(speed, left, bottom + 8, { ...number, size: 30 })
-          painter.text('KM/H', right, bottom + 21, { ...label, align: 'right' })
-          painter.text(surface.toUpperCase(), left, bottom + 44, { ...label, fill: player.offroad || player.disabled ? '#ff957c' : label.fill })
-          painter.text('SHIELD ' + shield, left, bottom + 60, label)
-          painter.panel(left, bottom + 75, width - 24, 3, { fill: '#68473c', radius: 1 })
-          if (player.shield) {
-            painter.panel(left, bottom + 75, (width - 24) * player.shield / player.maxShield, 3, { fill: '#96ebd4', radius: 1 })
+          const width = painter.width <= 520 ? 168 : 212
+          const left = inset + 14
+          const right = inset + width - 14
+          const label = { size: 10, weight: 800, mono: true, fill: '#e8b689' }
+          const number = { size: 26, weight: 900, mono: true, fill: '#fff2e2' }
+          const panel = { fill: '#221816ef', stroke: '#f0b17588', radius: 8 }
+
+          // Top-left Race Position & Lap Card
+          painter.panel(inset, inset, width, 92, panel)
+          painter.text('POSITION', left, inset + 11, label)
+          painter.text(lap.toUpperCase(), right, inset + 11, { ...label, align: 'right' })
+          const placeNum = standings(race).indexOf(player) + 1
+          painter.text(String(placeNum), left, inset + 26, { ...number, fill: placeNum === 1 ? '#ffe07a' : '#f8aa4e' })
+          painter.text(`/ ${race.drivers.length}`, left + 22, inset + 34, { size: 14, weight: 800, mono: true, fill: '#d6beaa' })
+          painter.text(elapsed, right, inset + 34, { size: 13, weight: 800, mono: true, align: 'right', fill: '#fff2e2' })
+          painter.panel(left, inset + 60, width - 28, 1, { fill: '#e2a77344', radius: 0 })
+          painter.text(circuit.name.toUpperCase(), left, inset + 69, { ...label, fill: '#f3c699' })
+
+          // Bottom-left Speedometer, Shield & Weapon Charges Card
+          const bottom = page.touch.matches || painter.width <= 520 ? inset + 100 : painter.height - inset - 124
+          painter.panel(inset, bottom, width, 124, panel)
+          painter.text(speed, left, bottom + 9, { ...number, size: 32, fill: '#fff2e2' })
+          painter.text('KM/H', left + (speed.length > 2 ? 62 : speed.length > 1 ? 44 : 26), bottom + 24, { ...label, fill: '#c9a68b' })
+
+          const surfaceColor = player.offroad || player.disabled ? '#ff957c' : player.drift ? '#8df5d5' : '#f3bd88'
+          const surfaceFill = player.offroad || player.disabled ? '#4d221ee0' : player.drift ? '#163d3be0' : '#35241de0'
+          const pillW = Math.min(82, surface.length * 7 + 14)
+          painter.panel(right - pillW, bottom + 14, pillW, 20, { fill: surfaceFill, stroke: surfaceColor + '88', radius: 4 })
+          painter.text(surface.toUpperCase(), right - pillW / 2, bottom + 19, { size: 9, weight: 800, mono: true, align: 'center', fill: surfaceColor })
+
+          painter.panel(left, bottom + 48, width - 28, 1, { fill: '#e2a77344', radius: 0 })
+          painter.text('SHIELD', left, bottom + 56, label)
+          painter.text(shield, right, bottom + 56, { ...label, align: 'right', fill: '#fff2e2' })
+          const barW = width - 28
+          painter.panel(left, bottom + 71, barW, 8, { fill: '#140e0dd9', stroke: '#7a544566', radius: 4 })
+          if (player.shield > 0) {
+            const shieldRatio = Math.max(0, Math.min(1, player.shield / player.maxShield))
+            const shieldFill = shieldRatio < 0.35 ? '#ff7d6b' : '#8df5d5'
+            painter.panel(left + 1.5, bottom + 72.5, Math.max(5, (barW - 3) * shieldRatio), 5, { fill: shieldFill, radius: 3 })
           }
-          painter.text(ammo.toUpperCase(), left, bottom + 86, { ...label, fill: '#fff0dc' })
+
+          const chargeW = Math.floor((barW - 8) / 2)
+          painter.panel(left, bottom + 89, chargeW, 24, {
+            fill: player.pulses > 0 ? '#3b281ce6' : '#1b1412b8',
+            stroke: player.pulses > 0 ? '#f8aa4e99' : '#68473c66',
+            radius: 5
+          })
+          painter.text(`PULSE ${player.pulses}`, left + chargeW / 2, bottom + 96, {
+            size: 10, weight: 800, mono: true, align: 'center', fill: player.pulses > 0 ? '#ffd79b' : '#8f7568'
+          })
+          painter.panel(left + chargeW + 8, bottom + 89, chargeW, 24, {
+            fill: player.snares > 0 ? '#1b3532e6' : '#1b1412b8',
+            stroke: player.snares > 0 ? '#8df5d599' : '#68473c66',
+            radius: 5
+          })
+          painter.text(`SNARE ${player.snares}`, left + chargeW + 8 + chargeW / 2, bottom + 96, {
+            size: 10, weight: 800, mono: true, align: 'center', fill: player.snares > 0 ? '#9ef5dd' : '#8f7568'
+          })
+
           if (count) {
-            painter.panel(painter.width / 2 - 38, painter.height * .30 - 30, 76, 60, panel)
-            painter.text(String(count), painter.width / 2, painter.height * .30 - 24, { ...number, size: 42, align: 'center' })
+            const cw = 112
+            const ch = 84
+            const cx = painter.width / 2 - cw / 2
+            const cy = painter.height * .26 - ch / 2
+            painter.panel(cx, cy, cw, ch, { fill: '#221715f2', stroke: '#f8aa4ee0', radius: 10 })
+            painter.text('GET READY', painter.width / 2, cy + 12, { size: 10, weight: 800, mono: true, align: 'center', fill: '#f8aa4e' })
+            painter.text(String(count), painter.width / 2, cy + 27, { ...number, size: 46, align: 'center', fill: '#fff4e3' })
           }
         } : null, key)
       }

@@ -195,23 +195,31 @@ async function start() {
 
     if (screen === 'title') {
       const hasSave = Boolean(existingSave && (existingSave.totalEarned ?? 0) > 25)
+      const titleAlign = compact ? 'center' : 'left'
       return overlay({ id: 'root', style: { anchor: 'fill' } }, [
         column({
           id: 'title-card',
-          style: { anchor: 'center', width: Math.min(w - 32, 400), padding: 24, gap: 10 },
+          style: {
+            anchor: compact ? 'center' : 'top-left',
+            width: Math.min(w - 32, 396),
+            inset: compact ? 16 : 44,
+            padding: 24,
+            gap: 10,
+            respectSafeArea: true
+          },
           widget: { type: 'panel' }
         }, [
-          boxNode({ id: 't-kicker', style: { height: 18 }, widget: { type: 'text', text: 'RIDGETOP EXAMPLE GAME', size: 11, weight: 700, color: '#84f2d8', align: 'center', mono: true } }),
-          boxNode({ id: 't-title', style: { height: 38 }, widget: { type: 'text', text: 'TIDEWATCH', size: 30, weight: 800, align: 'center' } }),
+          boxNode({ id: 't-kicker', style: { height: 18 }, widget: { type: 'text', text: 'COASTAL LIGHTHOUSE KEEPER', size: 11, weight: 800, color: '#84f2d8', align: titleAlign, mono: true } }),
+          boxNode({ id: 't-title', style: { height: 42 }, widget: { type: 'text', text: 'TIDEWATCH', size: compact ? 30 : 36, weight: 900, align: titleAlign } }),
           boxNode({
             id: 't-desc',
-            style: { height: 54 },
+            style: { height: 56 },
             widget: {
               type: 'text',
               text: 'Gather coastal salvage at low tide, keep the lighthouse lit through fog and gales, guide passing ships, and upgrade your gear.',
               size: 13,
               color: ui.theme.muted,
-              align: 'center',
+              align: titleAlign,
               wrap: true
             }
           }),
@@ -227,10 +235,11 @@ async function start() {
             style: { height: 40 },
             widget: { type: 'button', label: 'Start Fresh Watch', onPress: () => startWatch(true) }
           }),
+          spacerNode(2),
           boxNode({
             id: 't-controls',
             style: { height: 34 },
-            widget: { type: 'text', text: 'WASD / Arrows or Click-Drag to Run · E for Workshop · M for Music', size: 11, color: ui.theme.muted, align: 'center', wrap: true, mono: true }
+            widget: { type: 'text', text: 'WASD / Arrows / Drag to Move\nE Workshop  ·  M Music  ·  Esc Pause', size: 11, color: ui.theme.muted, align: titleAlign, wrap: true, mono: true }
           })
         ])
       ])
@@ -372,13 +381,18 @@ async function start() {
     ])
   }
 
-  function paintGauge(p: HudPainter, x: number, y: number, w: number, h: number, ratio: number, fill: string, label: string) {
+  function paintGauge(p: HudPainter, x: number, y: number, w: number, ratio: number, fill: string, label: string, valueText: string, labelColor = '#d6e9e8') {
     const clamped = Math.max(0, Math.min(1, ratio))
-    p.panel(x, y, w, h, { fill: '#0c1b23cc', stroke: '#5a889088', radius: 5 })
-    if (clamped > 0.01) {
-      p.panel(x + 2, y + 2, Math.max(4, (w - 4) * clamped), h - 4, { fill, radius: 3 })
+    p.text(label, x, y, { fill: labelColor, size: 10, weight: 800, mono: true })
+    if (valueText) {
+      p.text(valueText, x + w, y, { fill: '#f7f5e8', size: 10, weight: 800, align: 'right', mono: true })
     }
-    p.text(label, x + 7, y + 3, { fill: '#f7f5e8', size: 11, weight: 700, mono: true })
+    const barY = y + 14
+    const barH = 9
+    p.panel(x, barY, w, barH, { fill: '#08151cd9', stroke: '#5a889066', radius: 4 })
+    if (clamped > 0.01) {
+      p.panel(x + 1.5, barY + 1.5, Math.max(5, (w - 3) * clamped), barH - 3, { fill, radius: 3 })
+    }
   }
 
   function paintHud(p: HudPainter) {
@@ -394,10 +408,15 @@ async function start() {
         const py = islandHeight(pad.x, pad.z) + lift
         const pt = scene.projectScreen(pad.x, py, pad.z, w, h)
         if (!pt) continue
-        const label = pad.id === 'shop' && state.activePad === 'shop' ? '[E] OPEN GEAR' : pad.label
-        const tw = Math.max(66, label.length * 7.2 + 12)
-        p.panel(pt.x - tw / 2, pt.y - 11, tw, 20, { fill: '#0f2029b8', stroke: '#7eb2b366', radius: 4 })
-        p.text(label, pt.x, pt.y - 6, { fill: '#eef5e6', size: 10, weight: 700, align: 'center', mono: true })
+        const active = pad.id === 'shop' && state.activePad === 'shop'
+        const label = active ? '[E] OPEN GEAR' : pad.label
+        const tw = Math.max(70, label.length * 7.2 + 16)
+        p.panel(pt.x - tw / 2, pt.y - 11, tw, 21, {
+          fill: active ? '#1b3540e8' : '#0e1f28cc',
+          stroke: active ? '#f0b154cc' : '#85babaa0',
+          radius: 5
+        })
+        p.text(label, pt.x, pt.y - 5, { fill: active ? '#ffe8a8' : '#f2f7ec', size: 10, weight: 700, align: 'center', mono: true })
       }
 
       // Low fuel alert floating near lighthouse top
@@ -419,41 +438,53 @@ async function start() {
       }
     }
 
-    // 2. Top-left Keeper Status Card (Coins, Pack, Fuel, Warmth)
-    const cardW = compact ? Math.min(w - 24, 240) : 335
-    p.panel(12, 12, cardW, compact ? 92 : 76, { fill: '#11232ce0', stroke: '#6ea3a688', radius: 7 })
+    // 2. Top-left Keeper Status Card (Coins, Pack, Ships, Fuel, Warmth)
+    const cardW = compact ? Math.min(w - 24, 248) : 348
+    const cardH = compact ? 96 : 92
+    p.panel(12, 12, cardW, cardH, { fill: '#10222ceb', stroke: '#76aeb099', radius: 8 })
     const cap = carryCapFor(state.upgrades.pack)
-    p.text(`GOLD ${state.coins}g`, 22, 20, { fill: '#ffe17a', size: 15, weight: 800, mono: true })
-    p.text(`PACK ${state.player.carry.length}/${cap}`, compact ? 132 : 148, 20, {
-      fill: state.player.carry.length >= cap ? '#ff937d' : '#9cf2dc', size: 14, weight: 800, mono: true
+    p.text('GOLD', 24, 20, { fill: '#9bc0c2', size: 9, weight: 800, mono: true })
+    p.text(`${state.coins}g`, 24, 31, { fill: '#ffe17a', size: 15, weight: 800, mono: true })
+
+    const packX = compact ? 132 : 136
+    p.text('PACK', packX, 20, { fill: '#9bc0c2', size: 9, weight: 800, mono: true })
+    p.text(`${state.player.carry.length}/${cap}`, packX, 31, {
+      fill: state.player.carry.length >= cap ? '#ff937d' : '#9cf2dc', size: 15, weight: 800, mono: true
     })
+
     if (!compact) {
-      p.text(`SHIPS ${state.shipsGuided}/8`, 246, 21, { fill: '#d2e5e3', size: 12, weight: 700, mono: true })
+      p.text('SHIPS', 246, 20, { fill: '#9bc0c2', size: 9, weight: 800, mono: true })
+      p.text(`${state.shipsGuided}/8`, 246, 31, { fill: '#c8eef5', size: 15, weight: 800, mono: true })
     }
 
-    const barW = compact ? 102 : 150
+    p.panel(24, 52, cardW - 24, 1, { fill: '#5a889044', radius: 0 })
+
+    const barW = compact ? 106 : 148
     const fuelColor = state.fuel < 25 ? '#e85d4a' : '#f2bb52'
-    paintGauge(p, 22, 46, barW, 20, state.fuel / 100, fuelColor, `LAMP ${Math.round(state.fuel)}%`)
+    paintGauge(p, 24, 60, barW, state.fuel / 100, fuelColor, 'LAMP', `${Math.round(state.fuel)}%`, state.fuel < 25 ? '#ff9c8a' : '#f5d48a')
 
     const warmColor = state.player.warmth < 30 ? '#6bb7f5' : '#f0894a'
-    paintGauge(p, 22 + barW + 10, 46, barW, 20, state.player.warmth / 100, warmColor, `WARM ${Math.round(state.player.warmth)}%`)
+    paintGauge(p, 24 + barW + 16, 60, barW, state.player.warmth / 100, warmColor, 'WARMTH', `${Math.round(state.player.warmth)}%`, state.player.warmth < 30 ? '#9cd3ff' : '#f6b48a')
 
     // 3. Bottom-left Tide & Weather Telemetry Card
     const weatherMeta = WEATHER_LABELS[state.weather]
     const tideMeta = TIDE_LABELS[state.tidePhase]
     const tideNorm = Math.max(0, Math.min(1, (state.tideLevel + 0.22) / 0.72))
-    const envW = compact ? 204 : 246
-    p.panel(12, h - 78, envW, 66, { fill: '#11232ce0', stroke: '#6ea3a688', radius: 7 })
-    p.text(`DAY ${state.day} · ${weatherMeta.text}`, 22, h - 69, { fill: weatherMeta.color, size: 12, weight: 800, mono: true })
-    paintGauge(p, 22, h - 46, envW - 20, 22, tideNorm, tideMeta.color, `${tideMeta.text}`)
+    const envW = compact ? 212 : 258
+    p.panel(12, h - 82, envW, 70, { fill: '#10222ceb', stroke: '#76aeb099', radius: 8 })
+    p.text(`DAY ${state.day}`, 24, h - 72, { fill: '#f5f2e1', size: 11, weight: 800, mono: true })
+    p.text(weatherMeta.text, 12 + envW - 12, h - 72, { fill: weatherMeta.color, size: 11, weight: 800, align: 'right', mono: true })
+    p.panel(24, h - 55, envW - 24, 1, { fill: '#5a889044', radius: 0 })
+    paintGauge(p, 24, h - 47, envW - 24, tideNorm, tideMeta.color, tideMeta.text, `${Math.round(tideNorm * 100)}%`, tideMeta.color)
 
-    // 4. Centered Event Banner
+    // 4. Centered Event Banner (top-center on wide viewports so it never covers the lighthouse lantern)
     if (state.banner && screen === 'playing') {
-      const bw = Math.min(w - 40, Math.max(260, state.banner.text.length * 8.4 + 30))
+      const wide = w >= 980
+      const bw = Math.min(wide ? w - 700 : w - 40, Math.max(260, state.banner.text.length * 8.2 + 32))
       const bx = (w - bw) / 2
-      const by = compact ? 114 : 96
-      p.panel(bx, by, bw, 30, { fill: '#10212be6', stroke: state.banner.color, radius: 6 })
-      p.text(state.banner.text, w / 2, by + 8, { fill: state.banner.color, size: 12, weight: 800, align: 'center', mono: true, maxWidth: bw - 16 })
+      const by = wide ? 16 : compact ? 116 : 112
+      p.panel(bx, by, bw, 32, { fill: '#10212bed', stroke: state.banner.color, radius: 7 })
+      p.text(state.banner.text, w / 2, by + 9, { fill: state.banner.color, size: 12, weight: 800, align: 'center', mono: true, maxWidth: bw - 20 })
     }
 
     // 5. Virtual Drag Joystick indicator (when pointer-dragging)

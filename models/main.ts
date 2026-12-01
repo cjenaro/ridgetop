@@ -31,7 +31,11 @@ async function start() {
   const zoomIn = element('zoom-in', HTMLButtonElement), zoomOut = element('zoom-out', HTMLButtonElement)
   const renderer = await createLowPolyRenderer(element('model-canvas', HTMLCanvasElement), {
     backend: page.requestedBackend(), canvasDepth: true,
-    lighting: { direction: [-.55, .88, .62], ambient: .57 }
+    lighting: {
+      direction: [-.55, .88, .62], ambient: .46,
+      skyColor: [.84, .93, 1.0], groundColor: [.56, .50, .46],
+      rimColor: [1.0, .96, .88], rimStrength: .18
+    }
   })
   const studies = new Map<string, Study>([
     ['headland', { title: 'Headland lighthouse', category: 'Environment',

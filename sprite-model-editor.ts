@@ -55,7 +55,7 @@ export function createPartEditor(root: HTMLDetailsElement, onApply: (source: Art
     for (let i = 0; i < 3; i++) {
       position[i].value = String(part.position[i])
       scale[i].value = String(part.scale[i])
-      rotation[i].value = String((part[angles[i]] ?? 0) * 180 / Math.PI)
+      rotation[i].value = String(Number(((part[angles[i]] ?? 0) * 180 / Math.PI).toFixed(2)))
     }
     frameSize.value = String(editor.getRecipe().frameSize)
     status.textContent = ''

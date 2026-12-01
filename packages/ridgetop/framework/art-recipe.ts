@@ -6,8 +6,8 @@ import { registerKnownShapes } from './testing-runtime.ts'
 import type { BlendMode, Mesh, Quaternion, Vec3 } from './types.ts'
 
 export const artPalette = {
-  ground: '#92b878', leaf: '#43836c', wood: '#96694e', stone: '#889ba7',
-  ink: '#344556', accent: '#eaa555', light: '#ffe4ad', glow: '#82ebd0'
+  ground: '#96be76', leaf: '#3b7e68', wood: '#9c6848', stone: '#8da1ae',
+  ink: '#293849', accent: '#f0a64f', light: '#ffebb8', glow: '#7af0d4'
 }
 export const artShapes = {
   box, prism: chamferedPrism(.16), cylinder: cylinder(7), cone: cylinder(7, 0), octahedron,

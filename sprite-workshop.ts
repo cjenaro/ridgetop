@@ -155,6 +155,13 @@ function display(frame: number) {
   index = frame
   frames.children[index]?.setAttribute('aria-pressed', 'true')
   paintFrame(preview, clip.column + index, clip.row ?? 0)
+  const badge = document.getElementById('stage-badge')
+  if (badge) {
+    const dir = clipSelect.value === 'turntable' ? spriteDirections[index] : undefined
+    badge.textContent = dir
+      ? `Frame ${index + 1} / ${clip.frames} · ${dir[0].toUpperCase() + dir.slice(1)}`
+      : `Frame ${index + 1} / ${clip.frames}`
+  }
 }
 
 function startPlayback(first = 0) {
