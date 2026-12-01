@@ -1,7 +1,7 @@
 import { stepSpring } from './animation.ts'
 import type { SpringConfig, SpringPresetName } from './animation.ts'
 import { readConnectedGamepads } from './input.ts'
-import type { LayoutNode, LayoutRect, LayoutTransition, LayoutTransitionPreset, SafeInsets } from './ui-layout.ts'
+import type { LayoutNode, LayoutRect, LayoutTransition, LayoutTransitionPreset, Padding, SafeInsets } from './ui-layout.ts'
 import { resolveLayout } from './ui-layout.ts'
 import { isTestingActive, isTestingPaused, onTestingPause, recordCanvasUiRegions } from './testing-runtime.ts'
 import type { HudRegion } from './testing-runtime.ts'
@@ -473,6 +473,7 @@ export function createCanvasUi(canvas: HTMLCanvasElement, options: {
   const signal = { signal: controller.signal }
 
   let rects = new Map<string, LayoutRect>()
+  let hitRects = new Map<string, LayoutRect>()
   let nodes: LayoutNode[] = []
   let hoveredId: string | null = null
   let focusedId: string | null = null
@@ -482,7 +483,27 @@ export function createCanvasUi(canvas: HTMLCanvasElement, options: {
     onHold?: (active: boolean) => void
     isSlider?: boolean
     onDragEnd?: () => void
+    scrollRegionId?: string
+    startX?: number
+    startY?: number
+    startScrollX?: number
+    startScrollY?: number
+    isScrolling?: boolean
   }>()
+  interface ScrollRegion {
+    readonly id: string
+    readonly rect: LayoutRect
+    readonly inner: LayoutRect
+    x: number
+    y: number
+    maxX: number
+    maxY: number
+    contentW: number
+    contentH: number
+  }
+  const scrollOffsets = new Map<string, { x: number; y: number }>()
+  let scrollRegions: ScrollRegion[] = []
+  let scrollRegionById = new Map<string, ScrollRegion>()
   let viewportW = 0
   let viewportH = 0
   let lastRatio = 0
@@ -683,6 +704,146 @@ export function createCanvasUi(canvas: HTMLCanvasElement, options: {
     dirty = true
   }
 
+  function padSides(padding: Padding = 0): readonly [number, number, number, number] {
+    if (typeof padding === 'number') return [padding, padding, padding, padding]
+    if (padding.length === 2) return [padding[0], padding[1], padding[0], padding[1]]
+    return padding
+  }
+
+  function innerRectOf(node: LayoutNode, rect: LayoutRect): LayoutRect {
+    const [pt, pr, pb, pl] = padSides(node.style?.padding)
+    return {
+      x: rect.x + pl,
+      y: rect.y + pt,
+      width: Math.max(0, rect.width - pl - pr),
+      height: Math.max(0, rect.height - pt - pb)
+    }
+  }
+
+  function intersectRect(a: LayoutRect, b: LayoutRect): LayoutRect {
+    const x1 = Math.max(a.x, b.x)
+    const y1 = Math.max(a.y, b.y)
+    const x2 = Math.min(a.x + a.width, b.x + b.width)
+    const y2 = Math.min(a.y + a.height, b.y + b.height)
+    return { x: x1, y: y1, width: Math.max(0, x2 - x1), height: Math.max(0, y2 - y1) }
+  }
+
+  function measureContentExtent(
+    node: LayoutNode,
+    rawRects: ReadonlyMap<string, LayoutRect>,
+    out: { maxRight: number; maxBottom: number }
+  ) {
+    for (const child of node.children ?? []) {
+      if (child.hidden) continue
+      const r = child.id ? rawRects.get(child.id) : undefined
+      if (r) {
+        if (r.x + r.width > out.maxRight) out.maxRight = r.x + r.width
+        if (r.y + r.height > out.maxBottom) out.maxBottom = r.y + r.height
+      }
+      if (!r || child.style?.overflow !== 'scroll') {
+        measureContentExtent(child, rawRects, out)
+      }
+    }
+  }
+
+  function computeScrollAndHitRects(
+    node: LayoutNode,
+    rawRects: ReadonlyMap<string, LayoutRect>,
+    clip: LayoutRect | null,
+    offX: number,
+    offY: number,
+    seenScrollIds: Set<string>
+  ) {
+    if (node.hidden) return
+    const raw = node.id ? rawRects.get(node.id) : undefined
+    let nextClip = clip
+    let nextOffX = offX
+    let nextOffY = offY
+
+    if (raw && node.id) {
+      const shifted: LayoutRect = {
+        x: Math.round(raw.x - offX),
+        y: Math.round(raw.y - offY),
+        width: raw.width,
+        height: raw.height
+      }
+      const effective = clip ? intersectRect(shifted, clip) : shifted
+      hitRects.set(node.id, effective)
+
+      const overflow = node.style?.overflow
+      if (overflow === 'hidden' || overflow === 'scroll') {
+        const innerShifted = innerRectOf(node, shifted)
+        nextClip = clip ? intersectRect(innerShifted, clip) : innerShifted
+        if (overflow === 'scroll') {
+          seenScrollIds.add(node.id)
+          const rawInner = innerRectOf(node, raw)
+          const extent = { maxRight: rawInner.x + rawInner.width, maxBottom: rawInner.y + rawInner.height }
+          measureContentExtent(node, rawRects, extent)
+          const contentW = Math.max(rawInner.width, extent.maxRight - rawInner.x)
+          const contentH = Math.max(rawInner.height, extent.maxBottom - rawInner.y)
+          const maxX = Math.max(0, Math.ceil(contentW - rawInner.width))
+          const maxY = Math.max(0, Math.ceil(contentH - rawInner.height))
+          const prev = scrollOffsets.get(node.id) ?? { x: 0, y: 0 }
+          const sx = Math.max(0, Math.min(maxX, prev.x))
+          const sy = Math.max(0, Math.min(maxY, prev.y))
+          scrollOffsets.set(node.id, { x: sx, y: sy })
+          const region: ScrollRegion = {
+            id: node.id,
+            rect: effective,
+            inner: nextClip,
+            x: sx,
+            y: sy,
+            maxX,
+            maxY,
+            contentW,
+            contentH
+          }
+          scrollRegions.push(region)
+          scrollRegionById.set(node.id, region)
+          nextOffX += sx
+          nextOffY += sy
+        }
+      }
+    }
+
+    for (const child of node.children ?? []) {
+      computeScrollAndHitRects(child, rawRects, nextClip, nextOffX, nextOffY, seenScrollIds)
+    }
+  }
+
+  function findScrollRegion(x: number, y: number): ScrollRegion | undefined {
+    for (let i = scrollRegions.length - 1; i >= 0; i--) {
+      const reg = scrollRegions[i]
+      if (reg.maxY <= 0 && reg.maxX <= 0) continue
+      const r = reg.rect
+      if (r.width <= 0 || r.height <= 0) continue
+      if (x >= r.x && x <= r.x + r.width && y >= r.y && y <= r.y + r.height) return reg
+    }
+    return undefined
+  }
+
+  function getScroll(id: string) {
+    const reg = scrollRegionById.get(id)
+    if (reg) return { x: reg.x, y: reg.y, maxX: reg.maxX, maxY: reg.maxY }
+    const saved = scrollOffsets.get(id)
+    return { x: saved?.x ?? 0, y: saved?.y ?? 0, maxX: 0, maxY: 0 }
+  }
+
+  function setScroll(id: string, pos: { x?: number; y?: number }) {
+    const reg = scrollRegionById.get(id)
+    const prev = scrollOffsets.get(id) ?? { x: 0, y: 0 }
+    const rawX = pos.x !== undefined ? pos.x : prev.x
+    const rawY = pos.y !== undefined ? pos.y : prev.y
+    const nextX = reg ? Math.max(0, Math.min(reg.maxX, rawX)) : Math.max(0, rawX)
+    const nextY = reg ? Math.max(0, Math.min(reg.maxY, rawY)) : Math.max(0, rawY)
+    scrollOffsets.set(id, { x: nextX, y: nextY })
+    if (reg) {
+      reg.x = nextX
+      reg.y = nextY
+    }
+    dirty = true
+  }
+
   function interactiveHits(includeDisabled = false, respectScrim = true): CanvasUiHit[] {
     let startIndex = 0
     if (respectScrim) {
@@ -690,7 +851,7 @@ export function createCanvasUi(canvas: HTMLCanvasElement, options: {
         const node = nodes[i]
         const widget = getCanvasWidget(node)
         if (widget?.type === 'panel' && widget.scrim && node.id) {
-          const rect = rects.get(node.id)
+          const rect = hitRects.get(node.id) ?? rects.get(node.id)
           if (rect && rect.width > 0 && rect.height > 0) {
             startIndex = i + 1
             break
@@ -704,7 +865,7 @@ export function createCanvasUi(canvas: HTMLCanvasElement, options: {
       const widget = getCanvasWidget(node)
       if (!node.id || !isInteractive(widget)) continue
       if (!includeDisabled && isDisabled(widget)) continue
-      const rect = rects.get(node.id)
+      const rect = hitRects.get(node.id) ?? rects.get(node.id)
       if (rect && rect.width > 0 && rect.height > 0) hits.push({ id: node.id, rect, widget })
     }
     return hits
@@ -716,7 +877,7 @@ export function createCanvasUi(canvas: HTMLCanvasElement, options: {
       if (!node.id) continue
       const widget = getCanvasWidget(node)
       if (!widget) continue
-      const rect = rects.get(node.id)
+      const rect = hitRects.get(node.id) ?? rects.get(node.id)
       if (!rect || rect.width <= 0 || rect.height <= 0) continue
       if (x < rect.x || x > rect.x + rect.width || y < rect.y || y > rect.y + rect.height) continue
       if (isInteractive(widget)) return isDisabled(widget) ? undefined : { id: node.id, rect, widget }
@@ -731,13 +892,13 @@ export function createCanvasUi(canvas: HTMLCanvasElement, options: {
       if (!node.id) continue
       const widget = getCanvasWidget(node)
       if (!widget) continue
-      const rect = rects.get(node.id)
+      const rect = hitRects.get(node.id) ?? rects.get(node.id)
       if (!rect || rect.width <= 0 || rect.height <= 0) continue
       if (x < rect.x || x > rect.x + rect.width || y < rect.y || y > rect.y + rect.height) continue
       if (isInteractive(widget)) return true
       if (widget.type === 'panel' && (widget.scrim || widget.blocksPointer)) return true
     }
-    return false
+    return Boolean(findScrollRegion(x, y))
   }
 
   function activateHit(hit: CanvasUiHit, direction: 1 | -1 = 1): boolean {
@@ -778,6 +939,10 @@ export function createCanvasUi(canvas: HTMLCanvasElement, options: {
     const entry = activePointers.get(pointerId)
     if (!entry) return
     activePointers.delete(pointerId)
+    if (entry.isScrolling) {
+      dirty = true
+      return
+    }
     if (entry.isSlider) {
       let stillDragging = false
       for (const other of activePointers.values()) {
@@ -792,7 +957,7 @@ export function createCanvasUi(canvas: HTMLCanvasElement, options: {
       dirty = true
       return
     }
-    if (x !== undefined && y !== undefined) {
+    if (entry.id && x !== undefined && y !== undefined) {
       const hit = findHit(x, y)
       if (hit && hit.id === entry.id) activateHit(hit)
     }
@@ -811,20 +976,67 @@ export function createCanvasUi(canvas: HTMLCanvasElement, options: {
     }
   })
 
-  function canvasPoint(event: PointerEvent) {
+  function clientPoint(clientX: number, clientY: number) {
     const box = canvas.getBoundingClientRect()
-    const rawX = event.clientX - box.left
-    const rawY = event.clientY - box.top
+    const rawX = clientX - box.left
+    const rawY = clientY - box.top
     if (box.width > 0 && box.height > 0 && viewportW > 0 && viewportH > 0) {
       return { x: rawX * (viewportW / box.width), y: rawY * (viewportH / box.height) }
     }
     return { x: rawX, y: rawY }
   }
 
+  function canvasPoint(event: PointerEvent) {
+    return clientPoint(event.clientX, event.clientY)
+  }
+
+  canvas.addEventListener('wheel', event => {
+    if (isTestingPaused()) return
+    const { x, y } = clientPoint(event.clientX, event.clientY)
+    const reg = findScrollRegion(x, y)
+    if (!reg) return
+    const prev = scrollOffsets.get(reg.id) ?? { x: reg.x, y: reg.y }
+    const nextX = reg.maxX > 0 ? Math.max(0, Math.min(reg.maxX, prev.x + event.deltaX)) : 0
+    const nextY = reg.maxY > 0 ? Math.max(0, Math.min(reg.maxY, prev.y + event.deltaY)) : 0
+    scrollOffsets.set(reg.id, { x: nextX, y: nextY })
+    reg.x = nextX
+    reg.y = nextY
+    event.preventDefault()
+    event.stopPropagation()
+    dirty = true
+  }, { passive: false, signal: controller.signal })
+
   canvas.addEventListener('pointermove', event => {
     if (isTestingPaused()) return
     const { x, y } = canvasPoint(event)
     const active = activePointers.get(event.pointerId)
+    if (active?.scrollRegionId && active.startX !== undefined && active.startY !== undefined) {
+      const dx = x - active.startX
+      const dy = y - active.startY
+      if (active.isScrolling || Math.hypot(dx, dy) >= 6) {
+        const reg = scrollRegionById.get(active.scrollRegionId)
+        if (reg) {
+          if (!active.isScrolling) {
+            active.isScrolling = true
+            if (active.isHold) {
+              active.isHold = false
+              active.onHold?.(false)
+            }
+            if (hoveredId !== null) {
+              hoveredId = null
+              canvas.style.cursor = ''
+            }
+          }
+          const nextX = reg.maxX > 0 ? Math.max(0, Math.min(reg.maxX, (active.startScrollX ?? 0) - dx)) : 0
+          const nextY = reg.maxY > 0 ? Math.max(0, Math.min(reg.maxY, (active.startScrollY ?? 0) - dy)) : 0
+          scrollOffsets.set(reg.id, { x: nextX, y: nextY })
+          reg.x = nextX
+          reg.y = nextY
+          dirty = true
+          return
+        }
+      }
+    }
     if (active?.isSlider) {
       const hit = interactiveHits(false, false).find(h => h.id === active.id)
       if (hit && hit.widget.type === 'slider') {
@@ -848,10 +1060,25 @@ export function createCanvasUi(canvas: HTMLCanvasElement, options: {
     if (event.button !== 0 && event.pointerType === 'mouse') return
     const { x, y } = canvasPoint(event)
     const hit = findHit(x, y)
-    if (!hit) return
+    const scrollReg = findScrollRegion(x, y)
+    if (!hit && !scrollReg) return
     event.preventDefault()
     event.stopPropagation()
     try { canvas.setPointerCapture?.(event.pointerId) } catch { /* Synthetic or detached pointer events cannot be captured. */ }
+    if (!hit && scrollReg) {
+      activePointers.set(event.pointerId, {
+        id: '',
+        isHold: false,
+        scrollRegionId: scrollReg.id,
+        startX: x,
+        startY: y,
+        startScrollX: scrollReg.x,
+        startScrollY: scrollReg.y,
+        isScrolling: false
+      })
+      return
+    }
+    if (!hit) return
     focusedId = hit.id
     const wasPressed = isPressed(hit.id)
     const holdCb = hit.widget.type === 'button' && typeof hit.widget.onHold === 'function' ? hit.widget.onHold : undefined
@@ -863,7 +1090,17 @@ export function createCanvasUi(canvas: HTMLCanvasElement, options: {
       isHold,
       onHold: holdCb,
       isSlider,
-      onDragEnd: dragEndCb
+      onDragEnd: dragEndCb,
+      ...(scrollReg && !isSlider
+        ? {
+            scrollRegionId: scrollReg.id,
+            startX: x,
+            startY: y,
+            startScrollX: scrollReg.x,
+            startScrollY: scrollReg.y,
+            isScrolling: false
+          }
+        : {})
     })
     if (holdCb && hit.widget.type === 'button') {
       if (!wasPressed) holdCb(true)
@@ -1180,7 +1417,53 @@ export function createCanvasUi(canvas: HTMLCanvasElement, options: {
         ctx.restore()
       }
     }
-    for (const child of node.children ?? []) paintNode(child, activeRects, isGhost)
+    const overflow = node.style?.overflow
+    if ((overflow === 'hidden' || overflow === 'scroll') && rect) {
+      const inner = innerRectOf(node, rect)
+      const scroll = overflow === 'scroll' && node.id ? scrollOffsets.get(node.id) : undefined
+      ctx.save()
+      ctx.beginPath()
+      ctx.rect(inner.x, inner.y, inner.width, inner.height)
+      ctx.clip()
+      if (scroll && (scroll.x || scroll.y)) {
+        ctx.translate(-scroll.x, -scroll.y)
+      }
+      for (const child of node.children ?? []) paintNode(child, activeRects, isGhost)
+      ctx.restore()
+      if (overflow === 'scroll' && node.id && !isGhost) {
+        const reg = scrollRegionById.get(node.id)
+        if (reg && reg.maxY > 1 && inner.height > 12) {
+          const trackX = inner.x + inner.width - 4
+          const trackH = Math.max(8, inner.height - 4)
+          const thumbH = Math.max(18, Math.round(trackH * (inner.height / Math.max(inner.height + 1, reg.contentH))))
+          const ratioY = reg.maxY > 0 ? reg.y / reg.maxY : 0
+          const thumbY = inner.y + 2 + Math.round((trackH - thumbH) * ratioY)
+          ctx.save()
+          ctx.fillStyle = '#94a3b859'
+          ctx.beginPath()
+          ctx.roundRect?.(trackX, thumbY, 3, thumbH, 1.5)
+          if (!ctx.roundRect) ctx.rect(trackX, thumbY, 3, thumbH)
+          ctx.fill()
+          ctx.restore()
+        }
+        if (reg && reg.maxX > 1 && inner.width > 12) {
+          const trackY = inner.y + inner.height - 4
+          const trackW = Math.max(8, inner.width - 4)
+          const thumbW = Math.max(18, Math.round(trackW * (inner.width / Math.max(inner.width + 1, reg.contentW))))
+          const ratioX = reg.maxX > 0 ? reg.x / reg.maxX : 0
+          const thumbX = inner.x + 2 + Math.round((trackW - thumbW) * ratioX)
+          ctx.save()
+          ctx.fillStyle = '#94a3b859'
+          ctx.beginPath()
+          ctx.roundRect?.(thumbX, trackY, thumbW, 3, 1.5)
+          if (!ctx.roundRect) ctx.rect(thumbX, trackY, thumbW, 3)
+          ctx.fill()
+          ctx.restore()
+        }
+      }
+    } else {
+      for (const child of node.children ?? []) paintNode(child, activeRects, isGhost)
+    }
     if (applyEnter) ctx.restore()
   }
 
@@ -1343,6 +1626,14 @@ export function createCanvasUi(canvas: HTMLCanvasElement, options: {
     nodes = []
     collectNodes(tree, nodes)
     rects = resolveLayout(tree, { width: w, height: h }, options.safeArea)
+    hitRects = new Map<string, LayoutRect>()
+    scrollRegions = []
+    scrollRegionById = new Map<string, ScrollRegion>()
+    const seenScrollIds = new Set<string>()
+    computeScrollAndHitRects(tree, rects, null, 0, 0, seenScrollIds)
+    for (const id of Array.from(scrollOffsets.keys())) {
+      if (!seenScrollIds.has(id)) scrollOffsets.delete(id)
+    }
     const enabledIds = new Set(interactiveHits(false, true).map(hit => hit.id))
     if (hoveredId && !enabledIds.has(hoveredId)) {
       hoveredId = null
@@ -1382,7 +1673,7 @@ export function createCanvasUi(canvas: HTMLCanvasElement, options: {
         if (!node.id) continue
         const widget = getCanvasWidget(node)
         if (!widget || (widget.type === 'panel' && widget.scrim)) continue
-        const rect = rects.get(node.id)
+        const rect = hitRects.get(node.id) ?? rects.get(node.id)
         if (!rect || rect.width <= 0 || rect.height <= 0) continue
         const label = 'label' in widget && widget.label
           ? widget.label
@@ -1498,6 +1789,8 @@ export function createCanvasUi(canvas: HTMLCanvasElement, options: {
     exposeGlobal,
     hitTest: findHit,
     blocksPoint,
+    getScroll,
+    setScroll,
     clearHolds,
     get rects(): ReadonlyMap<string, LayoutRect> { return rects },
     get dirty() { return dirty },

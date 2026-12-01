@@ -48,7 +48,7 @@ function createFakeDomEnv(gamepads: unknown = { length: 0 }) {
     const noop = () => {}
     const ctx = {
       save: noop, restore: noop, beginPath: noop, moveTo: noop, lineTo: noop, closePath: noop,
-      rect: noop, roundRect: noop,
+      rect: noop, roundRect: noop, translate: noop,
       fill: noop, stroke: noop, clip: noop, fillRect: noop, clearRect: noop, fillText: noop,
       drawImage: noop, setTransform: noop, measureText: () => ({ width: 10 }),
       fillStyle: '', strokeStyle: '', lineWidth: 1, font: '', textAlign: 'left',
@@ -859,6 +859,71 @@ test('createCanvasUi.exposeGlobal registers __ridgetopUi contract, aliases, extr
     assert.ok(target2.__ridgetopUi)
     ui.dispose()
     assert.equal('__ridgetopUi' in target2, false)
+  } finally {
+    env.restore()
+  }
+})
+
+test('createCanvasUi supports overflow hidden/scroll clipping, wheel, touch drag, and setScroll/getScroll', () => {
+  const env = createFakeDomEnv()
+  try {
+    const canvas = env.createCanvas(400, 200)
+    const ui = createCanvasUi(canvas)
+    const pressed: string[] = []
+
+    const buildTree = () => overlay({ id: 'root', style: { anchor: 'fill' } }, [
+      column({
+        id: 'scroll-box',
+        style: { anchor: 'top-left', width: 200, height: 100, padding: 10, gap: 10, overflow: 'scroll' },
+        widget: { type: 'panel', blocksPointer: true }
+      }, [
+        boxNode({
+          id: 'item-1',
+          style: { height: 50 },
+          widget: { type: 'button', label: 'Item 1', onPress: () => pressed.push('item-1') }
+        }),
+        boxNode({
+          id: 'item-2',
+          style: { height: 50 },
+          widget: { type: 'button', label: 'Item 2', onPress: () => pressed.push('item-2') }
+        }),
+        boxNode({
+          id: 'item-3',
+          style: { height: 50 },
+          widget: { type: 'button', label: 'Item 3', onPress: () => pressed.push('item-3') }
+        })
+      ])
+    ])
+
+    // Inner height = 80 (100 - 20 pad). Content height = 50 + 10 + 50 + 10 + 50 = 170. maxY = 90.
+    ui.render(buildTree(), { width: 400, height: 200, pixelRatio: 1 })
+    assert.deepEqual(ui.getScroll('scroll-box'), { x: 0, y: 0, maxX: 0, maxY: 90 })
+    assert.equal(ui.hitTest(50, 30)?.id, 'item-1')
+    assert.equal(ui.hitTest(50, 150), undefined, 'scrolled-off child outside container clip must not be hittable')
+
+    // Wheel scroll down by 80px brings item-3 into view and scrolls item-1 out of clip
+    canvas.dispatchEvent(Object.assign(new Event('wheel', { cancelable: true }), { clientX: 50, clientY: 50, deltaX: 0, deltaY: 80 }))
+    assert.equal(ui.getScroll('scroll-box').y, 80)
+    ui.render(buildTree(), { width: 400, height: 200, pixelRatio: 1 })
+    assert.equal(ui.hitTest(50, 30)?.id, 'item-2')
+    assert.equal(ui.hitTest(50, 75)?.id, 'item-3')
+
+    // Dragging inside scroll container scrolls without triggering the button underneath
+    canvas.dispatchEvent(Object.assign(new Event('pointerdown'), { button: 0, pointerType: 'touch', pointerId: 3, clientX: 50, clientY: 30 }))
+    canvas.dispatchEvent(Object.assign(new Event('pointermove'), { pointerId: 3, clientX: 50, clientY: 70 }))
+    canvas.dispatchEvent(Object.assign(new Event('pointerup'), { pointerId: 3, clientX: 50, clientY: 70 }))
+    assert.equal(ui.getScroll('scroll-box').y, 40)
+    assert.deepEqual(pressed, [], 'drag-scrolling must not fire child button onPress')
+
+    // Programmatic setScroll clamps to [0, maxY] and tapping item-3 fires onPress
+    ui.setScroll('scroll-box', { y: 999 })
+    assert.equal(ui.getScroll('scroll-box').y, 90)
+    ui.render(buildTree(), { width: 400, height: 200, pixelRatio: 1 })
+    canvas.dispatchEvent(Object.assign(new Event('pointerdown'), { button: 0, pointerType: 'touch', pointerId: 4, clientX: 50, clientY: 70 }))
+    canvas.dispatchEvent(Object.assign(new Event('pointerup'), { pointerId: 4, clientX: 50, clientY: 70 }))
+    assert.deepEqual(pressed, ['item-3'])
+
+    ui.dispose()
   } finally {
     env.restore()
   }

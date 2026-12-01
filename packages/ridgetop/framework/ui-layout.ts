@@ -3,6 +3,7 @@ import type { SpringConfig, SpringPresetName } from './animation.ts'
 export type Align = 'start' | 'center' | 'end' | 'stretch'
 export type Justify = 'start' | 'center' | 'end' | 'between'
 export type Anchor = 'fill' | 'center' | 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right' | 'top' | 'bottom'
+export type Overflow = 'visible' | 'hidden' | 'scroll'
 export type Padding = number | readonly [number, number] | readonly [number, number, number, number]
 export type LayoutTransitionPreset = 'fade' | 'pop' | 'slideUp' | 'slideDown' | 'slideLeft' | 'slideRight'
 
@@ -50,6 +51,7 @@ export interface LayoutStyle {
   anchor?: Anchor
   inset?: number | readonly [number, number]
   respectSafeArea?: boolean
+  overflow?: Overflow
 }
 
 export interface LayoutNode {

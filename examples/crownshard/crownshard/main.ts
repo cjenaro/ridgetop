@@ -4620,7 +4620,9 @@ async function start() {
     const tightTopBar = narrowPhone && testingRightInset > 0
     const compactTopBar = mobile || shortH || (w - topRightInset) < 780
     const focusBtnW = narrowPhone ? 36 : compactTopBar ? 38 : 42
-    const zoomCtrlW = narrowPhone ? 88 : compactTopBar ? 84 : 138
+    const zoomBtnW = shortH ? 34 : 28
+    const zoomPadH = shortH ? 4 : 6
+    const zoomCtrlW = narrowPhone ? 88 : compactTopBar ? (zoomBtnW * 2 + 5 + zoomPadH * 2) : 138
     const codexBtnW = codexUnlocked ? (tightTopBar ? 62 : narrowPhone ? 78 : compactTopBar ? 92 : 108) : 0
     const campBtnW = campUnlocked
       ? (tightTopBar
@@ -7470,6 +7472,8 @@ async function start() {
             onPress: () => {
               audio.unlock()
               camp.selectedCampHeroUid = hero.uid
+              ui.setScroll('camp-inspector-col', { y: 0 })
+              ui.setScroll('camp-skills-col', { y: 0 })
               uiDirty = true
             },
             draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawHeroRosterCard(ctx, rect, {
@@ -7837,14 +7841,13 @@ async function start() {
           : []
 
         if (mobile) {
-          const mobileSkills = is3Star ? skillNodes.slice(0, h >= 760 ? 3 : 2) : skillNodes
           bodyNode = column({ id: 'camp-squad-body', style: { grow: 1, gap: is3Star ? 4 : 5 } }, [
             row({ id: 'camp-roster-row', style: { height: has3StarSquadHero ? 56 : 64, gap: 6 } }, rosterButtons),
             pagerNode,
             ...squadBondsNodes,
             column({
               id: 'camp-inspector-col',
-              style: { grow: 1, gap: is3Star ? 4 : 5, padding: is3Star ? 8 : 9 },
+              style: { grow: 1, gap: is3Star ? 4 : 5, padding: is3Star ? 8 : 9, overflow: 'scroll' },
               widget: { type: 'panel', draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => drawWell(ctx, rect) }
             }, [
               headerNode,
@@ -7854,7 +7857,7 @@ async function start() {
               gearHeaderRow,
               gearRow,
               ...(subSpecPickerNode ? [subSpecPickerNode] : []),
-              ...mobileSkills
+              ...skillNodes
             ])
           ])
         } else if (wide) {
@@ -7898,7 +7901,7 @@ async function start() {
             ]),
             column({
               id: 'camp-skills-col',
-              style: { grow: 0.95, gap: is3Star ? 4 : 5, padding: 10 },
+              style: { grow: 0.95, gap: is3Star ? 4 : 5, padding: 10, overflow: 'scroll' },
               widget: { type: 'panel', draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => drawWell(ctx, rect) }
             }, [
               ...(passiveNode ? [passiveNode] : []),
@@ -7945,16 +7948,17 @@ async function start() {
             ]),
             column({
               id: 'camp-inspector-col',
-              style: { grow: 1, gap: 4, padding: shortH ? 7 : 9 },
+              style: { grow: 1, gap: 4, padding: shortH ? 7 : 9, overflow: 'scroll' },
               widget: { type: 'panel', draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => drawWell(ctx, rect) }
             }, [
               headerNode,
               statsNode,
-              ...(passiveNode && !is3Star ? [passiveNode] : []),
+              ...(passiveNode ? [passiveNode] : []),
               actionsNode,
               gearHeaderRow,
               gearRow,
-              ...(subSpecPickerNode ? [subSpecPickerNode] : skillNodes.slice(0, shortH ? 1 : 2))
+              ...(subSpecPickerNode ? [subSpecPickerNode] : []),
+              ...skillNodes
             ])
           ])
         }
@@ -8970,50 +8974,64 @@ async function start() {
           }
         })] : []),
         // World Map + Quick Deploy bar
-        row({
-          id: 'cp-chapter-bar',
-          style: { width: vp.isPortraitPhone ? 152 : isPhone ? 208 : mobile ? 186 : 344, height: shortH ? 36 : 42, padding: [3, 5], gap: isPhone ? 4 : 6, align: 'center' },
-          widget: {
-            type: 'panel',
-            blocksPointer: true,
-            draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => drawPanel(ctx, rect, { r: RADIUS.lg })
-          }
-        }, [
-          ...(mobile ? [] : [boxNode({
-            id: 'cp-ch-label', style: { grow: 1, height: 34 },
+        ...(() => {
+          const chapterBarH = shortH ? 38 : 42
+          const chapterBarPadV = shortH ? 3 : 4
+          const chapterBarPadH = shortH ? 4 : 5
+          const chapterBtnH = chapterBarH - chapterBarPadV * 2
+          const chapterBarGap = isPhone ? 4 : 6
+          const showChapterLabel = !isPhone
+          const campBattleBtnW = vp.isPortraitPhone ? 68 : isPhone ? 112 : mobile ? 94 : 118
+          const campFightBtnW = vp.isPortraitPhone ? 70 : isPhone ? 78 : mobile ? 76 : 84
+          const chapterBarW = showChapterLabel
+            ? 344
+            : campBattleBtnW + campFightBtnW + chapterBarGap + chapterBarPadH * 2
+          const chapterBtnR = nestedRadius(RADIUS.lg, chapterBarPadH)
+          return [row({
+            id: 'cp-chapter-bar',
+            style: { width: chapterBarW, height: chapterBarH, padding: [chapterBarPadV, chapterBarPadH], gap: chapterBarGap, align: 'center' },
             widget: {
               type: 'panel',
-              draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => drawChapterPicker(ctx, rect, battleLabel, chapterSub)
+              blocksPointer: true,
+              draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => drawPanel(ctx, rect, { r: RADIUS.lg })
             }
-          })]),
-          boxNode({
-            id: 'cs-camp-battle', style: { width: vp.isPortraitPhone ? 68 : isPhone ? 114 : mobile ? 94 : 118, height: 34 },
-            widget: {
-              type: 'button',
-              label: 'World Map',
-              primary: true,
-              onPress: () => { audio.unlock(); openWorldMap() },
-              draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawButton(
-                ctx, rect, vp.isPortraitPhone || mobile ? 'Map' : 'World Map', st, { variant: 'primary', icon: 'map', r: nestedRadius(RADIUS.lg, 4), size: isPhone ? 11.5 : 13 }
-              )
-            }
-          }),
-          boxNode({
-            id: 'cs-camp-quick-fight', style: { width: vp.isPortraitPhone ? 70 : isPhone ? 78 : mobile ? 76 : 84, height: 34 },
-            widget: {
-              type: 'button',
-              label: 'Fight',
-              disabled: !isStageUnlocked(camp, selectedStage),
-              onPress: () => {
-                audio.unlock()
-                openStory(selectedStage.index, pendingEndless)
-              },
-              draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawButton(
-                ctx, rect, 'Fight', st, { variant: 'success', icon: 'sword', r: nestedRadius(RADIUS.lg, 4), size: isPhone ? 11.5 : 12.5 }
-              )
-            }
-          })
-        ])
+          }, [
+            ...(showChapterLabel ? [boxNode({
+              id: 'cp-ch-label', style: { grow: 1, height: chapterBtnH },
+              widget: {
+                type: 'panel',
+                draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => drawChapterPicker(ctx, rect, battleLabel, chapterSub)
+              }
+            })] : []),
+            boxNode({
+              id: 'cs-camp-battle', style: { width: campBattleBtnW, height: chapterBtnH },
+              widget: {
+                type: 'button',
+                label: 'World Map',
+                primary: true,
+                onPress: () => { audio.unlock(); openWorldMap() },
+                draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawButton(
+                  ctx, rect, vp.isPortraitPhone || mobile ? 'Map' : 'World Map', st, { variant: 'primary', icon: 'map', r: chapterBtnR, size: isPhone ? 11.5 : 13 }
+                )
+              }
+            }),
+            boxNode({
+              id: 'cs-camp-quick-fight', style: { width: campFightBtnW, height: chapterBtnH },
+              widget: {
+                type: 'button',
+                label: 'Fight',
+                disabled: !isStageUnlocked(camp, selectedStage),
+                onPress: () => {
+                  audio.unlock()
+                  openStory(selectedStage.index, pendingEndless)
+                },
+                draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawButton(
+                  ctx, rect, 'Fight', st, { variant: 'success', icon: 'sword', r: chapterBtnR, size: isPhone ? 11.5 : 12.5 }
+                )
+              }
+            })
+          ])]
+        })()
       ]),
 
       // Floating Armory Live Stat-Diff & Temper / Reforge Dock above the bottom sheet
@@ -9268,7 +9286,7 @@ async function start() {
           width: sheetW,
           height: sheetH,
           inset: isPhone ? 6 : 12,
-          padding: collapsed ? [10, 12] : shortH && campTab === 'armory' && activeArmoryDiff ? [6, 12, 6, 12] : shortH ? [10, 12, 8, 12] : [16, 14, 12, 14],
+          padding: collapsed ? [10, 12] : shortH && campTab === 'armory' && activeArmoryDiff ? [6, 12, 6, 12] : shortH ? [10, 12, 10, 12] : [14, 14, 14, 14],
           gap: shortH && campTab === 'armory' && activeArmoryDiff ? 4 : shortH ? 6 : 10,
           respectSafeArea: true
         },
