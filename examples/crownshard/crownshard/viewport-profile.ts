@@ -191,6 +191,14 @@ export interface KeyLikeEvent {
   readonly shiftKey?: boolean
 }
 
+function isPointerLikeEvent(ev: Event): ev is Event & PointerLikeEvent {
+  return 'pointerType' in ev && (typeof ev.pointerType === 'string' || ev.pointerType === undefined)
+}
+
+function isKeyLikeEvent(ev: Event): ev is Event & KeyLikeEvent {
+  return 'key' in ev && (typeof ev.key === 'string' || ev.key === undefined)
+}
+
 export interface InputModalityTracker {
   readonly modality: InputModality
   getModality(): InputModality
@@ -256,10 +264,10 @@ export function createInputModalityTracker(initial?: InputModality): InputModali
       return () => {}
     }
     const handlePointer = (ev: Event) => {
-      onPointerEvent(ev as unknown as PointerLikeEvent)
+      if (isPointerLikeEvent(ev)) onPointerEvent(ev)
     }
     const handleKeyDown = (ev: Event) => {
-      onKeyDown(ev as unknown as KeyLikeEvent)
+      if (isKeyLikeEvent(ev)) onKeyDown(ev)
     }
     host.addEventListener('pointerdown', handlePointer, { passive: true, capture: true })
     host.addEventListener('keydown', handleKeyDown, { passive: true, capture: true })
