@@ -73,7 +73,7 @@ import {
   drawTurnOrderPreviewBanner, drawTurnTimelinePreviewOverlay, drawTurnToken, drawUnitCard,
   drawVictoryBackdrop, drawVictoryMasteryAnimated, drawWeatherDetailCard, drawWeatherHudPill, drawWeatherPreviewChip, drawWell, drawWorldMap3DOverlay, drawWorldMapEventNode, drawWorldMapNode,
   COLOR, RADIUS, TIER_COLOR, TYPE, UI_THEME_PALETTE, measureText, nestedRadius,
-  FANFARE_DURATION, drawFanfare
+  FANFARE_DURATION, drawFanfare, drawBattleObjectiveIntro
 } from './ui-art.ts'
 import type { CodexListEntry, FanfareDrawOpts, IconName, ProjectedRegionBanner, StatStripItem } from './ui-art.ts'
 import {
@@ -11204,6 +11204,16 @@ async function start() {
       }
     }
 
+    if (battle.objectiveIntroTimer > 0 && battle.objectiveIntroDuration > 0) {
+      drawBattleObjectiveIntro(ctx, g.width, g.height, {
+        kind: battle.objective.kind,
+        label: battle.objective.label,
+        description: battle.objective.description,
+        remaining: battle.objectiveIntroTimer,
+        duration: battle.objectiveIntroDuration
+      })
+    }
+
     if (battle.bannerTimer > 0 && battle.bannerText) {
       const isNarrowPhone = g.width < 430
       const isPhoneW = g.width < 660
@@ -11213,31 +11223,35 @@ async function start() {
         battle.bannerText.includes('PHASE 2') ||
         battle.bannerText.includes('SOLAR ECLIPSE') ||
         battle.bannerText.startsWith('⚠')
-      const bannerFont = isNarrowPhone ? 11.5 : isPhoneW || isCompactH ? 13 : 15
-      const bh = isNarrowPhone ? 32 : isCompactH ? 32 : 38
-      const bw = Math.min(g.width - 24, Math.max(isNarrowPhone ? 196 : 240, Math.round(battle.bannerText.length * (bannerFont * 0.66) + 36)))
-      const bx = Math.max(12, Math.round((g.width - bw) / 2))
-      const by = isPhoneW ? 176 : isCompactH ? 58 : 92
-      const textY = by + Math.round((bh - bannerFont) * 0.5)
-      g.panel(bx, by, bw, bh, {
-        fill: isBossBanner ? '#4f142e' : '#283863',
-        stroke: isBossBanner ? '#ff70a6' : COLOR.accent,
-        radius: Math.min(14, Math.round(bh * 0.4))
-      })
-      g.text(battle.bannerText, g.width / 2, textY + 1.5, {
-        fill: '#090d1a',
-        size: bannerFont,
-        weight: 900,
-        align: 'center',
-        maxWidth: bw - 20
-      })
-      g.text(battle.bannerText, g.width / 2, textY, {
-        fill: isBossBanner ? '#ffe078' : COLOR.accentHi,
-        size: bannerFont,
-        weight: 900,
-        align: 'center',
-        maxWidth: bw - 20
-      })
+      if (battle.objectiveIntroTimer > 0 && !isBossBanner) {
+        // Avoid overlapping the animated battle-start objective intro card
+      } else {
+        const bannerFont = isNarrowPhone ? 11.5 : isPhoneW || isCompactH ? 13 : 15
+        const bh = isNarrowPhone ? 32 : isCompactH ? 32 : 38
+        const bw = Math.min(g.width - 24, Math.max(isNarrowPhone ? 196 : 240, Math.round(battle.bannerText.length * (bannerFont * 0.66) + 36)))
+        const bx = Math.max(12, Math.round((g.width - bw) / 2))
+        const by = isPhoneW ? 176 : isCompactH ? 58 : 92
+        const textY = by + Math.round((bh - bannerFont) * 0.5)
+        g.panel(bx, by, bw, bh, {
+          fill: isBossBanner ? '#4f142e' : '#283863',
+          stroke: isBossBanner ? '#ff70a6' : COLOR.accent,
+          radius: Math.min(14, Math.round(bh * 0.4))
+        })
+        g.text(battle.bannerText, g.width / 2, textY + 1.5, {
+          fill: '#090d1a',
+          size: bannerFont,
+          weight: 900,
+          align: 'center',
+          maxWidth: bw - 20
+        })
+        g.text(battle.bannerText, g.width / 2, textY, {
+          fill: isBossBanner ? '#ffe078' : COLOR.accentHi,
+          size: bannerFont,
+          weight: 900,
+          align: 'center',
+          maxWidth: bw - 20
+        })
+      }
     }
   }
 
@@ -11784,7 +11798,7 @@ async function start() {
         }
       }
       const animatingHud = Boolean(
-        b && (cameraMoving || hoveredTurnUnitUid !== null || b.floatingNumbers.length > 0 || b.bannerTimer > 0 || b.shake > 0 || b.units.some(u => u.path.length > 0))
+        b && (cameraMoving || hoveredTurnUnitUid !== null || b.floatingNumbers.length > 0 || b.bannerTimer > 0 || b.objectiveIntroTimer > 0 || b.shake > 0 || b.units.some(u => u.path.length > 0))
       )
       const hudKey = screen === 'battle'
         ? `b:${hudRev}:${hoveredTurnUnitUid ?? ''}:${animatingHud ? Math.floor(now / 33) : 0}:${scene.getHoveredCell()?.col ?? -1},${scene.getHoveredCell()?.row ?? -1}`

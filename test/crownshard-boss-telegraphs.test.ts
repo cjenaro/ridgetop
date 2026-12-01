@@ -417,10 +417,11 @@ test('Defeating a boss immediately clears all pending telegraphs owned by that b
   runSingleBossTurn(state, malakor)
   assert.equal(battle.bossTelegraphs.length, 1)
 
-  // Hero finishes off Malakor
+  // Hero finishes off Malakor (Malakor may have stepped back to ranged spacing before telegraphing)
   malakor.hp = 1
   malakor.shield = 0
   hero.atk = 999
+  hero.range = Math.max(hero.range, Math.abs(hero.col - malakor.col) + Math.abs(hero.row - malakor.row))
   hero.acted = false
   hero.moved = true
   battle.phase = 'player'

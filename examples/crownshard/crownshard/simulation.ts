@@ -398,7 +398,7 @@ import {
   STAGE_MUTATOR_IDS, STAGE_MUTATOR_SPECS, STAGE_TIER_SPECS, VENOM_MIST_POISON_STACKS,
   arcaneSurgeApBonuses, baseReplayWeightsForDifficulty, computeChallengeRewards,
   computeIronVanguardShield, computeScaledEnemyStats, cooldownTickStep,
-  getHighestClearedStageTier, getStageMutatorSpec, getStageTierSpec, hasMutator,
+  getHighestClearedStageTier, getStageMutatorSpec, getStageTierSpec, getTierReinforcementArchetypes, hasMutator,
   isEnemyShrouded, isStageDifficultyTier, isStageMutatorId, isTileRevealedInFog,
   isUnitVisibleToPlayer, mutatorDamageMultiplier, mutatorMeleeDrainBonus,
   normalizeStageDifficultyTier, normalizeStageMutators, recordClearedStageTier,
@@ -411,7 +411,7 @@ export {
   STAGE_MUTATOR_IDS, STAGE_MUTATOR_SPECS, STAGE_TIER_SPECS, VENOM_MIST_POISON_STACKS,
   arcaneSurgeApBonuses, baseReplayWeightsForDifficulty, computeChallengeRewards,
   computeIronVanguardShield, computeScaledEnemyStats, cooldownTickStep,
-  getHighestClearedStageTier, getStageMutatorSpec, getStageTierSpec, hasMutator,
+  getHighestClearedStageTier, getStageMutatorSpec, getStageTierSpec, getTierReinforcementArchetypes, hasMutator,
   isEnemyShrouded, isStageDifficultyTier, isStageMutatorId, isTileRevealedInFog,
   isUnitVisibleToPlayer, mutatorDamageMultiplier, mutatorMeleeDrainBonus,
   normalizeStageDifficultyTier, normalizeStageMutators, recordClearedStageTier,
@@ -2590,6 +2590,8 @@ export function restoreBattleState(state: GameState, snapshot: unknown): boolean
     ),
     bannerText: '',
     bannerTimer: 0,
+    objectiveIntroTimer: 0,
+    objectiveIntroDuration: 0,
     shake: 0,
     xpEarnedByHero: valid.xpEarnedByHero ? { ...valid.xpEarnedByHero } : {},
     heroStartLevelByUid: valid.heroStartLevelByUid
@@ -3459,6 +3461,14 @@ export function rotateDeployUnit(state: GameState, unitUid?: string, dir?: Facin
   return true
 }
 
+export const BATTLE_OBJECTIVE_INTRO_DURATION = 2.8
+
+export function dismissBattleObjectiveIntro(state: GameState): void {
+  if (state.battle) {
+    state.battle.objectiveIntroTimer = 0
+  }
+}
+
 /** Lock in pre-battle hero placements and launch Turn 1 preserving exact positions & facings. */
 export function confirmDeployment(state: GameState): boolean {
   const battle = state.battle
@@ -3500,6 +3510,108 @@ export function startStageBattle(
 ): BattleState {
   const stage = CHAPTER_BY_ID[stageId] ?? CHAPTERS[0]
   return startChapterBattle(state, stage.index, endlessWaveOrOptions, options)
+}
+
+function buildTierReinforcementSpawns(
+  chapter: ChapterSpec,
+  cells: readonly (readonly GridCell[])[],
+  cols: number,
+  rows: number,
+  difficultyTier: StageDifficultyTier,
+  endlessWave: number,
+  isWorldEvent: boolean
+): ChapterSpec['enemies'][number][] {
+  if (difficultyTier === 'normal' || endlessWave > 0 || isWorldEvent) return []
+  const extraIds = getTierReinforcementArchetypes(chapter.biome, difficultyTier)
+  if (extraIds.length === 0) return []
+
+  const blocked = new Set<string>()
+  for (const [col, row] of chapter.heroSpawns) blocked.add(`${col},${row}`)
+  if (chapter.deployTiles) {
+    for (const [col, row] of chapter.deployTiles) blocked.add(`${col},${row}`)
+  }
+  for (const e of chapter.enemies) {
+    const fp = ENEMY_SPECS[e.id]?.footprintSize === 2 ? 2 : 1
+    for (let dr = 0; dr < fp; dr++) {
+      for (let dc = 0; dc < fp; dc++) {
+        blocked.add(`${e.col + dc},${e.row + dr}`)
+      }
+    }
+  }
+  if (chapter.objective?.goalTile) {
+    blocked.add(`${chapter.objective.goalTile.col},${chapter.objective.goalTile.row}`)
+  }
+  if (chapter.objective?.protectTile) {
+    blocked.add(`${chapter.objective.protectTile.col},${chapter.objective.protectTile.row}`)
+  }
+  if (chapter.objective?.chestTiles) {
+    for (const c of chapter.objective.chestTiles) blocked.add(`${c.col},${c.row}`)
+  }
+
+  const nonBossScales = chapter.enemies
+    .filter(e => !ENEMY_SPECS[e.id]?.isBoss)
+    .map(e => e.levelScale ?? 1)
+  const avgScale = nonBossScales.length > 0
+    ? Number((nonBossScales.reduce((s, v) => s + v, 0) / nonBossScales.length).toFixed(2))
+    : 1
+
+  const out: ChapterSpec['enemies'][number][] = []
+  const enemyAnchors: { col: number; row: number }[] = chapter.enemies.map(e => ({ col: e.col, row: e.row }))
+
+  for (const enemyId of extraIds) {
+    const spec = ENEMY_SPECS[enemyId]
+    if (!spec) continue
+    let best: { col: number; row: number; score: number } | null = null
+    for (let row = 0; row < rows; row++) {
+      for (let col = 0; col < cols; col++) {
+        const key = `${col},${row}`
+        if (blocked.has(key)) continue
+        const cell = cells[row]?.[col]
+        if (!cell || !cell.walkable) continue
+
+        let minHeroDist = 999
+        for (const [hc, hr] of chapter.heroSpawns) {
+          const d = manhattan(col, row, hc, hr)
+          if (d < minHeroDist) minHeroDist = d
+        }
+        let minEnemyDist = 999
+        for (const ea of enemyAnchors) {
+          const d = manhattan(col, row, ea.col, ea.row)
+          if (d < minEnemyDist) minEnemyDist = d
+        }
+
+        let score = 0
+        if (minHeroDist >= 3) score += 45
+        else if (minHeroDist === 2) score += 10
+        else score -= 60
+
+        if (minEnemyDist >= 1 && minEnemyDist <= 3) {
+          score += 32 - Math.abs(minEnemyDist - 2) * 8
+        } else {
+          score -= Math.abs(minEnemyDist - 2) * 6
+        }
+
+        if (spec.range >= 2) {
+          score += Math.min(8, minHeroDist) * 3
+        } else if (minEnemyDist <= 2) {
+          score += 12
+        }
+
+        if (cell.terrain === 'lava_geyser') score -= 40
+        if (cell.elevation > 0) score += spec.range >= 2 ? 6 : 2
+
+        if (!best || score > best.score) {
+          best = { col, row, score }
+        }
+      }
+    }
+    if (best) {
+      blocked.add(`${best.col},${best.row}`)
+      enemyAnchors.push({ col: best.col, row: best.row })
+      out.push({ id: enemyId, col: best.col, row: best.row, levelScale: avgScale })
+    }
+  }
+  return out
 }
 
 export function startChapterBattle(
@@ -3714,8 +3826,20 @@ function launchBattleInternal(
   }
 
   const waveScale = endlessWave > 0 ? 1 + endlessWave * 0.22 : 1
-  for (let i = 0; i < chapter.enemies.length; i++) {
-    const spawn = chapter.enemies[i]
+  const tierReinforcements = buildTierReinforcementSpawns(
+    chapter,
+    cells,
+    cols,
+    rows,
+    difficultyTier,
+    endlessWave,
+    Boolean(worldEvent)
+  )
+  const allEnemySpawns: readonly ChapterSpec['enemies'][number][] = tierReinforcements.length > 0
+    ? [...chapter.enemies, ...tierReinforcements]
+    : chapter.enemies
+  for (let i = 0; i < allEnemySpawns.length; i++) {
+    const spawn = allEnemySpawns[i]
     const spec = ENEMY_SPECS[spawn.id]
     const scale = (spawn.levelScale ?? 1) * waveScale
     const scaled = computeScaledEnemyStats(
@@ -3789,7 +3913,9 @@ function launchBattleInternal(
   }
 
   const objective = buildBattleObjective(chapter, units, endlessWave)
+  const reinforcementKeys = new Set(tierReinforcements.map(e => `${e.col},${e.row}`))
   const deployTiles = computeDeployTiles(chapter, cells, objective)
+    .filter(t => !reinforcementKeys.has(`${t.col},${t.row}`))
   const useDeploy = Boolean(resolvedOpts?.deployPhase)
   const apBonus = arcaneSurgeApBonuses(mutators)
   const blessingMods = computeEndlessBlessingModifiers(endlessBlessings)
@@ -3865,6 +3991,8 @@ function launchBattleInternal(
     nextLogId: 1,
     bannerText: useDeploy ? 'DEPLOY SQUAD' : stageBannerTitle,
     bannerTimer: 2.1,
+    objectiveIntroTimer: BATTLE_OBJECTIVE_INTRO_DURATION,
+    objectiveIntroDuration: BATTLE_OBJECTIVE_INTRO_DURATION,
     shake: 0,
     xpEarnedByHero: {},
     heroStartLevelByUid: Object.fromEntries(
@@ -9269,6 +9397,31 @@ export function findProvokingTaunters(
   return pool.filter(a => a.alive && a.tauntTurns > 0 && manhattan(enemy.col, enemy.row, a.col, a.row) <= reachRadius)
 }
 
+interface HeroThreatSample {
+  readonly totalThreats: number
+  readonly immediateThreats: number
+  readonly minHeroDist: number
+}
+
+function sampleHeroThreatsAtTile(
+  allies: readonly BattleUnit[],
+  col: number,
+  row: number
+): HeroThreatSample {
+  let totalThreats = 0
+  let immediateThreats = 0
+  let minHeroDist = 999
+  for (const a of allies) {
+    if (!a.alive) continue
+    const d = manhattan(a.col, a.row, col, row)
+    if (d < minHeroDist) minHeroDist = d
+    const heroMove = a.stunTurns > 0 ? 0 : Math.max(1, a.move - (a.slowTurns > 0 ? 1 : 0))
+    if (d <= heroMove + a.range) totalThreats += 1
+    if (d <= a.range) immediateThreats += 1
+  }
+  return { totalThreats, immediateThreats, minHeroDist }
+}
+
 function chooseEnemyTarget(
   battle: BattleState,
   enemy: BattleUnit,
@@ -9303,6 +9456,7 @@ function chooseEnemyTarget(
   const pool = requireInRangeNow ? allies.filter(canHitNow) : allies.slice()
   if (pool.length === 0) return { target: null, provoked: false }
   const exploitsChill = enemy.enemyId === 'ice_wraith' || enemy.enemyId === 'frost_jarl'
+  const prefersLowHpInRange = ai === 'ranged' || ai === 'support' || (ai === 'boss' && enemy.range >= 3)
   const picked = pool.sort((a, b) => {
     const da = distanceBetweenUnits(enemy, a)
     const db = distanceBetweenUnits(enemy, b)
@@ -9311,7 +9465,7 @@ function chooseEnemyTarget(
       const bSlow = b.slowTurns > 0 ? 1 : 0
       if (aSlow !== bSlow) return bSlow - aSlow
     }
-    if (ai === 'ranged' && da <= enemy.range && db <= enemy.range) return a.hp - b.hp
+    if (prefersLowHpInRange && da <= enemy.range && db <= enemy.range) return a.hp - b.hp
     return da - db
   })[0]
   return { target: picked ?? null, provoked: false }
@@ -9399,13 +9553,159 @@ function executeEnemyUnitTurn(state: GameState, enemy: BattleUnit): void {
     return
   }
 
-  // Move if not already in ideal range or LoS is blocked (or if an unprovoked melee foe can breach a Defend objective!)
+  // Tactical positioning: objective awareness (Assassinate VIP/Escorts, Defend breach, Seize guard),
+  // range discipline (ranged/support/caster bosses), and hero threat exposure.
   const defendTile = !provoked && battle.objective.kind === 'defend' ? battle.objective.protectTile : undefined
+  const seizeTile = !provoked && battle.objective.kind === 'seize' && !battle.objective.seized ? battle.objective.goalTile : undefined
+  const isAssassinateVip = battle.objective.kind === 'assassinate' && battle.objective.targetEnemyUid === enemy.uid
+  const livingEnemyAllies = battle.units.filter(u => u.alive && u.team === 'enemy' && u.uid !== enemy.uid)
+  const vipCautious = isAssassinateVip && livingEnemyAllies.length > 0 && !provoked
+  const assassinateVip = !isAssassinateVip && !provoked && battle.objective.kind === 'assassinate' && battle.objective.targetEnemyUid
+    ? battle.units.find(u => u.uid === battle.objective.targetEnemyUid && u.alive) ?? null
+    : null
+  const isKitingRole = spec.ai === 'ranged' || spec.ai === 'support' || (spec.ai === 'boss' && enemy.range >= 3)
+
+  let frontlineHeroDist = 0
+  if (vipCautious) {
+    frontlineHeroDist = 999
+    for (const e of livingEnemyAllies) {
+      const d = sampleHeroThreatsAtTile(allies, e.col, e.row).minHeroDist
+      if (d < frontlineHeroDist) frontlineHeroDist = d
+    }
+  }
+  const vipToHeroDist = assassinateVip ? sampleHeroThreatsAtTile(allies, assassinateVip.col, assassinateVip.row).minHeroDist : 0
+  let heroDistToSeize = 999
+  if (seizeTile) {
+    for (const a of allies) {
+      const d = manhattan(a.col, a.row, seizeTile.col, seizeTile.row)
+      if (d < heroDistToSeize) heroDistToSeize = d
+    }
+  }
+
+  const scoreCandidateTile = (col: number, row: number): { score: number; canHit: boolean; isObjectiveBreach: boolean; threat: HeroThreatSample } => {
+    const d = manhattan(col, row, target.col, target.row)
+    const elev = cellHeightAt(battle, col, row)
+    const tileEffRange = effectiveAttackRange(battle, col, row, target.col, target.row, enemy.range)
+    const tileLoS = enemy.isBoss || hasLineOfSight(battle, col, row, target.col, target.row, false)
+    const canHit = d <= tileEffRange && tileLoS
+    const tileCell = battle.cells[row][col]
+    const threat = sampleHeroThreatsAtTile(allies, col, row)
+
+    let score: number
+    if (isKitingRole) {
+      const preferredDist = Math.max(2, enemy.range)
+      if (canHit && d >= 2) {
+        score = 52 - Math.abs(d - preferredDist) * 3 + elev * 8 + terrainDefBonus(tileCell.terrain) * 3
+      } else if (canHit && d === 1) {
+        score = 18 + elev * 4 + terrainDefBonus(tileCell.terrain) * 2
+      } else {
+        score = -Math.abs(d - preferredDist) * 10 + elev * 4 + terrainDefBonus(tileCell.terrain) * 2
+      }
+      if (tileCell.terrain === 'tall_grass') score += 4
+      if (tileCell.terrain === 'lava_geyser' && tileCell.geyserActive) score -= 28
+      if (spec.ai === 'support' && livingEnemyAllies.length > 0) {
+        const nearAlly = livingEnemyAllies.some(u => manhattan(col, row, u.col, u.row) <= enemy.range)
+        if (nearAlly) score += 12
+      }
+    } else {
+      score = -d * 10 + elev * 5 + terrainDefBonus(tileCell.terrain) * 3
+      if (tileCell.terrain === 'tall_grass') score += 4
+      if (tileCell.terrain === 'lava_geyser' && tileCell.geyserActive) score -= 28
+      if (canHit) {
+        score += 14
+        if (spec.ai === 'boss' && enemy.range === 2 && d === 2) score += 12
+        const arc = computeAttackArc(col, row, target.col, target.row, target.facing)
+        if (arc === 'back') score += 18
+        else if (arc === 'flank') score += 9
+      }
+    }
+
+    // Hero threat / exposure awareness weighted by tactical role
+    if (vipCautious) {
+      score -= threat.totalThreats * 22 + threat.immediateThreats * 18
+    } else if (spec.ai === 'support') {
+      score -= threat.totalThreats * 14 + threat.immediateThreats * 14
+    } else if (spec.ai === 'ranged') {
+      score -= threat.totalThreats * 10 + threat.immediateThreats * 12
+    } else if (spec.ai === 'boss' && enemy.range >= 3) {
+      score -= threat.totalThreats * 8 + threat.immediateThreats * 10
+    } else if (spec.ai === 'boss') {
+      score -= threat.totalThreats * 4 + threat.immediateThreats * 4
+    } else {
+      score -= Math.max(0, threat.totalThreats - 1) * 3
+    }
+
+    // Assassinate VIP: stay behind living escorts rather than charging out in front
+    if (vipCautious) {
+      if (threat.minHeroDist <= frontlineHeroDist) {
+        score -= 46 + (frontlineHeroDist - threat.minHeroDist) * 16
+      } else {
+        score += 22
+      }
+      let nearestEscortDist = 999
+      for (const e of livingEnemyAllies) {
+        const d = manhattan(col, row, e.col, e.row)
+        if (d < nearestEscortDist) nearestEscortDist = d
+      }
+      if (nearestEscortDist > 4) {
+        score -= (nearestEscortDist - 4) * 8
+      }
+      if (canHit && threat.totalThreats <= 1) {
+        score += 18
+      }
+    }
+
+    // Assassinate Escorts: screen and interpose between the VIP and approaching heroes
+    if (assassinateVip && !isKitingRole) {
+      const distToVip = manhattan(col, row, assassinateVip.col, assassinateVip.row)
+      if (threat.minHeroDist < vipToHeroDist && distToVip <= Math.max(4, vipToHeroDist)) {
+        score += 16
+      }
+      if (threat.minHeroDist + distToVip <= vipToHeroDist + 2) {
+        score += 10
+      }
+      if (vipToHeroDist <= 5 && distToVip > 5) {
+        score -= 8
+      }
+    }
+
+    // Defend objective: melee foes push to breach the protect tile
+    const isObjectiveBreach = Boolean(defendTile && spec.ai === 'melee' && col === defendTile.col && row === defendTile.row)
+    if (defendTile && spec.ai === 'melee') {
+      if (isObjectiveBreach) {
+        score += 240
+      } else {
+        score -= manhattan(col, row, defendTile.col, defendTile.row) * 4
+      }
+    }
+
+    // Seize objective: defenders hold/contest the goal tile rather than abandoning it
+    if (seizeTile) {
+      const distToGoal = manhattan(col, row, seizeTile.col, seizeTile.row)
+      if (distToGoal === 0) {
+        score += 48
+      } else if (distToGoal <= 2 && heroDistToSeize <= 6) {
+        score += 28 - distToGoal * 6
+      }
+      if (distToGoal > 2) {
+        score -= (distToGoal - 2) * 8
+      }
+    }
+
+    return { score, canHit, isObjectiveBreach, threat }
+  }
+
   const originNow = closestFootprintCell(target.col, target.row, enemy)
   const distNow = manhattan(originNow.col, originNow.row, target.col, target.row)
   const effRangeNow = effectiveAttackRange(battle, originNow.col, originNow.row, target.col, target.row, enemy.range)
   const hasLoSNow = enemy.isBoss || hasLineOfSight(battle, originNow.col, originNow.row, target.col, target.row, false)
-  const wantMove = distNow > effRangeNow || !hasLoSNow || (spec.ai === 'ranged' && distNow === 1) ||
+  const stayEval = scoreCandidateTile(enemy.col, enemy.row)
+  const vipExposedNow = vipCautious && (
+    stayEval.threat.totalThreats >= 2 ||
+    stayEval.threat.minHeroDist <= frontlineHeroDist ||
+    (enemy.range >= 2 && distNow === 1)
+  )
+  const wantMove = distNow > effRangeNow || !hasLoSNow || (isKitingRole && distNow === 1) || vipExposedNow ||
     Boolean(defendTile && spec.ai === 'melee' && !unitAt(battle, defendTile.col, defendTile.row))
   if (wantMove) {
     const moveOptions = computeMoveTiles(battle, enemy)
@@ -9414,38 +9714,14 @@ function executeEnemyUnitTurn(state: GameState, enemy: BattleUnit): void {
     let bestOaLethal = false
     let bestScore = -9999
     for (const tile of moveOptions) {
-      const d = manhattan(tile.col, tile.row, target.col, target.row)
-      const elev = cellHeightAt(battle, tile.col, tile.row)
-      const tileEffRange = effectiveAttackRange(battle, tile.col, tile.row, target.col, target.row, enemy.range)
-      const tileLoS = hasLineOfSight(battle, tile.col, tile.row, target.col, target.row, false)
-      const canHit = d <= tileEffRange && tileLoS
-      const tileCell = battle.cells[tile.row][tile.col]
-      let score = -d * 10 + elev * 5 + terrainDefBonus(tileCell.terrain) * 3
-      if (tileCell.terrain === 'tall_grass') score += 4
-      if (tileCell.terrain === 'lava_geyser' && tileCell.geyserActive) score -= 28
-      if (canHit) {
-        score += 14
-        const arc = computeAttackArc(tile.col, tile.row, target.col, target.row, target.facing)
-        if (arc === 'back') score += 18
-        else if (arc === 'flank') score += 9
-      }
-      const isObjectiveBreach = Boolean(defendTile && spec.ai === 'melee' && tile.col === defendTile.col && tile.row === defendTile.row)
-      if (defendTile && spec.ai === 'melee') {
-        if (isObjectiveBreach) {
-          score += 240
-        } else {
-          score -= manhattan(tile.col, tile.row, defendTile.col, defendTile.row) * 4
-        }
-      }
-      if (spec.ai === 'ranged') {
-        score = canHit && d >= 2 ? 50 - d * 2 + elev * 10 : -Math.abs(d - enemy.range) * 10 + elev * 4
-      }
+      const evalRes = scoreCandidateTile(tile.col, tile.row)
+      let score = evalRes.score
       const candidatePath = findGridPath(battle, enemy, tile.col, tile.row)
       const oaPreview = previewPathOpportunityAttacks(battle, enemy, candidatePath)
       if (oaPreview.triggers.length > 0) {
         const estDmg = Math.max(4, Math.round(enemy.atk * 1.15 - target.def * 0.72))
-        const isLethalTarget = canHit && target.hp + target.shield <= estDmg
-        score -= computeAiOpportunityPenalty(oaPreview, isLethalTarget, isObjectiveBreach)
+        const isLethalTarget = evalRes.canHit && target.hp + target.shield <= estDmg
+        score -= computeAiOpportunityPenalty(oaPreview, isLethalTarget, evalRes.isObjectiveBreach)
       }
       if (score > bestScore) {
         bestScore = score
@@ -9454,8 +9730,12 @@ function executeEnemyUnitTurn(state: GameState, enemy: BattleUnit): void {
         bestOaLethal = oaPreview.lethal
       }
     }
-    const safeRangedRetreat = spec.ai === 'ranged' && distNow === 1 && !(hasLoSNow && bestOaLethal)
-    const shouldTakeTile = bestTile && (
+    const canHoldGround = vipCautious ||
+      spec.ai === 'support' ||
+      Boolean(seizeTile && manhattan(enemy.col, enemy.row, seizeTile.col, seizeTile.row) <= 2)
+    const betterThanStaying = !canHoldGround || bestScore > stayEval.score + 2
+    const safeRangedRetreat = (isKitingRole || vipExposedNow) && (distNow === 1 || vipExposedNow) && !(hasLoSNow && bestOaLethal) && bestScore > stayEval.score + 2
+    const shouldTakeTile = bestTile && betterThanStaying && (
       distNow > effRangeNow || !hasLoSNow || safeRangedRetreat ||
       Boolean(defendTile && bestTile.col === defendTile.col && bestTile.row === defendTile.row)
     )
@@ -9998,6 +10278,7 @@ export function stepGame(state: GameState, dt: number): void {
   const battleDt = scaleBattleDt(safeDt, speed)
 
   if (battle.bannerTimer > 0) battle.bannerTimer = Math.max(0, battle.bannerTimer - battleDt)
+  if (battle.objectiveIntroTimer > 0) battle.objectiveIntroTimer = Math.max(0, battle.objectiveIntroTimer - safeDt)
   if (battle.shake > 0) battle.shake = Math.max(0, battle.shake - battleDt * 1.8)
   stepBattleBanter(battle, safeDt)
 

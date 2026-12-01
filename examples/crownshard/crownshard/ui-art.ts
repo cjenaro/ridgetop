@@ -1838,6 +1838,218 @@ export function drawObjectiveBadge(
   })
 }
 
+export interface BattleObjectiveIntroInfo {
+  readonly kind: 'rout' | 'assassinate' | 'defend' | 'seize'
+  readonly label: string
+  readonly description: string
+  readonly remaining: number
+  readonly duration: number
+}
+
+/**
+ * Animated battle-start mission objective banner that slides/scales in,
+ * sweeps a subtle highlight, and auto-dismisses smoothly without blocking input.
+ */
+export function drawBattleObjectiveIntro(
+  ctx: CanvasRenderingContext2D,
+  viewWidth: number,
+  viewHeight: number,
+  info: BattleObjectiveIntroInfo
+) {
+  if (info.remaining <= 0 || info.duration <= 0) return
+  const duration = Math.max(0.6, info.duration)
+  const remaining = Math.max(0, Math.min(duration, info.remaining))
+  const elapsed = duration - remaining
+  const progress = Math.max(0, Math.min(1, remaining / duration))
+
+  const enterDur = 0.36
+  const exitDur = 0.5
+  let alpha = 1
+  let yOffset = 0
+  let scale = 1
+  let ruleExpand = 1
+
+  if (elapsed < enterDur) {
+    const p = elapsed / enterDur
+    const ease = 1 - Math.pow(1 - p, 3)
+    alpha = ease
+    yOffset = (1 - ease) * -22
+    scale = 0.93 + 0.07 * ease
+    ruleExpand = ease
+  } else if (remaining < exitDur) {
+    const p = 1 - remaining / exitDur
+    const ease = p * p
+    alpha = Math.max(0, 1 - ease)
+    yOffset = -14 * ease
+    scale = 1 - 0.03 * ease
+    ruleExpand = Math.max(0, 1 - ease)
+  }
+
+  if (alpha <= 0.01) return
+
+  const accent = info.kind === 'assassinate'
+    ? '#ff6b78'
+    : info.kind === 'defend'
+      ? '#5eeeff'
+      : info.kind === 'seize'
+        ? COLOR.accentHi
+        : '#8de8b0'
+  const accentSoft = info.kind === 'assassinate'
+    ? '#ffd3d8'
+    : info.kind === 'defend'
+      ? '#cff8ff'
+      : info.kind === 'seize'
+        ? '#fff0c4'
+        : '#d7ffe8'
+  const fillTop = info.kind === 'assassinate'
+    ? '#421729'
+    : info.kind === 'defend'
+      ? '#14364a'
+      : info.kind === 'seize'
+        ? '#423115'
+        : '#18362e'
+  const fillBot = info.kind === 'assassinate'
+    ? '#1f0b15'
+    : info.kind === 'defend'
+      ? '#0c1c2e'
+      : info.kind === 'seize'
+        ? '#1f170b'
+        : '#0d1c1d'
+  const kindTag = info.kind === 'assassinate'
+    ? 'ASSASSINATE'
+    : info.kind === 'defend'
+      ? 'DEFEND'
+      : info.kind === 'seize'
+        ? 'SEIZE'
+        : 'ROUT'
+  const iconName: IconName = info.kind === 'assassinate'
+    ? 'target'
+    : info.kind === 'defend'
+      ? 'shield'
+      : info.kind === 'seize'
+        ? 'flag'
+        : 'sword'
+
+  const isNarrow = viewWidth < 460
+  const isCompactH = viewHeight < 480
+  const cardW = Math.min(viewWidth - 28, isNarrow ? 310 : 410)
+  const cardH = isNarrow || isCompactH ? 74 : 84
+  const cx = viewWidth * 0.5
+  const baseY = isCompactH ? 54 : isNarrow ? 156 : 104
+  const cy = baseY + cardH * 0.5 + yOffset
+
+  ctx.save()
+  ctx.globalAlpha = alpha
+  ctx.translate(cx, cy)
+  ctx.scale(scale, scale)
+
+  // Soft outer aura behind the mission card
+  const auraGrad = ctx.createRadialGradient(0, 0, cardH * 0.2, 0, 0, cardW * 0.62)
+  auraGrad.addColorStop(0, `${accent}30`)
+  auraGrad.addColorStop(1, `${accent}00`)
+  ctx.fillStyle = auraGrad
+  ctx.fillRect(-cardW * 0.65, -cardH * 0.85, cardW * 1.3, cardH * 1.7)
+
+  // Expanding decorative side rule lines
+  const ruleLen = Math.round((isNarrow ? 24 : 56) * ruleExpand)
+  if (ruleLen > 4) {
+    ctx.strokeStyle = `${accent}aa`
+    ctx.lineWidth = 2
+    ctx.beginPath()
+    ctx.moveTo(-cardW * 0.5 - 8, 0)
+    ctx.lineTo(-cardW * 0.5 - 8 - ruleLen, 0)
+    ctx.moveTo(cardW * 0.5 + 8, 0)
+    ctx.lineTo(cardW * 0.5 + 8 + ruleLen, 0)
+    ctx.stroke()
+  }
+
+  const rect: LayoutRect = { x: -cardW * 0.5, y: -cardH * 0.5, width: cardW, height: cardH }
+  drawSurface(ctx, rect, { r: RADIUS.lg, lipH: 4, fill: fillTop, fillBot })
+
+  // Crisp accent border + diagonal sheen sweep clipped to the card
+  ctx.save()
+  rr(ctx, rect.x, rect.y, rect.width, rect.height - 4, RADIUS.lg)
+  ctx.clip()
+
+  const sheenWindow = Math.max(0.2, duration - enterDur - exitDur)
+  const sheenP = (elapsed - enterDur * 0.5) / (sheenWindow * 0.85)
+  if (sheenP >= -0.2 && sheenP <= 1.2) {
+    const sx = rect.x + sheenP * (rect.width + 120) - 60
+    const sheenGrad = ctx.createLinearGradient(sx - 44, rect.y, sx + 44, rect.y + rect.height)
+    sheenGrad.addColorStop(0, 'rgba(255,255,255,0)')
+    sheenGrad.addColorStop(0.5, 'rgba(255,255,255,0.14)')
+    sheenGrad.addColorStop(1, 'rgba(255,255,255,0)')
+    ctx.fillStyle = sheenGrad
+    ctx.fillRect(rect.x, rect.y, rect.width, rect.height)
+  }
+
+  // Auto-dismiss progress strip along the bottom edge
+  const barH = 3
+  const barY = rect.y + rect.height - 4 - barH
+  ctx.fillStyle = 'rgba(0,0,0,0.35)'
+  ctx.fillRect(rect.x, barY, rect.width, barH)
+  ctx.fillStyle = accent
+  ctx.fillRect(rect.x, barY, Math.max(0, rect.width * progress), barH)
+  ctx.restore()
+
+  // Accent rim stroke
+  ctx.save()
+  rr(ctx, rect.x + 0.75, rect.y + 0.75, rect.width - 1.5, rect.height - 5.5, RADIUS.lg - 0.5)
+  ctx.strokeStyle = `${accent}cc`
+  ctx.lineWidth = 1.6
+  ctx.stroke()
+  ctx.restore()
+
+  // Left objective medallion
+  const iconR = isNarrow ? 17 : 20
+  const iconX = rect.x + iconR + 14
+  const iconY = -2
+  const pulse = 1 + Math.sin(elapsed * 6.5) * 0.05
+  ctx.save()
+  ctx.beginPath()
+  ctx.arc(iconX, iconY, iconR * pulse, 0, Math.PI * 2)
+  ctx.fillStyle = COLOR.wellDeep
+  ctx.fill()
+  ctx.strokeStyle = accent
+  ctx.lineWidth = 2.2
+  ctx.stroke()
+  drawIcon(ctx, iconName, iconX, iconY, iconR * 1.15, accent)
+  ctx.restore()
+
+  // Text stack: Eyebrow -> Headline -> Description
+  const textX = iconX + iconR + 12
+  const textMaxW = Math.max(80, rect.x + rect.width - textX - 14)
+
+  drawText(ctx, `OBJECTIVE · ${kindTag}`, textX, rect.y + (isNarrow ? 16 : 18), {
+    size: isNarrow ? 9.5 : 10.5,
+    weight: 900,
+    color: accent,
+    maxW: textMaxW,
+    display: true
+  })
+
+  drawText(ctx, info.label, textX, rect.y + (isNarrow ? 36 : 41), {
+    size: isNarrow ? 14 : 16.5,
+    weight: 900,
+    color: '#ffffff',
+    maxW: textMaxW,
+    display: true,
+    stroke: true,
+    strokeWidth: 2.5
+  })
+
+  if (info.description) {
+    drawText(ctx, info.description, textX, rect.y + (isNarrow ? 55 : 62), {
+      size: isNarrow ? 10 : 11,
+      weight: 700,
+      color: accentSoft,
+      maxW: textMaxW
+    })
+  }
+
+  ctx.restore()
+}
+
 /** Compact top-left battle HUD bar displaying active Heroic/Mythic tier and stage mutator badges. */
 export function drawChallengeHudBadges(
   ctx: CanvasRenderingContext2D,
@@ -1918,7 +2130,8 @@ export function drawStageTierSegment(
   const cy = y + (h - 3) / 2
   const clearedThis = Boolean(opts.clearedUpTo && stageTierRank(opts.clearedUpTo) >= spec.rank && tier !== 'normal')
   const titleText = spec.label
-  const subText = tier === 'normal' ? '1.0x' : `+${spec.goldBonusPct}%g`
+  const foeTag = spec.extraEnemies > 0 ? `+${spec.extraEnemies} Foe${spec.extraEnemies > 1 ? 's' : ''} · ` : ''
+  const subText = tier === 'normal' ? '1.0x' : `${foeTag}+${spec.goldBonusPct}%g`
 
   drawText(ctx, titleText, x + w / 2, opts.compact ? cy - 3.5 : cy - 5, {
     size: opts.compact ? 10 : 11,

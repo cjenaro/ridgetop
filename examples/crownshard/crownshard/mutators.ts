@@ -1,8 +1,10 @@
 import type {
   BattleState,
   BattleUnit,
+  BiomeId,
   CampaignState,
   DifficultyLevel,
+  EnemyArchetypeId,
   Rarity,
   StageDifficultyTier,
   StageMutatorId
@@ -38,6 +40,7 @@ export interface StageTierSpec {
   readonly atkMul: number
   readonly defBonus: number
   readonly speedBonus: number
+  readonly extraEnemies: number
   readonly recommendedPowerMul: number
   readonly goldBonusPct: number
   readonly bonusDust: number
@@ -97,6 +100,7 @@ export const STAGE_TIER_SPECS: Readonly<Record<StageDifficultyTier, StageTierSpe
     atkMul: 1.0,
     defBonus: 0,
     speedBonus: 0,
+    extraEnemies: 0,
     recommendedPowerMul: 1.0,
     goldBonusPct: 0,
     bonusDust: 0,
@@ -115,6 +119,7 @@ export const STAGE_TIER_SPECS: Readonly<Record<StageDifficultyTier, StageTierSpe
     atkMul: 1.20,
     defBonus: 2,
     speedBonus: 1,
+    extraEnemies: 1,
     recommendedPowerMul: 1.32,
     goldBonusPct: 60,
     bonusDust: 12,
@@ -133,6 +138,7 @@ export const STAGE_TIER_SPECS: Readonly<Record<StageDifficultyTier, StageTierSpe
     atkMul: 1.38,
     defBonus: 4,
     speedBonus: 2,
+    extraEnemies: 2,
     recommendedPowerMul: 1.72,
     goldBonusPct: 135,
     bonusDust: 28,
@@ -244,6 +250,32 @@ export function getStageTierSpec(tier: StageDifficultyTier): StageTierSpec {
 
 export function getStageMutatorSpec(id: StageMutatorId): StageMutatorSpec {
   return STAGE_MUTATOR_SPECS[id]
+}
+
+const BIOME_TIER_REINFORCEMENTS: Readonly<Record<BiomeId, readonly [EnemyArchetypeId, EnemyArchetypeId]>> = {
+  meadow: ['bone_archer', 'orc_brute'],
+  river: ['bog_shaman', 'river_troll'],
+  crypt: ['bone_necromancer', 'crypt_knight'],
+  frost: ['ice_wraith', 'frost_golem'],
+  volcano: ['ember_pyromancer', 'orc_brute'],
+  throne: ['bone_necromancer', 'crypt_knight'],
+  dunes: ['ember_pyromancer', 'crypt_knight'],
+  aether: ['ice_wraith', 'abyssal_sentinel'],
+  expanse: ['bone_necromancer', 'abyssal_sentinel']
+}
+
+/**
+ * Deterministic biome-appropriate extra enemies added to a stage roster on higher difficulty tiers:
+ * Normal -> 0, Veteran -> +1 ranged/support threat, Mythic -> +2 (ranged/support + frontline bruiser).
+ */
+export function getTierReinforcementArchetypes(
+  biome: BiomeId,
+  tier: StageDifficultyTier
+): EnemyArchetypeId[] {
+  const count = STAGE_TIER_SPECS[tier].extraEnemies
+  if (count <= 0) return []
+  const pair = BIOME_TIER_REINFORCEMENTS[biome] ?? BIOME_TIER_REINFORCEMENTS.meadow
+  return pair.slice(0, count)
 }
 
 /**

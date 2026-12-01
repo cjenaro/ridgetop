@@ -1312,6 +1312,8 @@ export interface BattleState {
   nextLogId: number
   bannerText: string
   bannerTimer: number
+  objectiveIntroTimer: number
+  objectiveIntroDuration: number
   shake: number
   xpEarnedByHero: Record<string, number>
   heroStartLevelByUid: Record<string, number>

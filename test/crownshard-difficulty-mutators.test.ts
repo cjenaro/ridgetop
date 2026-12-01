@@ -172,8 +172,8 @@ test('enemy scaling: Veteran and Mythic apply exact HP, ATK, DEF, SPD scaling vs
   const mythicEnemies = mythicBattle.units.filter(u => u.team === 'enemy')
 
   assert.equal(normalEnemies.length, chapter.enemies.length)
-  assert.equal(vetEnemies.length, chapter.enemies.length)
-  assert.equal(mythicEnemies.length, chapter.enemies.length)
+  assert.equal(vetEnemies.length, chapter.enemies.length + STAGE_TIER_SPECS.veteran.extraEnemies)
+  assert.equal(mythicEnemies.length, chapter.enemies.length + STAGE_TIER_SPECS.mythic.extraEnemies)
 
   for (let i = 0; i < chapter.enemies.length; i++) {
     const spawn = chapter.enemies[i]
