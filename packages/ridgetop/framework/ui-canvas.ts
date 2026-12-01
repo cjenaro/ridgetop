@@ -567,7 +567,7 @@ export function createCanvasUi(canvas: HTMLCanvasElement, options: {
   }
 
   function reconcileTransitions(tree: LayoutNode, currentRects: ReadonlyMap<string, LayoutRect>, dtOverride?: number) {
-    const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
+    const now = performance.now()
     const rawDt = dtOverride !== undefined ? dtOverride : (lastTransitionNow === null ? 1 / 60 : (now - lastTransitionNow) / 1000)
     lastTransitionNow = now
     const dt = Math.max(0.001, Math.min(0.05, Number.isFinite(rawDt) ? rawDt : 1 / 60))
@@ -578,7 +578,8 @@ export function createCanvasUi(canvas: HTMLCanvasElement, options: {
 
     // Enter or update present keyed nodes
     for (const [id, node] of present) {
-      const config = node.transition!
+      const config = node.transition
+      if (!config) continue
       const subRects = new Map<string, LayoutRect>()
       snapshotSubtreeRects(node, currentRects, subRects)
       const existing = transitions.get(id)
@@ -881,7 +882,7 @@ export function createCanvasUi(canvas: HTMLCanvasElement, options: {
       if (!rect || rect.width <= 0 || rect.height <= 0) continue
       if (x < rect.x || x > rect.x + rect.width || y < rect.y || y > rect.y + rect.height) continue
       if (isInteractive(widget)) return isDisabled(widget) ? undefined : { id: node.id, rect, widget }
-      if (widget.type === 'panel' && widget.scrim) return undefined
+      if (widget.type === 'panel' && (widget.scrim || widget.blocksPointer)) return undefined
     }
     return undefined
   }
@@ -1018,9 +1019,11 @@ export function createCanvasUi(canvas: HTMLCanvasElement, options: {
         if (reg) {
           if (!active.isScrolling) {
             active.isScrolling = true
+            const prevId = active.id
+            active.id = ''
             if (active.isHold) {
               active.isHold = false
-              active.onHold?.(false)
+              if (!prevId || !isPressed(prevId)) active.onHold?.(false)
             }
             if (hoveredId !== null) {
               hoveredId = null
@@ -1292,7 +1295,7 @@ export function createCanvasUi(canvas: HTMLCanvasElement, options: {
             : (customStroke ?? theme.border)
           const offsetY = pressed ? 1 : 0
           ctx.save()
-          if (disabled) ctx.globalAlpha = 0.62
+          if (disabled) ctx.globalAlpha *= 0.62
           const highlight = customAccent && /^#[0-9a-f]{6}$/i.test(customAccent)
             ? customAccent + '44'
             : primary ? '#ffffff30' : theme.surfaceTop
@@ -1370,7 +1373,7 @@ export function createCanvasUi(canvas: HTMLCanvasElement, options: {
         const disabled = isDisabled(widget)
         const isFocused = !disabled && (focusedId === node.id || hoveredId === node.id)
         ctx.save()
-        if (disabled) ctx.globalAlpha = 0.62
+        if (disabled) ctx.globalAlpha *= 0.62
         drawFacetedBox(ctx, rect, {
           fill: disabled ? '#152024b0' : theme.surface,
           stroke: disabled ? '#3b4e5066' : isFocused ? theme.accent : theme.border,

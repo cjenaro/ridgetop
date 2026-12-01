@@ -1339,6 +1339,17 @@ function isWgslFloatVec(ty: string | undefined): ty is 'vec2f' | 'vec3f' | 'vec4
   return ty === 'vec2f' || ty === 'vec3f' || ty === 'vec4f'
 }
 
+const STPQ_TO_XYZW: Readonly<Record<string, string>> = { s: 'x', t: 'y', p: 'z', q: 'w' }
+
+function mapWgslSwizzle(prop: string): string {
+  if (prop.length >= 1 && prop.length <= 4 && /^[stpq]+$/.test(prop)) {
+    let out = ''
+    for (let i = 0; i < prop.length; i++) out += STPQ_TO_XYZW[prop[i]]
+    return out
+  }
+  return prop
+}
+
 function isSwizzle(prop: string): boolean {
   if (prop.length < 2 || prop.length > 4) return false
   return /^[xyzw]+$/.test(prop) || /^[rgba]+$/.test(prop) || /^[stpq]+$/.test(prop)
@@ -1544,7 +1555,7 @@ class WgslEmitter {
     }
     header.push('}')
     header.push('@group(0) @binding(0) var<uniform> rt_u: RtUniforms;')
-    if (this.reflection.usesScene) {
+    if (this.needsSampleScene) {
       header.push('@group(0) @binding(1) var rt_sceneTex: texture_2d<f32>;')
       header.push('@group(0) @binding(2) var rt_sceneSamp: sampler;')
     }
@@ -1732,20 +1743,30 @@ class WgslEmitter {
       case 'discard':
         return `${indent}discard;`
       case 'expr': {
-        // Desugar multi-component swizzle assignment (e.g. `p.xz = mat2(...) * p.xz;`) which WGSL forbids
+        // Desugar multi-component swizzle assignment (e.g. `p.xz = mat2(...) * p.xz;` or `p.xz *= rot(a);`) which WGSL forbids
         if (stmt.expr.kind === 'assign' && stmt.expr.left.kind === 'member' && isSwizzle(stmt.expr.left.property)) {
-          const obj = this.emitExpr(stmt.expr.left.object)
-          const swiz = stmt.expr.left.property
-          const rhsTy = this.inferType(stmt.expr.right)
-          const rhsScalar = rhsTy === 'f32' || rhsTy === 'i32' || rhsTy === 'u32' || stmt.expr.right.kind === 'number'
-          const tmp = `rt_sw_${++this.tempCounter}`
-          const comps = ['x', 'y', 'z', 'w']
-          const outLines = [`${indent}let ${tmp} = ${this.emitExpr(stmt.expr.right)};`]
-          for (let i = 0; i < swiz.length; i++) {
-            const rhsRef = rhsScalar ? tmp : `${tmp}.${comps[i]}`
-            outLines.push(`${indent}${obj}.${swiz[i]} ${stmt.expr.op} ${rhsRef};`)
+          const leftObjTy = this.inferType(stmt.expr.left.object)
+          if (!(leftObjTy && this.structFields.has(leftObjTy))) {
+            const obj = this.emitExpr(stmt.expr.left.object)
+            const swiz = mapWgslSwizzle(stmt.expr.left.property)
+            const rhsTy = this.inferType(stmt.expr.right)
+            const tmp = `rt_sw_${++this.tempCounter}`
+            const comps = ['x', 'y', 'z', 'w']
+            if (stmt.expr.op === '*=' && rhsTy?.startsWith('mat')) {
+              const outLines = [`${indent}let ${tmp} = (${obj}.${swiz} * ${this.emitExpr(stmt.expr.right)});`]
+              for (let i = 0; i < swiz.length; i++) {
+                outLines.push(`${indent}${obj}.${swiz[i]} = ${tmp}.${comps[i]};`)
+              }
+              return outLines.join('\n')
+            }
+            const rhsScalar = rhsTy === 'f32' || rhsTy === 'i32' || rhsTy === 'u32' || stmt.expr.right.kind === 'number'
+            const outLines = [`${indent}let ${tmp} = ${this.emitExpr(stmt.expr.right)};`]
+            for (let i = 0; i < swiz.length; i++) {
+              const rhsRef = rhsScalar ? tmp : `${tmp}.${comps[i]}`
+              outLines.push(`${indent}${obj}.${swiz[i]} ${stmt.expr.op} ${rhsRef};`)
+            }
+            return outLines.join('\n')
           }
-          return outLines.join('\n')
         }
         return `${indent}${this.emitExprStmt(stmt.expr)};`
       }
@@ -1828,8 +1849,13 @@ class WgslEmitter {
       case 'ternary':
         // WGSL select(falseVal, trueVal, condition)
         return `select(${this.emitExpr(expr.elseExpr)}, ${this.emitExpr(expr.thenExpr)}, ${this.emitExpr(expr.cond)})`
-      case 'member':
-        return `${this.emitExpr(expr.object)}.${wgslIdent(expr.property)}`
+      case 'member': {
+        const objTy = this.inferType(expr.object)
+        const prop = objTy && this.structFields.has(objTy)
+          ? wgslIdent(expr.property)
+          : (objTy === undefined || objTy.startsWith('vec') ? mapWgslSwizzle(expr.property) : wgslIdent(expr.property))
+        return `${this.emitExpr(expr.object)}.${prop}`
+      }
       case 'index':
         return `${this.emitExpr(expr.object)}[${this.emitExpr(expr.index)}]`
       case 'call':

@@ -329,10 +329,27 @@ export async function gpuMeshes(
       pipeline: GPURenderPipeline | null
       uniformBuffer: GPUBuffer
       bindGroup: GPUBindGroup | null
+      samplesScene: boolean
       failed?: boolean
       pending?: boolean
     }
     const shaderEntries = new Map<string, GpuShaderEntry>()
+    let postSceneBindLayout: GPUBindGroupLayout | null = null
+    let postScenePipelineLayout: GPUPipelineLayout | null = null
+    function ensurePostSceneLayout(): { bindLayout: GPUBindGroupLayout; pipelineLayout: GPUPipelineLayout } | null {
+      if (!hasExplicitLayout) return null
+      if (!postSceneBindLayout || !postScenePipelineLayout) {
+        postSceneBindLayout = device.createBindGroupLayout({
+          entries: [
+            { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+            { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+            { binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } }
+          ]
+        })
+        postScenePipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [postSceneBindLayout] })
+      }
+      return { bindLayout: postSceneBindLayout, pipelineLayout: postScenePipelineLayout }
+    }
     let gpuDisposed = false
     let backdropShader: ProceduralShader | null = null
     let postShaders: readonly ProceduralShader[] = []
@@ -405,14 +422,16 @@ struct BlitOut {
       if (entry) return entry.failed || !entry.pipeline ? null : entry
       try {
         const compiled = shader.compile('wgsl')
+        const samplesScene = compiled.code.includes('@binding(1)')
         const mod = device.createShaderModule({ code: compiled.code })
         const byteSize = Math.max(64, compiled.reflection.uniformBufferFloats * 4)
         const uniformBuffer = device.createBuffer({
           size: byteSize,
           usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
         })
+        const sceneLayout = samplesScene ? ensurePostSceneLayout() : null
         const desc: GPURenderPipelineDescriptor = {
-          layout: 'auto',
+          layout: sceneLayout ? sceneLayout.pipelineLayout : 'auto',
           vertex: { module: mod, entryPoint: 'vsMain' },
           fragment: { module: mod, entryPoint: 'fsMain', targets: [{ format }] },
           primitive: { topology: 'triangle-list' },
@@ -420,23 +439,23 @@ struct BlitOut {
         }
         if (typeof device.createRenderPipeline === 'function') {
           const pipe = device.createRenderPipeline(desc)
-          const bg = compiled.reflection.usesScene
+          const bg = samplesScene
             ? null
             : device.createBindGroup({
                 layout: pipe.getBindGroupLayout(0),
                 entries: [{ binding: 0, resource: { buffer: uniformBuffer } }]
               })
-          entry = { pipeline: pipe, uniformBuffer, bindGroup: bg }
+          entry = { pipeline: pipe, uniformBuffer, bindGroup: bg, samplesScene }
           shaderEntries.set(key, entry)
           return entry
         }
-        entry = { pipeline: null, uniformBuffer, bindGroup: null, pending: true }
+        entry = { pipeline: null, uniformBuffer, bindGroup: null, samplesScene, pending: true }
         shaderEntries.set(key, entry)
         device.createRenderPipelineAsync(desc).then(pipe => {
           if (gpuDisposed || !entry || entry.failed) return
           entry.pipeline = pipe
           entry.pending = false
-          if (!compiled.reflection.usesScene) {
+          if (!samplesScene) {
             entry.bindGroup = device.createBindGroup({
               layout: pipe.getBindGroupLayout(0),
               entries: [{ binding: 0, resource: { buffer: uniformBuffer } }]
@@ -449,7 +468,7 @@ struct BlitOut {
       } catch (error) {
         console.warn(`Failed to compile WebGPU procedural shader "${shader.label}"`, error)
         const dummyBuf = device.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM })
-        shaderEntries.set(key, { pipeline: null, uniformBuffer: dummyBuf, bindGroup: null, failed: true })
+        shaderEntries.set(key, { pipeline: null, uniformBuffer: dummyBuf, bindGroup: null, samplesScene: false, failed: true })
         return null
       }
     }
@@ -680,17 +699,21 @@ struct BlitOut {
             const pingView = (((i + 1) & 1) === 1 ? postView1 : postView0) ?? postView0
             const dstView = isLast ? screenView : pingView
             const entry = !ps.disposed ? ensureGpuShaderEntry(ps, false) : null
-            if (entry && entry.pipeline) {
+            const pbg = entry && entry.pipeline
+              ? (entry.samplesScene
+                  ? device.createBindGroup({
+                      layout: ensurePostSceneLayout()?.bindLayout ?? entry.pipeline.getBindGroupLayout(0),
+                      entries: [
+                        { binding: 0, resource: { buffer: entry.uniformBuffer } },
+                        { binding: 1, resource: srcView },
+                        { binding: 2, resource: linearSampler }
+                      ]
+                    })
+                  : entry.bindGroup)
+              : null
+            if (entry && entry.pipeline && pbg) {
               const packed = ps.packUniforms(canvas.width, canvas.height, timeSec, lighting.sunDir)
               device.queue.writeBuffer(entry.uniformBuffer, 0, packed)
-              const pbg = device.createBindGroup({
-                layout: entry.pipeline.getBindGroupLayout(0),
-                entries: [
-                  { binding: 0, resource: { buffer: entry.uniformBuffer } },
-                  { binding: 1, resource: srcView },
-                  { binding: 2, resource: linearSampler }
-                ]
-              })
               const ppass = encoder.beginRenderPass({
                 colorAttachments: [{ view: dstView, clearValue: clear, loadOp: 'clear', storeOp: 'store' }]
               })
