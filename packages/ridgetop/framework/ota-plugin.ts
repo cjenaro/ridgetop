@@ -916,7 +916,7 @@ public class RidgetopOtaPlugin extends Plugin {
         return getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
     }
 
-    private String getAppId() {
+    private String getOtaAppId() {
         return getContext().getPackageName();
     }
 
@@ -1027,7 +1027,7 @@ public class RidgetopOtaPlugin extends Plugin {
             System.arraycopy(ED25519_SPKI_PREFIX, 0, spki, 0, ED25519_SPKI_PREFIX.length);
             System.arraycopy(rawPub, 0, spki, ED25519_SPKI_PREFIX.length, 32);
             PublicKey pubKey = KeyFactory.getInstance("Ed25519").generatePublic(new X509EncodedKeySpec(spki));
-            String canonical = "ridgetop-ota-v1\\n" + getAppId() + "\\n" + channel + "\\n"
+            String canonical = "ridgetop-ota-v1\\n" + getOtaAppId() + "\\n" + channel + "\\n"
                 + version + "\\n" + minNativeVersion + "\\n" + sha256.toLowerCase(Locale.US);
             Signature verifier = Signature.getInstance("Ed25519");
             verifier.initVerify(pubKey);
@@ -1315,7 +1315,7 @@ public class RidgetopOtaPlugin extends Plugin {
             String staged = sp.getString(KEY_STAGED, null);
             String lastGood = sp.getString(KEY_LAST_GOOD, null);
             String failed = sp.getString(KEY_FAILED, null);
-            ret.put("appId", getAppId());
+            ret.put("appId", getOtaAppId());
             ret.put("nativeVersion", getNativeVersion());
             ret.put("nativeBuild", getNativeBuild());
             ret.put("activeVersion", active != null ? active : JSObject.NULL);
