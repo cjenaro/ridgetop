@@ -675,6 +675,7 @@ import type { SceneSharedState, PendingHit, UnitFx } from './mesh-bank.ts'
       : unit.enemyId === 'frost_golem' || unit.enemyId === 'river_troll' ? 1.24
       : unit.enemyId === 'abyssal_sentinel' ? 1.18
       : unit.enemyId === 'goblin' || unit.enemyId === 'bone_thrall' ? 0.90
+      : unit.stars === 4 ? 1.18
       : unit.stars === 3 ? 1.12
       : unit.stars === 2 ? 1.05
       : 1.0

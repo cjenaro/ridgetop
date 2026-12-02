@@ -3,7 +3,7 @@ import type { CanvasWidgetDrawState, LayoutNode, LayoutRect } from 'ridgetop/ui'
 import { computeEquipmentStatDiff, formatCompactStatDelta } from '../armory-diff.ts'
 import type { EquipmentStatDiff } from '../armory-diff.ts'
 import { EQUIPMENT_BY_ID, HERO_SPECS, MERGE_COPIES_REQUIRED, RARITY_META, RARITY_ORDER } from '../data.ts'
-import { GEAR_SET_SPECS, bulkSalvageCommonDupes, canHeroEquipItem, canMergeHero, computeHeroStats, equipItem, findBestFitUpgrades, findEquipOwner, formatEquipDisplayName, getEffectiveHeroSkill, getEffectiveHeroTitle, getEquipCompatibilityReason, getEquipEffect, getEquipShortLockLabel, getEquipUpgradePreview, getEquipmentByUid, getHeroActiveGearSetIds, getHeroByUid, getHeroEquipFamily, getHeroEquipFamilyMeta, getHeroGearSetProgress, getHeroPassive, getHeroSalvageShards, getHeroSubSpecOptions, getMergeCandidates, getSquadBondSummary, getUpgradedEquipSalvageYield, maxSquadSize, mergeHero, needsSubSpecChoice, previewBulkSalvageCommonDupes, salvageEquipCard, salvageHeroCard, selectHeroSubSpec, toggleEquipLock, toggleHeroLock, toggleSquadMember, unequipItem } from '../simulation.ts'
+import { GEAR_SET_SPECS, bulkSalvageCommonDupes, canHeroEquipItem, canMergeHero, computeHeroStats, equipItem, findBestFitUpgrades, findEquipOwner, formatEquipDisplayName, getEffectiveHeroSkill, getEffectiveHeroTitle, getEquipCompatibilityReason, getEquipEffect, getEquipShortLockLabel, getEquipUpgradePreview, getEquipmentByUid, getHeroActiveGearSetIds, getHeroByUid, getHeroEquipFamily, getHeroEquipFamilyMeta, getHeroGearSetProgress, getHeroLineageLabel, getHeroPassive, getHeroSalvageShards, getHeroSubSpecOptions, getHeroTier4SpecOptions, getMergeCandidates, getSquadBondSummary, getUpgradedEquipSalvageYield, maxSquadSize, mergeHero, needsAnyEvolutionChoice, needsSubSpecChoice, needsTier4SpecChoice, previewBulkSalvageCommonDupes, salvageEquipCard, salvageHeroCard, selectHeroSubSpec, selectHeroTier4Spec, toggleEquipLock, toggleHeroLock, toggleSquadMember, unequipItem } from '../simulation.ts'
 import type { EquipUpgradePreview } from '../simulation.ts'
 import type { OwnedEquipCard, OwnedHeroCard } from '../types.ts'
 import { drawButton, drawEmptyNote, drawEquipCard, drawEquipFamilyPill, drawGearSetBanner, drawHeroHeader, drawHeroRosterCard, drawIconButton, drawLabel, drawOverline, drawPassiveBanner, drawPortraitTile, drawSegmentTrack, drawSkillRow, drawSquadBondsStrip, drawStatStrip, drawSubSpecCard, drawSubSpecHeader, drawTab, drawWell, COLOR, TIER_COLOR } from '../ui-art.ts'
@@ -58,13 +58,13 @@ export function buildCampSquadOrArmoryBody(p: CampSquadOrArmoryParams): CampSqua
 
       const rosterButtons: LayoutNode[] = visibleHeroes.map((hero, idx) => {
         const spec = HERO_SPECS[hero.heroId]
-        const effectiveTitle = getEffectiveHeroTitle(hero.heroId, hero.stars, hero.subSpecId)
+        const effectiveTitle = getEffectiveHeroTitle(hero.heroId, hero.stars, hero.subSpecId, hero.tier4SpecId)
         const subSpecTitle = hero.stars >= 3 && hero.subSpecId ? effectiveTitle : undefined
-        const needsSubSpec = needsSubSpecChoice(hero)
+        const needsSubSpec = needsAnyEvolutionChoice(hero)
         const inSquad = camp.squadUids.includes(hero.uid)
         const copies = getMergeCandidates(camp, hero.uid).length
-        const need = hero.stars === 1 ? MERGE_COPIES_REQUIRED[1] : hero.stars === 2 ? MERGE_COPIES_REQUIRED[2] : 0
-        const readyMerge = hero.stars < 3 && copies >= need
+        const need = hero.stars === 4 ? 0 : MERGE_COPIES_REQUIRED[hero.stars]
+        const readyMerge = canMergeHero(camp, hero.uid)
         const portrait = heroCardPortrait(s, hero)
         return boxNode({
           id: `camp-hero-${idx}`,
@@ -118,7 +118,7 @@ export function buildCampSquadOrArmoryBody(p: CampSquadOrArmoryParams): CampSqua
         const stats = computeHeroStats(camp, selHero)
         const inSquad = camp.squadUids.includes(selHero.uid)
         const copies = getMergeCandidates(camp, selHero.uid).length
-        const need = selHero.stars === 1 ? MERGE_COPIES_REQUIRED[1] : selHero.stars === 2 ? MERGE_COPIES_REQUIRED[2] : 0
+        const need = selHero.stars === 4 ? 0 : MERGE_COPIES_REQUIRED[selHero.stars]
         const canMerge = canMergeHero(camp, selHero.uid)
         const weapon = getEquipmentByUid(camp, selHero.weaponUid)
         const armor = getEquipmentByUid(camp, selHero.armorUid)
@@ -126,15 +126,17 @@ export function buildCampSquadOrArmoryBody(p: CampSquadOrArmoryParams): CampSqua
         const wSpec = weapon ? EQUIPMENT_BY_ID[weapon.equipId] : undefined
         const aSpec = armor ? EQUIPMENT_BY_ID[armor.equipId] : undefined
         const rSpec = relic ? EQUIPMENT_BY_ID[relic.equipId] : undefined
-        const salvageVal = RARITY_META[spec.rarity].salvage * (selHero.stars === 3 ? 4 : selHero.stars === 2 ? 2 : 1)
+        const salvageVal = RARITY_META[spec.rarity].salvage * (selHero.stars === 4 ? 8 : selHero.stars === 3 ? 4 : selHero.stars === 2 ? 2 : 1)
         const heroPortrait = heroCardPortrait(s, selHero)
         const heroGearSets = getHeroGearSetProgress(camp, selHero)
 
-        const mergeLabel = selHero.stars >= 3
+        const mergeLabel = selHero.stars >= 4
           ? 'Max Tier'
-          : canMerge
-            ? `Ascend (${copies}/${need})`
-            : `Merge (${copies}/${need})`
+          : selHero.stars === 3 && needsSubSpecChoice(selHero)
+            ? 'Pick 3★ Branch'
+            : canMerge
+              ? `Ascend (${copies}/${need})`
+              : `Merge (${copies}/${need})`
         const squadLabel = inSquad ? 'Bench' : `Deploy (${camp.squadUids.length}/${maxSquadSize(camp)})`
 
         const statItems: { icon: IconName; label: string; value: string; color: string }[] = [
@@ -147,8 +149,12 @@ export function buildCampSquadOrArmoryBody(p: CampSquadOrArmoryParams): CampSqua
         ]
 
         const is3Star = selHero.stars >= 3
-        const heroTitle = getEffectiveHeroTitle(selHero.heroId, selHero.stars, selHero.subSpecId)
+        const is4Star = selHero.stars >= 4
+        const heroTitle = getEffectiveHeroTitle(selHero.heroId, selHero.stars, selHero.subSpecId, selHero.tier4SpecId)
+        const heroLineage = getHeroLineageLabel(selHero.heroId, selHero.stars, selHero.subSpecId, selHero.tier4SpecId)
         const needsSubSpec = needsSubSpecChoice(selHero)
+        const needsTier4 = needsTier4SpecChoice(selHero)
+        const needsAnyEvo = needsSubSpec || needsTier4
         const headerH = is3Star && shortH ? 38 : is3Star && mobile ? 44 : shortH ? 42 : 50
         const headerNode = boxNode({
           id: 'ins-head', style: { height: headerH },
@@ -168,7 +174,7 @@ export function buildCampSquadOrArmoryBody(p: CampSquadOrArmoryParams): CampSqua
               equipFamily: getHeroEquipFamily(selHero.heroId),
               gearSets: heroGearSets,
               hasSubSpec: Boolean(is3Star && selHero.subSpecId),
-              needsSubSpec
+              needsSubSpec: needsAnyEvo
             })
           }
         })
@@ -359,10 +365,11 @@ export function buildCampSquadOrArmoryBody(p: CampSquadOrArmoryParams): CampSqua
             })
           : null
 
-        const subSpecOptions = is3Star ? getHeroSubSpecOptions(selHero.heroId) : null
+        const tier4Options = is4Star && selHero.subSpecId ? getHeroTier4SpecOptions(selHero.subSpecId) : null
+        const subSpecOptions = is3Star && !tier4Options ? getHeroSubSpecOptions(selHero.heroId) : null
         const subSpecHeaderH = 15
         const subSpecCardH = wide ? 68 : shortH ? 58 : mobile ? 66 : 62
-        const subSpecPickerNode: LayoutNode | null = subSpecOptions
+        const subSpecPickerNode: LayoutNode | null = tier4Options
           ? column({ id: 'sq-subspec-wrap', style: { height: subSpecHeaderH + 3 + subSpecCardH, gap: 3 } }, [
               boxNode({
                 id: 'sq-subspec-hdr',
@@ -370,14 +377,17 @@ export function buildCampSquadOrArmoryBody(p: CampSquadOrArmoryParams): CampSqua
                 widget: {
                   type: 'panel',
                   draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => drawSubSpecHeader(ctx, rect, {
-                    needsChoice: needsSubSpec,
-                    activeTitle: selHero.subSpecId ? heroTitle : undefined,
-                    animTime: s.state.time
+                    needsChoice: needsTier4,
+                    activeTitle: selHero.tier4SpecId ? heroLineage : undefined,
+                    animTime: s.state.time,
+                    tier: 4,
+                    locked: Boolean(selHero.tier4SpecId)
                   })
                 }
               }),
-              row({ id: 'sq-subspec-row', style: { height: subSpecCardH, gap: 6 } }, subSpecOptions.map((opt, idx) => {
-                const isActivePath = selHero.subSpecId === opt.id
+              row({ id: 'sq-subspec-row', style: { height: subSpecCardH, gap: 6 } }, tier4Options.map((opt, idx) => {
+                const isActivePath = selHero.tier4SpecId === opt.id
+                const isLockedOut = Boolean(selHero.tier4SpecId && selHero.tier4SpecId !== opt.id)
                 return boxNode({
                   id: `sq-subspec-${idx}`,
                   style: { grow: 1, height: subSpecCardH },
@@ -385,12 +395,13 @@ export function buildCampSquadOrArmoryBody(p: CampSquadOrArmoryParams): CampSqua
                     type: 'button',
                     label: `${opt.title} (${opt.statSummary}) — ${opt.ultimate.name}`,
                     selected: isActivePath,
+                    disabled: isLockedOut || isActivePath,
                     onPress: () => {
                       s.audio.unlock()
-                      if (selectHeroSubSpec(s.state, selHero.uid, opt.id)) {
+                      if (selectHeroTier4Spec(s.state, selHero.uid, opt.id)) {
                         saveNow(s)
                         s.scene.triggerCampEquipFlourish(selHero.uid, undefined, opt.accentHex)
-                        showToast(s, `${spec.name} mastered ${opt.title} (${opt.ultimate.name})!`)
+                        showToast(s, `${spec.name} ascended into ${opt.title} (${opt.ultimate.name})!`)
                         s.uiDirty = true
                       }
                     },
@@ -399,17 +410,69 @@ export function buildCampSquadOrArmoryBody(p: CampSquadOrArmoryParams): CampSqua
                       rect,
                       opt,
                       st,
-                      { active: isActivePath, needsChoice: needsSubSpec, animTime: s.state.time }
+                      { active: isActivePath, needsChoice: needsTier4, animTime: s.state.time }
                     )
                   }
                 })
               }))
             ])
-          : null
+          : subSpecOptions
+            ? column({ id: 'sq-subspec-wrap', style: { height: subSpecHeaderH + 3 + subSpecCardH, gap: 3 } }, [
+                boxNode({
+                  id: 'sq-subspec-hdr',
+                  style: { height: subSpecHeaderH },
+                  widget: {
+                    type: 'panel',
+                    draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => drawSubSpecHeader(ctx, rect, {
+                      needsChoice: needsSubSpec,
+                      activeTitle: selHero.subSpecId ? heroLineage : undefined,
+                      animTime: s.state.time,
+                      tier: 3,
+                      locked: Boolean(selHero.subSpecId)
+                    })
+                  }
+                }),
+                row({ id: 'sq-subspec-row', style: { height: subSpecCardH, gap: 6 } }, subSpecOptions.map((opt, idx) => {
+                  const isActivePath = selHero.subSpecId === opt.id
+                  const isLockedOut = Boolean(selHero.subSpecId && selHero.subSpecId !== opt.id)
+                  return boxNode({
+                    id: `sq-subspec-${idx}`,
+                    style: { grow: 1, height: subSpecCardH },
+                    widget: {
+                      type: 'button',
+                      label: `${opt.title} (${opt.statSummary}) — ${opt.ultimate.name}`,
+                      selected: isActivePath,
+                      disabled: isLockedOut || isActivePath,
+                      onPress: () => {
+                        s.audio.unlock()
+                        if (selectHeroSubSpec(s.state, selHero.uid, opt.id)) {
+                          saveNow(s)
+                          s.scene.triggerCampEquipFlourish(selHero.uid, undefined, opt.accentHex)
+                          showToast(s, `${spec.name} locked ${opt.title} (${opt.ultimate.name})!`)
+                          s.uiDirty = true
+                        }
+                      },
+                      draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawSubSpecCard(
+                        ctx,
+                        rect,
+                        opt,
+                        st,
+                        { active: isActivePath, needsChoice: needsSubSpec, animTime: s.state.time }
+                      )
+                    }
+                  })
+                }))
+              ])
+            : null
 
         const skillRowH = is3Star && wide ? 34 : wide ? 42 : is3Star && mobile ? 24 : shortH ? 26 : mobile ? 28 : 34
         const skillNodes: LayoutNode[] = spec.skills.map((baseSkill, i) => {
-          const sk = getEffectiveHeroSkill(selHero.heroId, i, is3Star ? selHero.subSpecId : undefined) ?? baseSkill
+          const sk = getEffectiveHeroSkill(
+            selHero.heroId,
+            i,
+            is3Star ? selHero.subSpecId : undefined,
+            is4Star ? selHero.tier4SpecId : undefined
+          ) ?? baseSkill
           const unlocked = selHero.stars >= sk.tier
           return boxNode({
             id: `ins-sk-${i}`, style: { height: skillRowH },
@@ -525,7 +588,7 @@ export function buildCampSquadOrArmoryBody(p: CampSquadOrArmoryParams): CampSqua
                   widget: {
                     type: 'panel',
                     draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => drawLabel(
-                      ctx, rect, 'Merge 3 copies for Tier 2, 2 copies for Tier 3', { size: 10, color: COLOR.faint }
+                      ctx, rect, 'Merge 3 matching copies per tier (up to 4★ Capstone)', { size: 10, color: COLOR.faint }
                     )
                   }
                 })

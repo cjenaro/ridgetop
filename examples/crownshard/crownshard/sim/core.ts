@@ -31,8 +31,9 @@ export function rarityRank(r: Rarity): number {
   return RARITY_ORDER.indexOf(r)
 }
 
-export function computeCardValue(rarity: Rarity, stars: 1 | 2 | 3 = 1): number {
+export function computeCardValue(rarity: Rarity, stars: 1 | 2 | 3 | 4 = 1): number {
   const base = RARITY_META[rarity].value
+  if (stars === 4) return Math.round(base * 10)
   if (stars === 3) return Math.round(base * 4.5)
   if (stars === 2) return Math.round(base * 2.4)
   return base
@@ -127,6 +128,8 @@ export function computeTurnOrderPreview(battle: BattleState, count = 8): TurnPre
       team: active.team,
       name: active.name,
       heroId: active.heroId,
+      ...(active.subSpecId !== undefined ? { subSpecId: active.subSpecId } : {}),
+      ...(active.tier4SpecId !== undefined ? { tier4SpecId: active.tier4SpecId } : {}),
       enemyId: active.enemyId,
       stars: active.stars,
       speed: effectiveSpeed(active),
@@ -154,6 +157,8 @@ export function computeTurnOrderPreview(battle: BattleState, count = 8): TurnPre
         team: winner.unit.team,
         name: winner.unit.name,
         heroId: winner.unit.heroId,
+        ...(winner.unit.subSpecId !== undefined ? { subSpecId: winner.unit.subSpecId } : {}),
+        ...(winner.unit.tier4SpecId !== undefined ? { tier4SpecId: winner.unit.tier4SpecId } : {}),
         enemyId: winner.unit.enemyId,
         stars: winner.unit.stars,
         speed: winner.spd,
@@ -301,6 +306,8 @@ function simulateNextTurnOrder(
       team: nextActive.unit.team,
       name: nextActive.unit.name,
       heroId: nextActive.unit.heroId,
+      ...(nextActive.unit.subSpecId !== undefined ? { subSpecId: nextActive.unit.subSpecId } : {}),
+      ...(nextActive.unit.tier4SpecId !== undefined ? { tier4SpecId: nextActive.unit.tier4SpecId } : {}),
       enemyId: nextActive.unit.enemyId,
       stars: nextActive.unit.stars,
       speed: nextSpd,
@@ -328,6 +335,8 @@ function simulateNextTurnOrder(
         team: winner.unit.team,
         name: winner.unit.name,
         heroId: winner.unit.heroId,
+        ...(winner.unit.subSpecId !== undefined ? { subSpecId: winner.unit.subSpecId } : {}),
+        ...(winner.unit.tier4SpecId !== undefined ? { tier4SpecId: winner.unit.tier4SpecId } : {}),
         enemyId: winner.unit.enemyId,
         stars: winner.unit.stars,
         speed: winner.spd,
@@ -392,7 +401,8 @@ export function getHeroSkill(unit: BattleUnit, skillIndex: number): SkillSpec | 
   const skill = getEffectiveHeroSkill(
     unit.heroId,
     skillIndex,
-    unit.stars >= 3 ? unit.subSpecId : undefined
+    unit.stars >= 3 ? unit.subSpecId : undefined,
+    unit.stars >= 4 ? unit.tier4SpecId : undefined
   )
   if (!skill || skill.tier > unit.stars) return null
   return skill

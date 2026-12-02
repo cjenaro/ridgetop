@@ -44,8 +44,8 @@ test('3-of-a-kind hero merging upgrades 1* -> 2* and 2* -> 3*, unlocking skills 
   assert.equal(state.campaign.heroes.filter(h => h.heroId === 'knight').length, 1)
 
   const stats2 = computeHeroStats(state.campaign, knight)
-  assert.ok(stats2.maxHp > stats1.maxHp * 1.3, 'Upgrading to 2* should substantially boost HP')
-  assert.ok(stats2.atk > stats1.atk * 1.2, 'Upgrading to 2* should substantially boost ATK')
+  assert.ok(stats2.maxHp > stats1.maxHp * 1.25, 'Upgrading to 2* should substantially boost HP')
+  assert.ok(stats2.atk > stats1.atk * 1.15, 'Upgrading to 2* should substantially boost ATK')
 
   // Verify Skill 2 is now unlocked in battle while Skill 3 remains locked
   const battle = startChapterBattle(state, 0)
@@ -54,9 +54,13 @@ test('3-of-a-kind hero merging upgrades 1* -> 2* and 2* -> 3*, unlocking skills 
   assert.ok(getHeroSkill(battleKnight, 1), 'Skill 2 unlocked at 2*')
   assert.equal(getHeroSkill(battleKnight, 2), null, 'Skill 3 still locked until 3*')
 
-  // Merge 2x 2* Knights -> 3* Knight unlocking Skill 3!
+  // Merge 3x 2* Knights -> 3* Knight unlocking Skill 3!
   state.campaign.heroes.push(
-    { uid: 'k_2star', heroId: 'knight', stars: 2, weaponUid: null, armorUid: null, relicUid: null }
+    { uid: 'k_2star_a', heroId: 'knight', stars: 2, weaponUid: null, armorUid: null, relicUid: null }
+  )
+  assert.equal(canMergeHero(state.campaign, knight.uid), false, '2x 2* is not enough for 3* in 3-for-1 pyramid')
+  state.campaign.heroes.push(
+    { uid: 'k_2star_b', heroId: 'knight', stars: 2, weaponUid: null, armorUid: null, relicUid: null }
   )
   assert.equal(mergeHero(state, knight.uid), true)
   assert.equal(knight.stars, 3)

@@ -61,8 +61,8 @@ export function nestedRadius(outerR: number, pad: number, min = 4): number {
   return Math.max(min, Math.round(outerR - pad))
 }
 
-/** Tier 1/2/3 skill colors (0 = basic strike). */
-export const TIER_COLOR: Record<0 | 1 | 2 | 3, string> = { 0: '#ffc83b', 1: '#42c2ff', 2: '#c075ff', 3: '#ffad33' }
+/** Tier 1/2/3/4 skill colors (0 = basic strike). */
+export const TIER_COLOR: Record<0 | 1 | 2 | 3 | 4, string> = { 0: '#ffc83b', 1: '#42c2ff', 2: '#c075ff', 3: '#ffad33', 4: '#ff5ea8' }
 
 /** Canvas UI theme palette (fed to createUiTheme and mirrored by the packaged build). */
 export const UI_THEME_PALETTE = {

@@ -1,8 +1,8 @@
 import { focusDioramaOnStage } from '../world-map-3d.ts'
-import { buyPack, canUndoMove, computeCombatForecast, computeDeckValue, countBattleDestructibleCover, countUniqueTelegraphTiles, countUpgradedEquipment, craftEquipment, craftHero, getActiveDiscoveryTip, getCodexProgress, getEquipUpgradePreview, getEquipmentByUid, getHeroActiveGearSetIds, getHeroByUid, getHeroEquipFamily, getMaxLivingBossPhase, getObjectiveProgressText, getPackPityStatus, getSquadBondSummary, getTotalBondRanks, moveDeployUnit, needsSubSpecChoice, normalizeEquipUpgradeLevel, rotateDeployUnit, selectHeroSubSpec, selectTile, setAutoBattle, setBattleSpeed, swapDeployUnit } from '../simulation.ts'
+import { buyPack, canUndoMove, computeCombatForecast, computeDeckValue, countBattleDestructibleCover, countUniqueTelegraphTiles, countUpgradedEquipment, craftEquipment, craftHero, getActiveDiscoveryTip, getCodexProgress, getEquipUpgradePreview, getEquipmentByUid, getHeroActiveGearSetIds, getHeroByUid, getHeroEquipFamily, getMaxLivingBossPhase, getObjectiveProgressText, getPackPityStatus, getSquadBondSummary, getTotalBondRanks, moveDeployUnit, needsSubSpecChoice, needsTier4SpecChoice, normalizeEquipUpgradeLevel, rotateDeployUnit, selectHeroSubSpec, selectHeroTier4Spec, selectTile, setAutoBattle, setBattleSpeed, swapDeployUnit } from '../simulation.ts'
 import type { CodexTab } from '../simulation.ts'
 import { isUnitDowned } from '../types.ts'
-import type { BattleSpeedMultiplier, FacingDir, HeroClassId, HeroSubSpecId, PackId } from '../types.ts'
+import type { BattleSpeedMultiplier, FacingDir, HeroClassId, HeroSubSpecId, HeroTier4SpecId, PackId } from '../types.ts'
 import { isWorldMapRevealed } from '../progression-unlocks.ts'
 import { ACT_ID_ALIASES, syncUi, openWorldMap, openCamp, openCodex, runBestFit, saveNow, resumeSavedBattle, discardResumableBattle, dismissCurrentDiscoveryTip, skipAllTipsNow, resetDiscoveryTipsNow } from './session.ts'
 import type { CrownshardSession, CampTab } from './session.ts'
@@ -88,9 +88,17 @@ export function installDebugBridge(s: CrownshardSession): void {
           const h = getHeroByUid(s.state.campaign, s.state.campaign.selectedCampHeroUid) ?? s.state.campaign.heroes[0]
           return h?.subSpecId ?? null
         })(),
+        selectedHeroTier4SpecId: (() => {
+          const h = getHeroByUid(s.state.campaign, s.state.campaign.selectedCampHeroUid) ?? s.state.campaign.heroes[0]
+          return h?.tier4SpecId ?? null
+        })(),
         selectedHeroNeedsSubSpec: (() => {
           const h = getHeroByUid(s.state.campaign, s.state.campaign.selectedCampHeroUid) ?? s.state.campaign.heroes[0]
           return h ? needsSubSpecChoice(h) : false
+        })(),
+        selectedHeroNeedsTier4Spec: (() => {
+          const h = getHeroByUid(s.state.campaign, s.state.campaign.selectedCampHeroUid) ?? s.state.campaign.heroes[0]
+          return h ? needsTier4SpecChoice(h) : false
         })(),
         armoryCompatibleFilter: s.armoryCompatibleFilter,
         turnOrder: s.state.battle?.turnOrder.map(t => t.name) ?? [],
@@ -190,6 +198,13 @@ export function installDebugBridge(s: CrownshardSession): void {
           const uid = heroUid ?? s.state.campaign.selectedCampHeroUid ?? s.state.campaign.heroes[0]?.uid
           if (!uid) return false
           const ok = selectHeroSubSpec(s.state, uid, subSpecId)
+          if (ok) { saveNow(s); s.uiDirty = true; renderUiNow() }
+          return ok
+        },
+        selectHeroTier4Spec: (tier4SpecId: HeroTier4SpecId, heroUid?: string) => {
+          const uid = heroUid ?? s.state.campaign.selectedCampHeroUid ?? s.state.campaign.heroes[0]?.uid
+          if (!uid) return false
+          const ok = selectHeroTier4Spec(s.state, uid, tier4SpecId)
           if (ok) { saveNow(s); s.uiDirty = true; renderUiNow() }
           return ok
         },

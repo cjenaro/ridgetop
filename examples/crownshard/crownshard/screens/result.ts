@@ -57,6 +57,7 @@ export type ScreenSession = CrownshardSession
                   detail: card.detail,
                   value: card.value,
                   isNew: card.isNew,
+                  stars: card.stars,
                   convertedShards: card.convertedShards,
                   pityTriggered: card.pityTriggered,
                   portrait: cardPortrait,

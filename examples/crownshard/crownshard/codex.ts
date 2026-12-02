@@ -107,7 +107,7 @@ export interface HeroCodexEntry {
   readonly chapterSources: readonly CodexStageRef[]
   readonly owned: boolean
   readonly ownedCount: number
-  readonly highestStars: 0 | 1 | 2 | 3
+  readonly highestStars: 0 | 1 | 2 | 3 | 4
   readonly highestLevel: number
 }
 
@@ -801,7 +801,7 @@ export function getHeroCodexEntry(
   const spec = HERO_SPECS[heroId]
   const meta = HERO_CODEX_META[heroId]
   let ownedCount = 0
-  let highestStars: 0 | 1 | 2 | 3 = 0
+  let highestStars: 0 | 1 | 2 | 3 | 4 = 0
   let highestLevel = 0
   for (const h of campaign.heroes) {
     if (h.heroId !== heroId) continue

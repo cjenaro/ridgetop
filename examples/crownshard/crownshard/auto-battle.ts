@@ -329,7 +329,8 @@ function getUnlockedSkill(unit: BattleUnit, skillIndex: number): SkillSpec | nul
   const skill = getEffectiveHeroSkill(
     unit.heroId,
     skillIndex,
-    unit.stars >= 3 ? unit.subSpecId : undefined
+    unit.stars >= 3 ? unit.subSpecId : undefined,
+    unit.stars >= 4 ? unit.tier4SpecId : undefined
   )
   if (!skill || skill.tier > unit.stars) return null
   return skill

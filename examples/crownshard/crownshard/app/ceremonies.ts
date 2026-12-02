@@ -1,5 +1,5 @@
 import { EQUIPMENT_BY_ID, HERO_SPECS, RARITY_META, RARITY_ORDER } from '../data.ts'
-import { getEffectiveHeroSkill, getEffectiveHeroTitle, needsSubSpecChoice } from '../simulation.ts'
+import { getEffectiveHeroSkill, getEffectiveHeroTitle, needsSubSpecChoice, needsTier4SpecChoice } from '../simulation.ts'
 import type { OwnedHeroCard, PackId, PackRevealItem, Rarity } from '../types.ts'
 import { FANFARE_DURATION, TIER_COLOR } from '../ui-art.ts'
 import { PACK_FLIP_DURATION, PACK_FLIP_STAGGER, PACK_SPIN_DURATION, heroCardPortrait, showToast } from './session-state.ts'
@@ -7,24 +7,37 @@ import type { CrownshardSession } from './session-state.ts'
 
   export function startAscensionFanfare(s: CrownshardSession, hero: OwnedHeroCard) {
     const spec = HERO_SPECS[hero.heroId]
-    const unlocked = getEffectiveHeroSkill(hero.heroId, hero.stars - 1, hero.stars >= 3 ? hero.subSpecId : undefined) ?? spec.skills[hero.stars - 1]
-    const subSpecPrompt = hero.stars >= 3 && needsSubSpecChoice(hero)
+    const skillSlot = Math.min(2, hero.stars - 1)
+    const unlocked = getEffectiveHeroSkill(
+      hero.heroId,
+      skillSlot,
+      hero.stars >= 3 ? hero.subSpecId : undefined,
+      hero.stars >= 4 ? hero.tier4SpecId : undefined
+    ) ?? spec.skills[skillSlot]
+    const subSpecPrompt = hero.stars === 3 && needsSubSpecChoice(hero)
+    const tier4Prompt = hero.stars >= 4 && needsTier4SpecChoice(hero)
     s.fanfare = {
       kind: 'ascend',
       elapsed: 0,
       title: `Ascended ${'★'.repeat(hero.stars)}`,
-      subtitle: subSpecPrompt
-        ? `${spec.name} reached 3★ — Pick a Mastery Path in Camp!`
-        : `${spec.name}, ${getEffectiveHeroTitle(hero.heroId, hero.stars, hero.subSpecId)} — Tier ${hero.stars}`,
+      subtitle: tier4Prompt
+        ? `${spec.name} reached 4★ — Pick a Permanent Capstone in Camp!`
+        : subSpecPrompt
+          ? `${spec.name} reached 3★ — Pick a Permanent Branch in Camp!`
+          : `${spec.name}, ${getEffectiveHeroTitle(hero.heroId, hero.stars, hero.subSpecId, hero.tier4SpecId)} — Tier ${hero.stars}`,
       accent: TIER_COLOR[hero.stars],
       portrait: heroCardPortrait(s, hero),
       stars: hero.stars,
-      skill: unlocked
-        ? { tier: unlocked.tier, name: unlocked.name, desc: unlocked.desc, vfx: unlocked.vfx, skillId: unlocked.id }
-        : undefined
+      skill: (subSpecPrompt || tier4Prompt)
+        ? undefined
+        : unlocked
+          ? { tier: unlocked.tier, name: unlocked.name, desc: unlocked.desc, vfx: unlocked.vfx, skillId: unlocked.id }
+          : undefined
     }
-    if (subSpecPrompt) {
-      showToast(s, `${spec.name} ascended to 3★! Pick a Mastery Path below.`)
+    if (tier4Prompt) {
+      showToast(s, `${spec.name} ascended to 4★! Pick a permanent Capstone below.`)
+    } else if (subSpecPrompt) {
+      showToast(s, `${spec.name} ascended to 3★! Pick a permanent Branch below.`)
     }
     s.uiDirty = true
   }

@@ -1,4 +1,5 @@
 import { HERO_SPECS } from './data.ts'
+import { getEffectiveHeroSkill } from './sub-specializations.ts'
 import { cellHeightLevel, isUnitDowned, terrainWalkable } from './types.ts'
 import type {
   BattleState,
@@ -397,8 +398,8 @@ export const DISCOVERY_TIPS: readonly DiscoveryTipSpec[] = [
     id: 'camp_squad_merge',
     screen: 'camp',
     title: 'Squad Roster & Star Merges',
-    body: 'Click heroes to set your active squad and merge duplicate copies into 2★ and 3★ ranks to unlock stronger skills.',
-    touchBody: 'Tap heroes to set your active squad and merge duplicate copies into 2★ and 3★ ranks to unlock stronger skills.',
+    body: 'Click heroes to set your active squad and merge 3 matching copies per tier (1★ → 2★ → 3★ → 4★) to unlock branching evolutions.',
+    touchBody: 'Tap heroes to set your active squad and merge 3 matching copies per tier (1★ → 2★ → 3★ → 4★) to unlock branching evolutions.',
     category: 'camp',
     icon: 'star',
     accentHex: '#ffd24d'
@@ -406,9 +407,9 @@ export const DISCOVERY_TIPS: readonly DiscoveryTipSpec[] = [
   {
     id: 'camp_subspec',
     screen: 'camp',
-    title: '3★ Hero Sub-Specializations',
-    body: '3★ heroes can choose between two Sub-Specializations for tailored stat bonuses and signature passives—switch freely in Camp.',
-    touchBody: 'Tap a 3★ hero to choose between two Sub-Specializations for tailored stat bonuses and passives—switch freely in Camp.',
+    title: 'Branching Class Evolutions',
+    body: '3★ heroes permanently split into one of two branches; merge 3 of the same branch to reach 4★ and unlock a permanent Capstone.',
+    touchBody: 'Tap a 3★ hero to lock its permanent class branch; merge 3 of the same branch to reach 4★ and pick a Capstone.',
     category: 'camp',
     icon: 'sparkle',
     accentHex: '#c884ff'
@@ -999,9 +1000,16 @@ function isCellInEnemyZoc(battle: BattleState, coord: GridCoord | null | undefin
 
 function unitHasUnlockedDisplacementSkill(unit: BattleUnit | undefined): boolean {
   if (!unit || !unit.heroId) return false
-  const spec = HERO_SPECS[unit.heroId]
-  if (!spec) return false
-  return spec.skills.some(skill => skill.tier <= unit.stars && skill.displacement !== undefined)
+  for (let i = 0; i < 3; i++) {
+    const skill = getEffectiveHeroSkill(
+      unit.heroId,
+      i,
+      unit.stars >= 3 ? unit.subSpecId : undefined,
+      unit.stars >= 4 ? unit.tier4SpecId : undefined
+    )
+    if (skill && skill.tier <= unit.stars && skill.displacement !== undefined) return true
+  }
+  return false
 }
 
 function battleHasAllyPincerSetup(battle: BattleState): boolean {

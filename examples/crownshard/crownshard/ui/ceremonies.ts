@@ -224,6 +224,7 @@ export function drawAnimatedRevealCard(
     detail: string
     value: number
     isNew: boolean
+    stars?: number
     convertedShards?: number
     pityTriggered?: 'epic' | 'legendary'
     portrait?: CanvasImageSource
@@ -722,8 +723,8 @@ export interface FanfareDrawOpts {
   readonly accent: string
   readonly portrait?: CanvasImageSource
   /** Ascension only: new star count and the skill it unlocked. */
-  readonly stars?: 1 | 2 | 3
-  readonly skill?: { readonly tier: 1 | 2 | 3; readonly name: string; readonly desc: string; readonly vfx: SkillSpec['vfx']; readonly skillId: string }
+  readonly stars?: 1 | 2 | 3 | 4
+  readonly skill?: { readonly tier: 1 | 2 | 3 | 4; readonly name: string; readonly desc: string; readonly vfx: SkillSpec['vfx']; readonly skillId: string }
   /** Equip only: the item being equipped. */
   readonly item?: { readonly slot: EquipSlot; readonly equipId: string; readonly accentHex: string; readonly rarityLabel: string }
 }

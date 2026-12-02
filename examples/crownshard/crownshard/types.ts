@@ -132,6 +132,8 @@ export type HeroClassId =
   | 'cryomancer'
   | 'champion'
 
+export type HeroStarTier = 1 | 2 | 3 | 4
+
 export type HeroSubSpecId =
   | 'knight_templar'
   | 'knight_juggernaut'
@@ -149,6 +151,40 @@ export type HeroSubSpecId =
   | 'cryomancer_glacier_lord'
   | 'champion_sunlord'
   | 'champion_starforged'
+
+export type HeroTier4SpecId =
+  | 'knight_high_paladin'
+  | 'knight_dawnbreaker'
+  | 'knight_colossus'
+  | 'knight_warmaster'
+  | 'archer_sniper'
+  | 'archer_marksman'
+  | 'archer_tempest'
+  | 'archer_galebound'
+  | 'mage_infernalist'
+  | 'mage_cinderlord'
+  | 'mage_chronomancer'
+  | 'mage_voidcaller'
+  | 'cleric_seraphim'
+  | 'cleric_lightbringer'
+  | 'cleric_sunfire_zealot'
+  | 'cleric_justicar'
+  | 'rogue_assassin'
+  | 'rogue_reaper'
+  | 'rogue_phantom'
+  | 'rogue_venomlord'
+  | 'paladin_valkyrie'
+  | 'paladin_sunbringer'
+  | 'paladin_aegis_warden'
+  | 'paladin_ironclad'
+  | 'cryomancer_permafrost'
+  | 'cryomancer_rimeblade'
+  | 'cryomancer_avalanche'
+  | 'cryomancer_winterguard'
+  | 'champion_solar_sovereign'
+  | 'champion_crownbreaker'
+  | 'champion_astral_blade'
+  | 'champion_nova_knight'
 
 export type HeroBondRank = 0 | 1 | 2 | 3
 
@@ -301,7 +337,7 @@ export type SkillPattern = 'single' | 'cross' | 'area3' | 'line' | 'aura' | 'sel
 export interface SkillSpec {
   readonly id: string
   readonly name: string
-  readonly tier: 1 | 2 | 3
+  readonly tier: 1 | 2 | 3 | 4
   readonly desc: string
   readonly range: number
   readonly cooldown: number
@@ -500,6 +536,11 @@ export interface PackSpec {
   readonly guaranteedMinRarity: Rarity
   readonly weights: Record<Rarity, number>
   readonly featuredWeights?: Record<Rarity, number>
+  readonly heroStarWeights?: {
+    readonly star1: number
+    readonly star2: number
+    readonly star3: number
+  }
   readonly accentHex: string
 }
 
@@ -697,8 +738,9 @@ export interface ChapterSpec {
 export interface OwnedHeroCard {
   readonly uid: string
   readonly heroId: HeroClassId
-  stars: 1 | 2 | 3
+  stars: HeroStarTier
   subSpecId?: HeroSubSpecId
+  tier4SpecId?: HeroTier4SpecId
   level?: number
   xp?: number
   weaponUid: string | null
@@ -729,6 +771,8 @@ export interface PackRevealItem {
   readonly detail: string
   readonly value: number
   readonly isNew: boolean
+  readonly stars?: HeroStarTier
+  readonly subSpecId?: HeroSubSpecId
   readonly convertedShards?: number
   readonly pityTriggered?: 'epic' | 'legendary'
 }
@@ -763,8 +807,9 @@ export interface BattleUnit {
   readonly name: string
   readonly heroId?: HeroClassId
   readonly subSpecId?: HeroSubSpecId
+  readonly tier4SpecId?: HeroTier4SpecId
   readonly enemyId?: EnemyArchetypeId
-  readonly stars: 1 | 2 | 3
+  readonly stars: HeroStarTier
   level: number
   readonly isBoss: boolean
   bossPhase?: number
@@ -1010,8 +1055,9 @@ export interface TurnPreviewEntry {
   readonly name: string
   readonly heroId?: HeroClassId
   readonly subSpecId?: HeroSubSpecId
+  readonly tier4SpecId?: HeroTier4SpecId
   readonly enemyId?: EnemyArchetypeId
-  readonly stars: 1 | 2 | 3
+  readonly stars: HeroStarTier
   readonly speed: number
   readonly isCurrent: boolean
 }
@@ -1154,7 +1200,7 @@ export interface CombatForecast {
   readonly attackerUid: string | null
   readonly attackerName: string
   readonly attackerHeroId?: HeroClassId
-  readonly attackerStars: 1 | 2 | 3
+  readonly attackerStars: HeroStarTier
   readonly targetUid: string | null
   readonly targetName: string
   readonly targetTeam: 'ally' | 'enemy' | 'none'
@@ -1384,8 +1430,9 @@ export interface BattleUnitSnapshot {
   readonly name: string
   readonly heroId?: HeroClassId
   readonly subSpecId?: HeroSubSpecId
+  readonly tier4SpecId?: HeroTier4SpecId
   readonly enemyId?: EnemyArchetypeId
-  readonly stars: 1 | 2 | 3
+  readonly stars: HeroStarTier
   readonly level?: number
   readonly isBoss: boolean
   readonly bossPhase?: number

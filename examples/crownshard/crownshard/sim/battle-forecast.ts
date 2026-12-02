@@ -355,7 +355,7 @@ export function computeCombatForecast(state: GameState, col: number, row: number
   const isOffensive = armedSkill ? armedSkill.powerMul > 0 : true
   const isSupportOnly = Boolean(armedSkill && armedSkill.powerMul === 0)
   const isDawnsJudgmentSafe = Boolean(
-    armedSkill && armedSkill.id === 'dawns_judgment' && (!directUnit || directUnit.team !== active.team || isUnitDowned(directUnit))
+    armedSkill && armedSkill.canRevive && armedSkill.healAmount > 0 && armedSkill.powerMul > 0 && (!directUnit || directUnit.team !== active.team || isUnitDowned(directUnit))
   )
 
   const affectedUnits: BattleUnit[] = []
@@ -814,7 +814,8 @@ export function computeCombatForecast(state: GameState, col: number, row: number
       const skIsMelee = sk.range <= 1 && manhattan(skApproach.col, skApproach.row, primary.col, primary.row) === 1
       const skDrain = active.lifesteal + mutatorMeleeDrainBonus(battle, skIsMelee)
       const skLifesteal = skDrain > 0 && skHitHp > 0 ? Math.max(2, Math.round(skHitHp * skDrain)) : 0
-      const skSelfHeal = sk.healAmount > 0 && sk.pattern === 'single' ? sk.healAmount : 0
+      const skHybridSafe = Boolean(sk.canRevive && sk.healAmount > 0 && sk.powerMul > 0)
+      const skSelfHeal = sk.healAmount > 0 && !skHybridSafe && !sk.allyAuraHeal && sk.pattern !== 'aura' ? sk.healAmount : 0
       const skSelfShield = sk.shieldAmount > 0 && sk.pattern !== 'aura' ? sk.shieldAmount : 0
       const skPalBonus = computePaladinCounterBonus(primary, m.attackArc, Math.min(primary.shield, m.normalDmg))
       const skCounter = skCanCounter
@@ -914,7 +915,8 @@ export function computeCombatForecast(state: GameState, col: number, row: number
       const primaryLifesteal = primaryDrain > 0 && primaryHitHp > 0
         ? Math.max(2, Math.round(primaryHitHp * primaryDrain))
         : 0
-      const primarySelfHeal = armedSkill && armedSkill.healAmount > 0 && armedSkill.pattern === 'single'
+      const primaryHybridSafe = Boolean(armedSkill && armedSkill.canRevive && armedSkill.healAmount > 0 && armedSkill.powerMul > 0)
+      const primarySelfHeal = armedSkill && armedSkill.healAmount > 0 && !primaryHybridSafe && !armedSkill.allyAuraHeal && armedSkill.pattern !== 'aura'
         && armedSkill.target !== 'ally' && armedSkill.target !== 'self'
         ? armedSkill.healAmount
         : 0

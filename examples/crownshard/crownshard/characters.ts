@@ -900,7 +900,7 @@ export const ENEMY_RIGS: Record<EnemyArchetypeId, Rig> = {
 const customHeroRigCache = new Map<string, Rig>()
 
 export interface HeroVisualLoadout {
-  readonly stars?: 1 | 2 | 3
+  readonly stars?: 1 | 2 | 3 | 4
   readonly weaponId?: string
   readonly armorId?: string
   readonly relicId?: string

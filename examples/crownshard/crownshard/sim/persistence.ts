@@ -19,7 +19,7 @@ import { sanitizeClaimedMasteryMilestones, sanitizeClaimedStageMasteryChests, sa
 import { abandonEndlessRun, cloneEndlessRunState, isEndlessBlessingId, normalizeEndlessBlessings, sanitizeEndlessRunState } from '../endless-roguelite.ts'
 import { cloneWorldMapEvent, isWorldEventKind, sanitizeWorldMapEvents } from '../world-events.ts'
 import { cloneBossTelegraphs, validateBossTelegraphs } from '../boss-telegraphs.ts'
-import { sanitizeHeroSubSpec } from '../sub-specializations.ts'
+import { sanitizeHeroSubSpec, sanitizeHeroTier4Spec } from '../sub-specializations.ts'
 import { clamp, isCellInBounds, isGeyserEruptingOnTurn } from './core.ts'
 import { isStageUnlocked, getNextRecommendedStage, createInitialCampaign } from './campaign.ts'
 import { refreshHighlights } from './battle-grid.ts'
@@ -116,11 +116,13 @@ function toDifficultyLevel(raw: number): DifficultyLevel {
   return 8
 }
 
-function toStarTier(raw: number): 1 | 2 | 3 {
-  const s = clamp(Math.round(raw), 1, 3)
+function toStarTier(raw: number): 1 | 2 | 3 | 4 {
+  if (!Number.isFinite(raw)) return 1
+  const s = clamp(Math.round(raw), 1, 4)
   if (s === 1) return 1
   if (s === 2) return 2
-  return 3
+  if (s === 3) return 3
+  return 4
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -172,12 +174,15 @@ function cloneCampaignFromSave(c: SavedCampaignState, fallbackSeed: number): Cam
     heroes: c.heroes.map(h => {
       const level = normalizeHeroLevel(h.level)
       const xp = normalizeHeroXp(level, h.xp)
-      const subSpecId = sanitizeHeroSubSpec(h.heroId, h.stars, h.subSpecId)
+      const stars = toStarTier(h.stars)
+      const subSpecId = sanitizeHeroSubSpec(h.heroId, stars, h.subSpecId)
+      const tier4SpecId = sanitizeHeroTier4Spec(h.heroId, stars, subSpecId, h.tier4SpecId)
       return {
         uid: h.uid,
         heroId: h.heroId,
-        stars: h.stars,
+        stars,
         ...(subSpecId !== undefined ? { subSpecId } : {}),
+        ...(tier4SpecId !== undefined ? { tier4SpecId } : {}),
         level,
         xp,
         weaponUid: h.weaponUid,
@@ -367,6 +372,7 @@ export function serializeBattleState(
       name: u.name,
       ...(u.heroId !== undefined ? { heroId: u.heroId } : {}),
       ...(u.subSpecId !== undefined ? { subSpecId: u.subSpecId } : {}),
+      ...(u.tier4SpecId !== undefined ? { tier4SpecId: u.tier4SpecId } : {}),
       ...(u.enemyId !== undefined ? { enemyId: u.enemyId } : {}),
       stars: u.stars,
       level: normalizeHeroLevel(u.level),
@@ -764,6 +770,9 @@ export function validateBattleSnapshot(raw: unknown): BattleSaveSnapshot | null 
     const subSpecId = team === 'ally' && heroId !== undefined
       ? sanitizeHeroSubSpec(heroId, stars, item.subSpecId)
       : undefined
+    const tier4SpecId = team === 'ally' && heroId !== undefined
+      ? sanitizeHeroTier4Spec(heroId, stars, subSpecId, item.tier4SpecId)
+      : undefined
 
     units.push({
       uid: item.uid,
@@ -771,6 +780,7 @@ export function validateBattleSnapshot(raw: unknown): BattleSaveSnapshot | null 
       name: item.name,
       ...(heroId !== undefined ? { heroId } : {}),
       ...(subSpecId !== undefined ? { subSpecId } : {}),
+      ...(tier4SpecId !== undefined ? { tier4SpecId } : {}),
       ...(enemyId !== undefined ? { enemyId } : {}),
       stars,
       level: unitLevel,
@@ -972,6 +982,7 @@ export function restoreBattleState(state: GameState, snapshot: unknown): boolean
       name: u.name,
       ...(u.heroId !== undefined ? { heroId: u.heroId } : {}),
       ...(u.subSpecId !== undefined ? { subSpecId: u.subSpecId } : {}),
+      ...(u.tier4SpecId !== undefined ? { tier4SpecId: u.tier4SpecId } : {}),
       ...(u.enemyId !== undefined ? { enemyId: u.enemyId } : {}),
       stars: u.stars,
       level: normalizeHeroLevel(u.level),
@@ -1283,12 +1294,15 @@ export function serializeSave(state: GameState): SaveData {
       heroes: state.campaign.heroes.map(h => {
         const level = normalizeHeroLevel(h.level)
         const xp = normalizeHeroXp(level, h.xp)
-        const subSpecId = sanitizeHeroSubSpec(h.heroId, h.stars, h.subSpecId)
+        const stars = toStarTier(h.stars)
+        const subSpecId = sanitizeHeroSubSpec(h.heroId, stars, h.subSpecId)
+        const tier4SpecId = sanitizeHeroTier4Spec(h.heroId, stars, subSpecId, h.tier4SpecId)
         return {
           uid: h.uid,
           heroId: h.heroId,
-          stars: h.stars,
+          stars,
           ...(subSpecId !== undefined ? { subSpecId } : {}),
+          ...(tier4SpecId !== undefined ? { tier4SpecId } : {}),
           level,
           xp,
           weaponUid: h.weaponUid,
@@ -1350,12 +1364,15 @@ export function loadSave(storage: StorageLike | null | undefined): SaveData | nu
       .map(h => {
         const level = normalizeHeroLevel(h.level)
         const xp = normalizeHeroXp(level, h.xp)
-        const subSpecId = sanitizeHeroSubSpec(h.heroId, h.stars, h.subSpecId)
+        const stars = toStarTier(h.stars)
+        const subSpecId = sanitizeHeroSubSpec(h.heroId, stars, h.subSpecId)
+        const tier4SpecId = sanitizeHeroTier4Spec(h.heroId, stars, subSpecId, h.tier4SpecId)
         return {
           uid: h.uid,
           heroId: h.heroId,
-          stars: h.stars,
+          stars,
           ...(subSpecId !== undefined ? { subSpecId } : {}),
+          ...(tier4SpecId !== undefined ? { tier4SpecId } : {}),
           level,
           xp,
           weaponUid: h.weaponUid,

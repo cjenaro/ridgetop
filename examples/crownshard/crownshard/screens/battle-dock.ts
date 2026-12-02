@@ -71,7 +71,12 @@ export function buildBattleDockSection(p: BattleDockSectionParams) {
 
       const tiers: LayoutNode[] = []
       for (let i = 0; i < 3; i++) {
-        const sk = getEffectiveHeroSkill(active.heroId, i, active.stars >= 3 ? active.subSpecId : undefined) ?? spec.skills[i]
+        const sk = getEffectiveHeroSkill(
+          active.heroId,
+          i,
+          active.stars >= 3 ? active.subSpecId : undefined,
+          active.stars >= 4 ? active.tier4SpecId : undefined
+        ) ?? spec.skills[i]
         const unlocked = active.stars >= sk.tier
         const cd = active.cooldowns[i]
         const armed = battle.armedSkillIndex === i
@@ -280,7 +285,7 @@ export function buildBattleDockSection(p: BattleDockSectionParams) {
     const activePortrait = battleUnitPortrait(s, inspected ?? undefined)
     const roleLabel = inspected
       ? (inspected.heroId
-          ? getEffectiveHeroTitle(inspected.heroId, inspected.stars, inspected.subSpecId)
+          ? getEffectiveHeroTitle(inspected.heroId, inspected.stars, inspected.subSpecId, inspected.tier4SpecId)
           : inspected.isBoss
             ? ((inspected.bossPhase ?? 1) >= 2 ? 'Boss · Phase II' : 'Boss')
             : 'Foe')

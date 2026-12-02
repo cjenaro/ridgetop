@@ -118,9 +118,31 @@ export type {
   BossPhaseShiftResult, BossPhaseShiftSpec, BossTelegraphHudSummary,
   BossTelegraphPattern, BossTelegraphPlan
 } from './boss-telegraphs.ts'
-export { ALL_HERO_SUB_SPEC_IDS, HERO_SUB_SPECS, getEffectiveHeroSkill, getEffectiveHeroTitle, getHeroSubSpecById, getHeroSubSpecOptions, isValidSubSpecForHero, needsSubSpecChoice, sanitizeHeroSubSpec, selectHeroSubSpec } from './sub-specializations.ts'
-export type { HeroSubSpec, HeroSubSpecStatBonus } from './sub-specializations.ts'
-export type { BattleSpeedMultiplier, HeroSubSpecId, PackPityStatus } from './types.ts'
+export {
+  ALL_HERO_SUB_SPEC_IDS,
+  ALL_HERO_TIER4_SPEC_IDS,
+  HERO_SUB_SPECS,
+  HERO_TIER4_SPECS,
+  getAllHeroTier4SpecsForHero,
+  getEffectiveHeroSkill,
+  getEffectiveHeroTitle,
+  getHeroLineageLabel,
+  getHeroSubSpecById,
+  getHeroSubSpecOptions,
+  getHeroTier4SpecById,
+  getHeroTier4SpecOptions,
+  isValidSubSpecForHero,
+  isValidTier4SpecForHero,
+  needsAnyEvolutionChoice,
+  needsSubSpecChoice,
+  needsTier4SpecChoice,
+  sanitizeHeroSubSpec,
+  sanitizeHeroTier4Spec,
+  selectHeroSubSpec,
+  selectHeroTier4Spec
+} from './sub-specializations.ts'
+export type { HeroSubSpec, HeroSubSpecStatBonus, HeroTier4Spec } from './sub-specializations.ts'
+export type { BattleSpeedMultiplier, HeroStarTier, HeroSubSpecId, HeroTier4SpecId, PackPityStatus } from './types.ts'
 export { applyDisplacement, resolveDisplacementPreview } from './forced-movement.ts'
 export { classifyElement, classifyHazardElement, collectWildfirePatch, previewElementalCombo, triggerElementalCombo } from './elemental-combos.ts'
 export { KO_COUNTDOWN_TURNS, isUnitActive, isUnitDowned } from './types.ts'

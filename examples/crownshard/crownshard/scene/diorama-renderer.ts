@@ -340,7 +340,7 @@ export function buildWorldMapDioramaBatches(): InstanceBatch[] {
 
     for (let i = 0; i < displayed.length; i++) {
       const { hero, x: hx, z: hz, yaw, isSelected } = displayed[i]
-      const scale = hero.stars === 3 ? 1.16 : hero.stars === 2 ? 1.07 : 1.0
+      const scale = hero.stars === 4 ? 1.24 : hero.stars === 3 ? 1.16 : hero.stars === 2 ? 1.07 : 1.0
       const fx = getFx(ctx, 'camp_' + hero.uid)
       const anim = fx.anim
 

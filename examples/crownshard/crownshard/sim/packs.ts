@@ -1,7 +1,19 @@
 import { EQUIPMENT_LIST, HERO_LIST, PACK_BY_ID, RARITY_ORDER, TACTIC_LIST } from '../data.ts'
 import { getDuplicateMaxHeroShards, hasMaxedHero, resolvePackPityFloor, selectProtectedEquipment, selectProtectedHero, updatePackPityCounters } from '../forge.ts'
-import type { CampaignState, EquipmentSpec, GameState, OwnedEquipCard, OwnedHeroCard, OwnedTacticCard, PackId, PackRevealItem, Rarity, TacticCardSpec } from '../types.ts'
+import { getHeroSubSpecOptions } from '../sub-specializations.ts'
+import type { CampaignState, EquipmentSpec, GameState, HeroStarTier, OwnedEquipCard, OwnedHeroCard, OwnedTacticCard, PackId, PackRevealItem, PackSpec, Rarity, TacticCardSpec } from '../types.ts'
 import { rarityRank, randFloat, allocUid, computeCardValue } from './core.ts'
+
+export function rollHeroPackStars(campaign: CampaignState, pack: PackSpec): HeroStarTier {
+  const w = pack.heroStarWeights
+  if (!w) return 1
+  const total = w.star1 + w.star2 + w.star3
+  if (total <= 0) return 1
+  const roll = randFloat(campaign) * total
+  if (roll < w.star3) return 3
+  if (roll < w.star3 + w.star2) return 2
+  return 1
+}
 
 export function rollRarity(campaign: CampaignState, weights: Record<Rarity, number>, minRarity: Rarity): Rarity {
   const minIdx = rarityRank(minRarity)
@@ -106,10 +118,17 @@ export function buyPack(state: GameState, packId: PackId): PackRevealItem[] | nu
         })
       } else {
         const isNew = !campaign.heroes.some(h => h.heroId === heroSpec.id)
+        const pulledStars = rollHeroPackStars(campaign, pack)
+        let rolledSubSpec: ReturnType<typeof getHeroSubSpecOptions>[number] | undefined
+        if (pulledStars === 3) {
+          const branchOpts = getHeroSubSpecOptions(heroSpec.id)
+          rolledSubSpec = branchOpts[Math.floor(randFloat(campaign) * branchOpts.length) % branchOpts.length]
+        }
         const card: OwnedHeroCard = {
           uid: allocUid(campaign, 'hero'),
           heroId: heroSpec.id,
-          stars: 1,
+          stars: pulledStars,
+          ...(rolledSubSpec ? { subSpecId: rolledSubSpec.id } : {}),
           level: 1,
           xp: 0,
           weaponUid: null,
@@ -117,16 +136,24 @@ export function buyPack(state: GameState, packId: PackId): PackRevealItem[] | nu
           relicUid: null
         }
         campaign.heroes.push(card)
-        const copies = campaign.heroes.filter(h => h.heroId === heroSpec.id && h.stars === 1).length
+        const copies = pulledStars === 3 && rolledSubSpec
+          ? campaign.heroes.filter(h => h.heroId === heroSpec.id && h.stars === 3 && h.subSpecId === rolledSubSpec.id).length
+          : campaign.heroes.filter(h => h.heroId === heroSpec.id && h.stars === pulledStars).length
+        const titleLabel = rolledSubSpec ? rolledSubSpec.title : heroSpec.title
+        const detailLabel = rolledSubSpec
+          ? `Hero 3★ ${rolledSubSpec.title} · Copies: ${copies}/3`
+          : `Hero ${pulledStars}★ · Copies: ${copies}/3`
         reveal.push({
           kind: 'hero',
           uid: card.uid,
           refId: heroSpec.id,
-          name: `${heroSpec.name} (${heroSpec.title})`,
+          name: `${heroSpec.name} (${titleLabel})`,
           rarity: heroSpec.rarity,
-          detail: `Hero 1* · Copies: ${copies}/3`,
-          value: computeCardValue(heroSpec.rarity, 1),
+          detail: detailLabel,
+          value: computeCardValue(heroSpec.rarity, pulledStars),
           isNew,
+          stars: pulledStars,
+          ...(rolledSubSpec ? { subSpecId: rolledSubSpec.id } : {}),
           ...(pityTriggered ? { pityTriggered } : {})
         })
       }

@@ -16,7 +16,7 @@ import { arcaneSurgeApBonuses, computeScaledEnemyStats, getTierReinforcementArch
 import { createInitialStageMechanicState } from '../expansion-act1.ts'
 import { applyEndlessBlessingsToUnit, buildEndlessWaveEnemies, computeEndlessBlessingModifiers, formatEndlessBiomeLabel, isEndlessBossWave, normalizeEndlessBlessings, selectEndlessWaveStage, startEndlessRun } from '../endless-roguelite.ts'
 import { buildWorldEventChapterSpec } from '../world-events.ts'
-import { sanitizeHeroSubSpec } from '../sub-specializations.ts'
+import { sanitizeHeroSubSpec, sanitizeHeroTier4Spec } from '../sub-specializations.ts'
 import { clamp, randFloat, isCellInBounds, unitAt, getUnitByUid, manhattan } from './core.ts'
 import { getHeroByUid, maxSquadSize, computeHeroStats, getEquipmentByUid } from './campaign.ts'
 import { setUnitFacing } from './battle-grid.ts'
@@ -757,12 +757,14 @@ export function buildBattleStateInternal(
       else if (st === 'haste') startHaste = Math.max(startHaste, 2)
     }
     const validSubSpecId = sanitizeHeroSubSpec(hero.heroId, hero.stars, hero.subSpecId)
+    const validTier4SpecId = sanitizeHeroTier4Spec(hero.heroId, hero.stars, validSubSpecId, hero.tier4SpecId)
     const allyUnit: BattleUnit = {
       uid: hero.uid,
       team: 'ally',
       name: spec.name,
       heroId: hero.heroId,
       ...(validSubSpecId !== undefined ? { subSpecId: validSubSpecId } : {}),
+      ...(validTier4SpecId !== undefined ? { tier4SpecId: validTier4SpecId } : {}),
       stars: hero.stars,
       level: normalizeHeroLevel(hero.level),
       isBoss: false,
@@ -831,10 +833,13 @@ export function buildBattleStateInternal(
   const allEnemySpawns: readonly ChapterSpec['enemies'][number][] = tierReinforcements.length > 0
     ? [...chapter.enemies, ...tierReinforcements]
     : chapter.enemies
+  const campaignDifficultyScale = endlessWave === 0 && chapter.difficulty >= 3
+    ? 1 + (chapter.difficulty - 2) * 0.04
+    : 1
   for (let i = 0; i < allEnemySpawns.length; i++) {
     const spawn = allEnemySpawns[i]
     const spec = ENEMY_SPECS[spawn.id]
-    const scale = (spawn.levelScale ?? 1) * waveScale
+    const scale = (spawn.levelScale ?? 1) * waveScale * campaignDifficultyScale
     const scaled = computeScaledEnemyStats(
       {
         maxHp: Math.round(spec.maxHp * scale),

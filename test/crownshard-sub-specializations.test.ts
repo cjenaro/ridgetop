@@ -5,19 +5,31 @@ import type { CanvasWidgetDrawState, LayoutRect } from '../packages/ridgetop/fra
 import { HERO_LIST, HERO_SPECS } from '../examples/crownshard/crownshard/data.ts'
 import {
   ALL_HERO_SUB_SPEC_IDS,
+  ALL_HERO_TIER4_SPEC_IDS,
   HERO_SUB_SPECS,
+  HERO_TIER4_SPECS,
+  getAllHeroTier4SpecsForHero,
   getEffectiveHeroSkill,
   getEffectiveHeroTitle,
+  getHeroLineageLabel,
   getHeroSubSpecById,
   getHeroSubSpecOptions,
+  getHeroTier4SpecById,
+  getHeroTier4SpecOptions,
   isValidSubSpecForHero,
+  isValidTier4SpecForHero,
   needsSubSpecChoice,
+  needsTier4SpecChoice,
   sanitizeHeroSubSpec,
-  selectHeroSubSpec
+  sanitizeHeroTier4Spec,
+  selectHeroSubSpec,
+  selectHeroTier4Spec
 } from '../examples/crownshard/crownshard/sub-specializations.ts'
 import {
   SAVE_KEY,
   armSkill,
+  buyPack,
+  canMergeHero,
   computeHeroStats,
   confirmDeployment,
   createInitialState,
@@ -181,7 +193,7 @@ test('selectHeroSubSpec rejects 1-star, 2-star, unknown UID, and mismatched clas
   assert.equal(knight.subSpecId, undefined)
 })
 
-test('ascending to 3-star via mergeHero keeps legacy baseline until chosen, then updates stats, title, and Skill 3', () => {
+test('ascending to 3-star via 3x 2-star mergeHero locks chosen branch permanently and updates stats, title, and Skill 3', () => {
   const state = createInitialState(202)
   const knight = state.campaign.heroes.find(h => h.heroId === 'knight')!
   knight.weaponUid = null
@@ -189,18 +201,29 @@ test('ascending to 3-star via mergeHero keeps legacy baseline until chosen, then
   knight.relicUid = null
   knight.stars = 2
 
-  // Add second 2-star knight copy for 2★ -> 3★ ascension
-  const fodder: OwnedHeroCard = {
-    uid: 'hero_fodder_knight_2s',
-    heroId: 'knight',
-    stars: 2,
-    level: 1,
-    xp: 0,
-    weaponUid: null,
-    armorUid: null,
-    relicUid: null
-  }
-  state.campaign.heroes.push(fodder)
+  // Add two more 2-star knight copies for 3x 2★ -> 3★ ascension
+  state.campaign.heroes.push(
+    {
+      uid: 'hero_fodder_knight_2s_a',
+      heroId: 'knight',
+      stars: 2,
+      level: 1,
+      xp: 0,
+      weaponUid: null,
+      armorUid: null,
+      relicUid: null
+    },
+    {
+      uid: 'hero_fodder_knight_2s_b',
+      heroId: 'knight',
+      stars: 2,
+      level: 1,
+      xp: 0,
+      weaponUid: null,
+      armorUid: null,
+      relicUid: null
+    }
+  )
 
   assert.equal(mergeHero(state, knight.uid), true)
   assert.equal(knight.stars, 3)
@@ -210,7 +233,7 @@ test('ascending to 3-star via mergeHero keeps legacy baseline until chosen, then
 
   const base3StarStats = computeHeroStats(state.campaign, knight)
 
-  // Pick Templar (+12 HP, +2 DEF, Aegis Judgment)
+  // Pick Templar (+12 HP, +2 DEF, Aegis Judgment) — permanently locked on this card
   assert.equal(selectHeroSubSpec(state, knight.uid, 'knight_templar'), true)
   assert.equal(needsSubSpecChoice(knight), false)
   assert.equal(getEffectiveHeroTitle('knight', 3, knight.subSpecId), 'Templar')
@@ -220,41 +243,34 @@ test('ascending to 3-star via mergeHero keeps legacy baseline until chosen, then
   assert.equal(templarStats.atk, base3StarStats.atk)
   assert.equal(getEffectiveHeroSkill('knight', 2, knight.subSpecId)?.id, 'aegis_judgment')
 
-  // Switch to Juggernaut (+4 ATK, +16 HP, Crown Cleave w/ knockback)
-  assert.equal(selectHeroSubSpec(state, knight.uid, 'knight_juggernaut'), true)
-  assert.equal(getEffectiveHeroTitle('knight', 3, knight.subSpecId), 'Juggernaut')
-  const juggernautStats = computeHeroStats(state.campaign, knight)
-  assert.equal(juggernautStats.maxHp, base3StarStats.maxHp + 16)
-  assert.equal(juggernautStats.atk, base3StarStats.atk + 4)
-  assert.equal(juggernautStats.def, base3StarStats.def)
-  const jugUlt = getEffectiveHeroSkill('knight', 2, knight.subSpecId)
-  assert.equal(jugUlt?.id, 'solar_cleave')
-  assert.deepEqual(jugUlt?.displacement, { kind: 'knockback', distance: 1 })
+  // Attempting to switch to Juggernaut on the same card must be rejected (permanent lock-in)
+  assert.equal(selectHeroSubSpec(state, knight.uid, 'knight_juggernaut'), false)
+  assert.equal(knight.subSpecId, 'knight_templar')
 })
 
-test('switching between Path A and Path B updates stats and battle Skill 3 across all 8 classes', () => {
+test('selecting Path A or Path B updates stats and battle Skill 3 across all 8 classes', () => {
   const classes: readonly HeroClassId[] = [
     'knight', 'archer', 'mage', 'cleric', 'rogue', 'paladin', 'cryomancer', 'champion'
   ]
   for (const heroId of classes) {
-    const state = createInitialState(303)
-    const hero: OwnedHeroCard = {
-      uid: `hero_test_${heroId}`,
-      heroId,
-      stars: 3,
-      level: 1,
-      xp: 0,
-      weaponUid: null,
-      armorUid: null,
-      relicUid: null
-    }
-    state.campaign.heroes = [hero]
-    state.campaign.squadUids = [hero.uid]
-
-    const baseStats = computeHeroStats(state.campaign, hero)
     const [pathA, pathB] = getHeroSubSpecOptions(heroId)
 
     for (const path of [pathA, pathB]) {
+      const state = createInitialState(303)
+      const hero: OwnedHeroCard = {
+        uid: `hero_test_${path.id}`,
+        heroId,
+        stars: 3,
+        level: 1,
+        xp: 0,
+        weaponUid: null,
+        armorUid: null,
+        relicUid: null
+      }
+      state.campaign.heroes = [hero]
+      state.campaign.squadUids = [hero.uid]
+
+      const baseStats = computeHeroStats(state.campaign, hero)
       assert.equal(selectHeroSubSpec(state, hero.uid, path.id), true)
       const stats = computeHeroStats(state.campaign, hero)
       assert.equal(stats.maxHp, baseStats.maxHp + (path.bonuses.hp ?? 0), `${path.id} HP`)
@@ -794,4 +810,261 @@ test('Camp 3-star mastery picker layout has zero clipping/overlap and generous t
     const lastSkill = rects.get(mobile ? (h >= 760 ? 'ins-sk-2' : 'ins-sk-1') : wide ? 'ins-sk-2' : 'sq-subspec-1')!
     assert.equal(rectInside(lastSkill, parentCol), true, `${vp.name} bottom item clips outside container`)
   }
+})
+
+
+test('all 16 Tier-3 branches define exactly 2 unique Tier-4 capstones (32 total) with distinct skills and bonuses', () => {
+  assert.equal(ALL_HERO_TIER4_SPEC_IDS.length, 32)
+  assert.equal(new Set(ALL_HERO_TIER4_SPEC_IDS).size, 32)
+  const seenSkillIds = new Set<string>()
+  const seenTitles = new Set<string>()
+
+  for (const heroSpec of HERO_LIST) {
+    const all4 = getAllHeroTier4SpecsForHero(heroSpec.id)
+    assert.equal(all4.length, 4, `${heroSpec.id} should have 4 Tier-4 capstones`)
+    for (const subSpec of getHeroSubSpecOptions(heroSpec.id)) {
+      const pair = getHeroTier4SpecOptions(subSpec.id)
+      assert.equal(pair.length, 2)
+      assert.equal(HERO_TIER4_SPECS[subSpec.id].length, 2)
+      const [cA, cB] = pair
+      assert.notEqual(cA.id, cB.id)
+      assert.notEqual(cA.title, cB.title)
+      assert.notEqual(cA.ultimate.id, cB.ultimate.id)
+      assert.notEqual(JSON.stringify(cA.bonuses), JSON.stringify(cB.bonuses))
+
+      for (const cap of pair) {
+        assert.equal(cap.heroId, heroSpec.id)
+        assert.equal(cap.parentSubSpecId, subSpec.id)
+        assert.equal(getHeroTier4SpecById(cap.id)?.id, cap.id)
+        assert.equal(isValidTier4SpecForHero(heroSpec.id, subSpec.id, cap.id), true)
+        assert.equal(cap.ultimate.tier, 4)
+        assert.equal(seenSkillIds.has(cap.ultimate.id), false, `duplicate Tier-4 skill id ${cap.ultimate.id}`)
+        seenSkillIds.add(cap.ultimate.id)
+        assert.equal(seenTitles.has(cap.title), false, `duplicate Tier-4 title ${cap.title}`)
+        seenTitles.add(cap.title)
+      }
+    }
+  }
+})
+
+test('3x exact-branch 3-star merge ascends to 4-star, locks capstone permanently, stacks bonuses, and round-trips saves', () => {
+  const storage = createMemoryStorage()
+  const state = createInitialState(1111)
+  const archer = state.campaign.heroes.find(h => h.heroId === 'archer')!
+  archer.weaponUid = null
+  archer.armorUid = null
+  archer.relicUid = null
+  archer.stars = 3
+
+  // Unbranched 3★ cannot merge to 4★ even with other 3★ archers
+  state.campaign.heroes.push(
+    { uid: 'a_3_sharp_1', heroId: 'archer', stars: 3, subSpecId: 'archer_sharpshooter', level: 1, xp: 0, weaponUid: null, armorUid: null, relicUid: null },
+    { uid: 'a_3_storm_1', heroId: 'archer', stars: 3, subSpecId: 'archer_stormwarden', level: 1, xp: 0, weaponUid: null, armorUid: null, relicUid: null }
+  )
+  assert.equal(canMergeHero(state.campaign, archer.uid), false)
+  assert.equal(mergeHero(state, archer.uid), false)
+
+  // Lock archer into Sharpshooter — still cannot merge with 1 Sharpshooter + 1 Stormwarden (must be exact same branch!)
+  assert.equal(selectHeroSubSpec(state, archer.uid, 'archer_sharpshooter'), true)
+  assert.equal(canMergeHero(state.campaign, archer.uid), false)
+
+  // Add second Sharpshooter fodder -> now 3x Sharpshooter -> ascends to 4★!
+  state.campaign.heroes.push(
+    { uid: 'a_3_sharp_2', heroId: 'archer', stars: 3, subSpecId: 'archer_sharpshooter', level: 1, xp: 0, weaponUid: null, armorUid: null, relicUid: null }
+  )
+  assert.equal(canMergeHero(state.campaign, archer.uid), true)
+  assert.equal(mergeHero(state, archer.uid), true)
+  assert.equal(archer.stars, 4)
+  assert.equal(archer.subSpecId, 'archer_sharpshooter')
+  assert.equal(archer.tier4SpecId, undefined)
+  assert.equal(needsTier4SpecChoice(archer), true)
+  // Stormwarden fodder was NOT consumed
+  assert.ok(state.campaign.heroes.some(h => h.uid === 'a_3_storm_1'))
+
+  // Wrong parent capstone is rejected
+  assert.equal(selectHeroTier4Spec(state, archer.uid, 'archer_tempest'), false)
+
+  const preCapstoneStats = computeHeroStats(state.campaign, archer)
+  // Pick Sniper (+5 ATK, +14% Crit, +1 RNG -> stacked on Sharpshooter's +1 RNG!)
+  assert.equal(selectHeroTier4Spec(state, archer.uid, 'archer_sniper'), true)
+  assert.equal(needsTier4SpecChoice(archer), false)
+  assert.equal(getEffectiveHeroTitle('archer', 4, archer.subSpecId, archer.tier4SpecId), 'Sniper')
+  assert.equal(getHeroLineageLabel('archer', 4, archer.subSpecId, archer.tier4SpecId), 'Archer › Sharpshooter › Sniper')
+
+  // Permanent lock-in at 4★: cannot swap to Marksman
+  assert.equal(selectHeroTier4Spec(state, archer.uid, 'archer_marksman'), false)
+  assert.equal(archer.tier4SpecId, 'archer_sniper')
+
+  const sniperStats = computeHeroStats(state.campaign, archer)
+  assert.equal(sniperStats.atk, preCapstoneStats.atk + 5)
+  assert.equal(sniperStats.range, preCapstoneStats.range + 1)
+  assert.equal(getEffectiveHeroSkill('archer', 2, archer.subSpecId, archer.tier4SpecId)?.id, 'deadeye_execution')
+
+  // Battle unit + save/load round-trip preserves 4★ & tier4SpecId
+  assert.ok(startChapterBattle(state, 0))
+  if (state.battle!.phase === 'deploy') confirmDeployment(state)
+  const bArcher = state.battle!.units.find(u => u.uid === archer.uid)!
+  assert.equal(bArcher.stars, 4)
+  assert.equal(bArcher.tier4SpecId, 'archer_sniper')
+  assert.equal(getHeroSkill(bArcher, 2)?.id, 'deadeye_execution')
+
+  persistSave(storage, state)
+  const loaded = loadSave(storage)!
+  const restored = createInitialState(2222, loaded)
+  const rArcher = restored.campaign.heroes.find(h => h.uid === archer.uid)!
+  assert.equal(rArcher.stars, 4)
+  assert.equal(rArcher.subSpecId, 'archer_sharpshooter')
+  assert.equal(rArcher.tier4SpecId, 'archer_sniper')
+  assert.equal(restored.battle!.units.find(u => u.uid === archer.uid)?.tier4SpecId, 'archer_sniper')
+  assert.equal(sanitizeHeroTier4Spec('archer', 3, 'archer_sharpshooter', 'archer_sniper'), undefined)
+})
+
+test('Vanguard and Sovereign decks roll higher-star heroes and Sovereign 3-star pulls arrive already branched', () => {
+  const recruitState = createInitialState(7701)
+  recruitState.campaign.gold = 50000
+  for (let i = 0; i < 40; i++) {
+    const cards = buyPack(recruitState, 'recruit')!
+    for (const c of cards) {
+      if (c.kind === 'hero' && !c.convertedShards) {
+        assert.equal(c.stars, 1, 'Recruit deck should only roll 1★ heroes')
+      }
+    }
+  }
+
+  const sovState = createInitialState(7702)
+  sovState.campaign.gold = 500000
+  let saw2Star = 0
+  let saw3StarBranched = 0
+  for (let i = 0; i < 120; i++) {
+    const cards = buyPack(sovState, 'sovereign')!
+    for (const c of cards) {
+      if (c.kind === 'hero' && !c.convertedShards) {
+        if (c.stars === 2) saw2Star++
+        if (c.stars === 3) {
+          assert.ok(c.subSpecId !== undefined, 'Sovereign 3★ hero pull must arrive with a pre-rolled Tier-3 branch')
+          const card = sovState.campaign.heroes.find(h => h.uid === c.uid)!
+          assert.equal(card.subSpecId, c.subSpecId)
+          assert.equal(needsSubSpecChoice(card), false)
+          saw3StarBranched++
+        }
+      }
+    }
+  }
+  assert.ok(saw2Star > 0, 'Sovereign deck should roll 2★ heroes')
+  assert.ok(saw3StarBranched > 0, 'Sovereign deck should roll already-branched 3★ heroes')
+})
+
+
+test('Tier-4 Cleric Seraphim revives/heals allies without friendly fire and Paladin Valkyrie self-heals on AoE cast', () => {
+  const state = createInitialState(8801)
+  const seraphimCard: OwnedHeroCard = {
+    uid: 'hero_cleric_seraphim',
+    heroId: 'cleric',
+    stars: 4,
+    subSpecId: 'cleric_oracle',
+    tier4SpecId: 'cleric_seraphim',
+    level: 1,
+    xp: 0,
+    weaponUid: null,
+    armorUid: null,
+    relicUid: null
+  }
+  const allyLiveCard: OwnedHeroCard = {
+    uid: 'hero_ally_live',
+    heroId: 'knight',
+    stars: 1,
+    level: 1,
+    xp: 0,
+    weaponUid: null,
+    armorUid: null,
+    relicUid: null
+  }
+  const allyDownCard: OwnedHeroCard = {
+    uid: 'hero_ally_down',
+    heroId: 'archer',
+    stars: 1,
+    level: 1,
+    xp: 0,
+    weaponUid: null,
+    armorUid: null,
+    relicUid: null
+  }
+  state.campaign.heroes = [seraphimCard, allyLiveCard, allyDownCard]
+  state.campaign.squadUids = [seraphimCard.uid, allyLiveCard.uid, allyDownCard.uid]
+
+  assert.ok(startChapterBattle(state, 0))
+  if (state.battle!.phase === 'deploy') confirmDeployment(state)
+  const battle = state.battle!
+  for (let r = 0; r < battle.rows; r++) {
+    for (let c = 0; c < battle.cols; c++) {
+      battle.cells[r][c].terrain = 'grass'
+      battle.cells[r][c].walkable = true
+      battle.cells[r][c].elevation = 0
+    }
+  }
+  const caster = battle.units.find(u => u.uid === seraphimCard.uid)!
+  const liveAlly = battle.units.find(u => u.uid === allyLiveCard.uid)!
+  const downAlly = battle.units.find(u => u.uid === allyDownCard.uid)!
+  const enemy = battle.units.find(u => u.team === 'enemy' && u.alive)!
+
+  caster.col = 1; caster.row = 2; caster.acted = false; caster.moved = false; caster.cooldowns = [0, 0, 0]
+  enemy.col = 3; enemy.row = 2; enemy.maxHp = 500; enemy.hp = 500; enemy.shield = 0
+  liveAlly.col = 3; liveAlly.row = 1; liveAlly.hp = 20; liveAlly.shield = 0
+  downAlly.col = 3; downAlly.row = 3; downAlly.hp = 0; downAlly.alive = false; downAlly.downed = true; downAlly.koCountdown = 2
+
+  battle.phase = 'player'
+  battle.activeUnitUid = caster.uid
+  battle.selectedUnitUid = caster.uid
+
+  assert.equal(armSkill(state, 2), true)
+  assert.equal(selectTile(state, enemy.col, enemy.row), true)
+  if (!caster.acted) assert.equal(selectTile(state, enemy.col, enemy.row), true)
+
+  assert.equal(caster.acted, true)
+  assert.ok(enemy.hp < 500, 'Seraphim Grace should damage enemy')
+  assert.ok(liveAlly.hp > 20, 'Seraphim Grace should heal living ally instead of friendly-firing')
+  assert.equal(downAlly.alive, true, 'Seraphim Grace should revive downed ally')
+  assert.equal(downAlly.downed, false)
+
+  // Paladin Valkyrie self-heal on offensive 3x3 AoE cast
+  const vState = createInitialState(8802)
+  const valkCard: OwnedHeroCard = {
+    uid: 'hero_paladin_valk',
+    heroId: 'paladin',
+    stars: 4,
+    subSpecId: 'paladin_crusader',
+    tier4SpecId: 'paladin_valkyrie',
+    level: 1,
+    xp: 0,
+    weaponUid: null,
+    armorUid: null,
+    relicUid: null
+  }
+  vState.campaign.heroes = [valkCard]
+  vState.campaign.squadUids = [valkCard.uid]
+  assert.ok(startChapterBattle(vState, 0))
+  if (vState.battle!.phase === 'deploy') confirmDeployment(vState)
+  const vb = vState.battle!
+  const valk = vb.units.find(u => u.uid === valkCard.uid)!
+  const vFoe = vb.units.find(u => u.team === 'enemy' && u.alive)!
+  valk.col = 2; valk.row = 2; valk.hp = 30; valk.shield = 0; valk.acted = false; valk.moved = false; valk.cooldowns = [0, 0, 0]
+  vFoe.col = 3; vFoe.row = 2; vFoe.maxHp = 500; vFoe.hp = 500
+  vb.phase = 'player'; vb.activeUnitUid = valk.uid; vb.selectedUnitUid = valk.uid
+  assert.equal(armSkill(vState, 2), true)
+  assert.equal(selectTile(vState, vFoe.col, vFoe.row), true)
+  if (!valk.acted) assert.equal(selectTile(vState, vFoe.col, vFoe.row), true)
+  assert.ok(valk.hp >= 52, 'Valkyrie Descent should apply +22 caster self-heal on offensive AoE cast')
+})
+
+test('corrupted or missing hero stars in save data default safely to 1-star instead of promoting to 4-star', () => {
+  const storage = createMemoryStorage()
+  const state = createInitialState(8803)
+  const rawSave = JSON.parse(JSON.stringify(serializeSave(state)))
+  delete rawSave.campaign.heroes[0].stars
+  rawSave.campaign.heroes[1].stars = null
+  storage.setItem(SAVE_KEY, JSON.stringify(rawSave))
+
+  const loaded = loadSave(storage)!
+  assert.equal(loaded.campaign.heroes[0].stars, 1)
+  assert.equal(loaded.campaign.heroes[1].stars, 1)
 })

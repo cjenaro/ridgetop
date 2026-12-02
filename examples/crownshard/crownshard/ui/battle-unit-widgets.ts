@@ -277,7 +277,7 @@ export function drawSkillTile(
     hideKeycap?: boolean
     vfx: 'strike' | SkillSpec['vfx']
     skillId: string
-    tier?: 1 | 2 | 3
+    tier?: 1 | 2 | 3 | 4
     unlocked: boolean
     cooldown: number
   },

@@ -639,7 +639,7 @@ export function executeHeroSkill(
     at: [tx, ty, tz],
     cells: cellCentres(battle, affected)
   })
-  if (caster.team === 'ally' && (skillIndex === 2 || skill.tier === 3)) {
+  if (caster.team === 'ally' && (skillIndex === 2 || skill.tier >= 3)) {
     state.vfx.push({
       kind: 'camera_cue',
       cue: 'ultimate',
@@ -710,13 +710,14 @@ export function executeHeroSkill(
   } else {
     // Offensive skill: can target empty spaces AND allies (friendly fire!)
     const directTarget = skill.canRevive ? unitOrDownedAt(battle, col, row) : unitAt(battle, col, row)
-    const isDawnsJudgmentSafe = skill.id === 'dawns_judgment' && (!directTarget || directTarget.team !== caster.team || isUnitDowned(directTarget))
+    const isHybridAllySafe = Boolean(skill.canRevive && skill.healAmount > 0 && skill.powerMul > 0)
+    const isDawnsJudgmentSafe = isHybridAllySafe && (!directTarget || directTarget.team !== caster.team || isUnitDowned(directTarget))
     const skillAllowsCounter = isMeleeSkillEligibleForCounter(skill)
     let counterCandidate: { target: BattleUnit; arc: AttackArc; absorbed: number } | null = null
     if (skill.shieldAmount > 0 && skill.pattern !== 'aura') {
       applyHealAndShield(state, caster, 0, skill.shieldAmount, caster, { sourceLabel: skill.name })
     }
-    if (skill.healAmount > 0 && skill.pattern === 'single') {
+    if (skill.healAmount > 0 && !isHybridAllySafe && !skill.allyAuraHeal && skill.pattern !== 'aura') {
       applyHealAndShield(state, caster, skill.healAmount, 0, caster, { sourceLabel: skill.name })
     }
     if (skill.allyAuraHeal || skill.allyAuraShield) {

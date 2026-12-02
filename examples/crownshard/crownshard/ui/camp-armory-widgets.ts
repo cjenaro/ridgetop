@@ -139,7 +139,7 @@ export function drawHeroRosterCard(
     const px = x + (w - ps) / 2
     drawPortraitTile(ctx, px, y + 3, ps, o.portrait, { ring: isLocked ? COLOR.accent : meta.hex, ringW: 2 })
     drawBar(ctx, px + 2, y + 3 + ps + 1.5, Math.max(8, ps - 4), 3.5, prog.ratio, prog.isMaxLevel ? COLOR.accent : COLOR.ap, COLOR.wellDeep)
-    drawStars(ctx, x + w / 2, y + faceH - 6.5, o.hero.stars, 3, 8, 'center')
+    drawStars(ctx, x + w / 2, y + faceH - 6.5, o.hero.stars, 4, 7.5, 'center')
     drawChip(ctx, x + 3, y + 3, lvText, { h: 13, size: 7.5, color: '#a8f2ff', bg: '#102442e8', border: COLOR.outline })
     if (o.inSquad) {
       ctx.beginPath()
@@ -187,7 +187,7 @@ export function drawHeroRosterCard(
     align: 'right'
   }) + 4
   drawText(ctx, o.spec.name, tx, y + faceH * 0.28, { size: 13, weight: 900, maxW: Math.max(12, right - tx - rightUsed), display: true, stroke: true, strokeWidth: 2 })
-  const sw = drawStars(ctx, tx, y + faceH * 0.62, o.hero.stars, 3, 9)
+  const sw = drawStars(ctx, tx, y + faceH * 0.62, o.hero.stars, 4, 8.5)
   const famMeta = EQUIP_FAMILY_META[getHeroEquipFamily(o.spec.id)]
   let starCursor = tx + sw + 6
   const famLabel = w >= 245 ? famMeta.shortLabel : famMeta.compactLabel
@@ -201,13 +201,8 @@ export function drawHeroRosterCard(
       border: famMeta.accentHex + '88'
     }) + 5
   }
-  if (o.hero.stars < 3 && o.need > 0) {
-    const bx = starCursor + 2
-    const bw = Math.max(0, right - bx - 30)
-    if (bw > 16) drawBar(ctx, bx, y + faceH * 0.62 - 3, bw, 6, o.copies / o.need, o.readyMerge ? COLOR.accent : COLOR.ally)
-    drawText(ctx, `${o.copies}/${o.need}`, right, y + faceH * 0.62 + 0.5, { size: 9.5, weight: 900, color: o.readyMerge ? COLOR.accentHi : COLOR.muted, align: 'right', display: true })
-  } else if (o.needsSubSpec) {
-    drawChip(ctx, right, y + faceH * 0.62 - 7, '3★ PICK!', {
+  if (o.needsSubSpec) {
+    drawChip(ctx, right, y + faceH * 0.62 - 7, o.hero.stars >= 4 && o.hero.subSpecId ? '4★ PICK!' : '3★ PICK!', {
       h: 14,
       size: 7.5,
       color: COLOR.accentText,
@@ -215,6 +210,11 @@ export function drawHeroRosterCard(
       border: COLOR.outline,
       align: 'right'
     })
+  } else if (o.hero.stars < 4 && o.need > 0 && (o.hero.stars < 3 || o.readyMerge || o.copies > 1)) {
+    const bx = starCursor + 2
+    const bw = Math.max(0, right - bx - 30)
+    if (bw > 16) drawBar(ctx, bx, y + faceH * 0.62 - 3, bw, 6, o.copies / o.need, o.readyMerge ? COLOR.accent : COLOR.ally)
+    drawText(ctx, `${o.copies}/${o.need}`, right, y + faceH * 0.62 + 0.5, { size: 9.5, weight: 900, color: o.readyMerge ? COLOR.accentHi : COLOR.muted, align: 'right', display: true })
   } else if (o.subSpecTitle) {
     drawText(ctx, o.subSpecTitle.toUpperCase(), right, y + faceH * 0.62 + 0.5, {
       size: 8.5,
@@ -261,7 +261,7 @@ export function drawHeroHeader(
     align: 'right'
   })
   drawText(ctx, o.name, tx, y + h * 0.24, { size: 18, weight: 900, maxW: Math.max(20, midRight - tx - lvW - 6), display: true, stroke: true, strokeWidth: 3 })
-  const sw = drawStars(ctx, tx, y + h * 0.58, o.stars, 3, 12)
+  const sw = drawStars(ctx, tx, y + h * 0.58, o.stars, 4, 11.5)
   let cx = tx + sw + 8
   cx += drawChip(ctx, cx, y + h * 0.58 - 8.5, o.title, {
     h: 17,

@@ -15,13 +15,14 @@ import { drawEquipIcon } from './illustrations.ts'
 export function drawSubSpecHeader(
   ctx: CanvasRenderingContext2D,
   rect: LayoutRect,
-  o: { needsChoice: boolean; activeTitle?: string; animTime?: number }
+  o: { needsChoice: boolean; activeTitle?: string; animTime?: number; tier?: 3 | 4; locked?: boolean }
 ) {
   const { x, y, width: w, height: h } = rect
   const cy = y + h * 0.5
+  const tier = o.tier ?? 3
   if (o.needsChoice) {
     const pulse = 0.5 + 0.5 * Math.sin((o.animTime ?? 0) * 4.5)
-    const badgeW = drawChip(ctx, x, y + (h - 15) * 0.5, 'PICK 3★ MASTERY!', {
+    const badgeW = drawChip(ctx, x, y + (h - 15) * 0.5, tier === 4 ? 'PICK 4★ CAPSTONE!' : 'PICK 3★ BRANCH!', {
       h: 15,
       size: 8.5,
       color: COLOR.accentText,
@@ -31,7 +32,7 @@ export function drawSubSpecHeader(
     const hintX = x + badgeW + 6
     const hintW = w - badgeW - 8
     if (hintW > 52) {
-      drawText(ctx, 'Choose a 3★ specialization path', hintX, cy + 0.5, {
+      drawText(ctx, tier === 4 ? 'Permanent 4★ evolution choice' : 'Permanent 3★ class split', hintX, cy + 0.5, {
         size: 9.5,
         weight: 700,
         color: '#ffe8a3',
@@ -40,41 +41,43 @@ export function drawSubSpecHeader(
     }
     return
   }
-  drawOverline(ctx, '3★ Mastery Path', x, cy, w * 0.58)
+  drawOverline(ctx, tier === 4 ? '4★ Capstone' : '3★ Class Branch', x, cy, w * 0.58)
   if (o.activeTitle) {
-    drawText(ctx, `${o.activeTitle} · Switch anytime`, x + w, cy + 0.5, {
+    drawText(ctx, `${o.activeTitle}${o.locked ? ' · Locked' : ''}`, x + w, cy + 0.5, {
       size: 9,
       weight: 700,
       color: COLOR.accentHi,
       align: 'right',
-      maxW: w * 0.52
+      maxW: w * 0.54
     })
   }
 }
 
-/** Selectable 3-Star Mastery Path Card (sq-subspec-0 / sq-subspec-1) for Camp Squad. */
+/** Selectable 3-Star/4-Star Evolution Card (sq-subspec-0 / sq-subspec-1) for Camp Squad. */
 export function drawSubSpecCard(
   ctx: CanvasRenderingContext2D,
   rect: LayoutRect,
-  spec: HeroSubSpec,
+  spec: Pick<HeroSubSpec, 'title' | 'roleTag' | 'summary' | 'statSummary' | 'accentHex' | 'ultimate'>,
   st: CanvasWidgetDrawState,
   o: { active: boolean; needsChoice: boolean; animTime?: number }
 ) {
   const { x, width: w, height: h } = rect
-  const pressed = st.pressed
+  const lockedOut = !o.active && st.disabled
+  const pressed = st.pressed && !st.disabled
   const y = rect.y + (pressed ? 2 : 0)
   const drawH = h - (pressed ? 2 : 0)
-  const hot = st.hovered || st.focused
+  const hot = (st.hovered || st.focused) && !st.disabled
   const r = RADIUS.md
   const pulse = o.needsChoice ? 0.5 + 0.5 * Math.sin((o.animTime ?? 0) * 4.5) : 0
 
   ctx.save()
+  if (lockedOut) ctx.globalAlpha *= 0.48
   drawSurface(ctx, { x, y, width: w, height: drawH }, {
     r,
     lipH: pressed ? 1 : 3,
-    fill: o.active ? '#4a3d1f' : hot ? '#364a78' : '#253459',
-    fillBot: o.active ? '#2b2210' : '#18223d',
-    rim: o.active ? COLOR.accentHi : o.needsChoice ? (pulse > 0.45 ? COLOR.accentHi : spec.accentHex) : hot ? spec.accentHex + 'cc' : spec.accentHex + '66',
+    fill: o.active ? '#4a3d1f' : lockedOut ? '#1a2338' : hot ? '#364a78' : '#253459',
+    fillBot: o.active ? '#2b2210' : lockedOut ? '#121828' : '#18223d',
+    rim: o.active ? COLOR.accentHi : lockedOut ? '#ffffff22' : o.needsChoice ? (pulse > 0.45 ? COLOR.accentHi : spec.accentHex) : hot ? spec.accentHex + 'cc' : spec.accentHex + '66',
     shadow: false
   })
 
@@ -93,7 +96,7 @@ export function drawSubSpecCard(
   const faceH = Math.max(12, drawH - (pressed ? 1 : 3))
   // Left accent strip
   rr(ctx, x + 3, y + 5, 3.5, Math.max(8, faceH - 10), 2)
-  ctx.fillStyle = o.active ? COLOR.accentHi : spec.accentHex
+  ctx.fillStyle = o.active ? COLOR.accentHi : lockedOut ? '#60708e' : spec.accentHex
   ctx.fill()
 
   const padL = 11
@@ -102,16 +105,25 @@ export function drawSubSpecCard(
   const right = x + w - padR
   const compact = faceH < 56
 
-  // Row 1: Mastery Title + ACTIVE badge (or roleTag on wide cards)
+  // Row 1: Mastery Title + ACTIVE/LOCKED badge (or roleTag on wide cards)
   const topY = y + (compact ? 11 : 13)
   let rightUsed = 0
   if (o.active) {
-    rightUsed = drawChip(ctx, right, topY - 7, 'ACTIVE', {
+    rightUsed = drawChip(ctx, right, topY - 7, 'LOCKED IN', {
       h: 14,
       size: 7.5,
       color: COLOR.accentText,
       bg: COLOR.accentHi,
       border: COLOR.outline,
+      align: 'right'
+    }) + 4
+  } else if (lockedOut) {
+    rightUsed = drawChip(ctx, right, topY - 7, 'SEALED', {
+      h: 14,
+      size: 7.5,
+      color: COLOR.muted,
+      bg: '#101829',
+      border: '#ffffff24',
       align: 'right'
     }) + 4
   } else if (w >= 210) {

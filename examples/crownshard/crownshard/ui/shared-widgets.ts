@@ -296,7 +296,7 @@ export function drawStatStrip(ctx: CanvasRenderingContext2D, rect: LayoutRect, s
   })
 }
 
-export function drawSkillRow(ctx: CanvasRenderingContext2D, rect: LayoutRect, o: { tier: 1 | 2 | 3; name: string; desc: string; unlocked: boolean; vfx: SkillSpec['vfx']; skillId: string }) {
+export function drawSkillRow(ctx: CanvasRenderingContext2D, rect: LayoutRect, o: { tier: 1 | 2 | 3 | 4; name: string; desc: string; unlocked: boolean; vfx: SkillSpec['vfx']; skillId: string }) {
   const { x, y, width: w, height: h } = rect
   const color = TIER_COLOR[o.tier]
   drawSurface(ctx, rect, {
@@ -322,7 +322,7 @@ export function drawSkillRow(ctx: CanvasRenderingContext2D, rect: LayoutRect, o:
   else drawIcon(ctx, 'lock', icx, icy, is * 0.44, COLOR.faint)
 
   const tx = x + is + 14
-  const sw = 38
+  const sw = o.tier >= 4 ? 46 : 38
   const twoLine = faceH >= 38
   drawText(ctx, o.name, tx, icy - (twoLine ? 8 : 0), {
     size: 12,
@@ -418,6 +418,7 @@ export function drawRevealCard(
     detail: string
     value: number
     isNew: boolean
+    stars?: number
     convertedShards?: number
     pityTriggered?: 'epic' | 'legendary'
     portrait?: CanvasImageSource
@@ -464,6 +465,17 @@ export function drawRevealCard(
       ctx.drawImage(o.portrait, x + (w - s) / 2, y + inset + artH - s, s, s)
     } else if (o.kind !== 'hero' && o.kind !== 'tactic') {
       drawEquipIcon(ctx, o.kind, o.refId, o.equipAccent ?? meta.hex, x + w / 2, y + inset + artH * 0.5, Math.min(w, artH) * 0.34)
+    }
+    if (o.kind === 'hero' && o.stars && o.stars >= 2) {
+      const starLabel = o.stars >= 3 ? `${'★'.repeat(o.stars)} BRANCH` : `${'★'.repeat(o.stars)}`
+      drawChip(ctx, x + w - inset - 4, y + inset + 4, starLabel, {
+        h: 15,
+        size: 8,
+        color: COLOR.accentText,
+        bg: o.stars >= 3 ? '#ff9d3b' : COLOR.accentHi,
+        border: COLOR.outline,
+        align: 'right'
+      })
     }
   }
   // Lower card info tray

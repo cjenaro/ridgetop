@@ -1,6 +1,7 @@
 import { EQUIPMENT_BY_ID, EQUIPMENT_LIST, HERO_LIST, HERO_SPECS } from './data.ts'
+import { getAllHeroTier4SpecsForHero, isValidTier4SpecForHero } from './sub-specializations.ts'
 import type {
-  CampaignState, EquipSlot, EquipmentSpec, GameState, HeroClassId, HeroSpec,
+  CampaignState, EquipSlot, EquipmentSpec, GameState, HeroClassId, HeroSpec, HeroStarTier,
   OwnedEquipCard, OwnedHeroCard, PackPityStatus, Rarity
 } from './types.ts'
 
@@ -101,12 +102,19 @@ export function updatePackPityCounters(
   }
 }
 
-/** Returns true if the player already owns a 3★ max-ascended copy of `heroId`. */
+/** Returns true if the player already owns all 4 Tier-4 capstones for `heroId`. */
 export function hasMaxedHero(
   campaign: Pick<CampaignState, 'heroes'>,
   heroId: HeroClassId
 ): boolean {
-  return campaign.heroes.some(h => h.heroId === heroId && h.stars >= 3)
+  const allCapstones = getAllHeroTier4SpecsForHero(heroId)
+  const owned = new Set<string>()
+  for (const h of campaign.heroes) {
+    if (h.heroId === heroId && h.stars >= 4 && isValidTier4SpecForHero(heroId, h.subSpecId, h.tier4SpecId)) {
+      owned.add(h.tier4SpecId)
+    }
+  }
+  return allCapstones.length > 0 && owned.size >= allCapstones.length
 }
 
 /** Arcane Dust yielded when salvaging an equipment card of the given rarity. */
@@ -115,8 +123,8 @@ export function getEquipSalvageDust(rarity: Rarity): number {
 }
 
 /** Hero Shards yielded when salvaging a hero card of the given rarity and star tier. */
-export function getHeroSalvageShards(rarity: Rarity, stars: 1 | 2 | 3): number {
-  return HERO_SALVAGE_SHARDS[rarity] * stars
+export function getHeroSalvageShards(rarity: Rarity, stars: HeroStarTier): number {
+  return stars === 4 ? HERO_SALVAGE_SHARDS[rarity] * 6 : HERO_SALVAGE_SHARDS[rarity] * stars
 }
 
 /** Bonus Hero Shards awarded when a pack rolls an excess copy of an already 3★ maxed hero. */

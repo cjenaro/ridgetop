@@ -64,9 +64,10 @@ export const RARITY_META: Record<Rarity, {
   legendary: { label: 'Legendary', short: 'LEG', hex: '#ffcb57', bgHex: '#382a14e8', value: 720, salvage: 350 }
 }
 
-export const MERGE_COPIES_REQUIRED: Record<1 | 2, number> = {
+export const MERGE_COPIES_REQUIRED: Record<1 | 2 | 3, number> = {
   1: 3, // 3 identical 1* heroes -> 2* hero (unlocks Skill 2!)
-  2: 2  // 2 identical 2* heroes -> 3* hero (unlocks Skill 3!)
+  2: 3, // 3 identical 2* heroes -> 3* hero (unlocks 1st permanent class split!)
+  3: 3  // 3 identical same-branch 3* heroes -> 4* hero (unlocks 2nd permanent capstone split!)
 }
 
 export const HERO_SPECS: Record<HeroClassId, HeroSpec> = {
@@ -658,33 +659,36 @@ export const PACK_LIST: readonly PackSpec[] = [
   {
     id: 'recruit',
     name: 'Recruit Deck',
-    subtitle: '3 Cards · Hero Copies & Starter Gear',
+    subtitle: '3 Cards · 1★ Heroes & Gear',
     cost: 75,
     cardsPerPack: 3,
     guaranteedMinRarity: 'common',
     weights: { common: 75, uncommon: 20, rare: 4.5, epic: 0.45, legendary: 0.05 },
+    heroStarWeights: { star1: 100, star2: 0, star3: 0 },
     accentHex: '#7fb5cf'
   },
   {
     id: 'vanguard',
     name: 'Vanguard Deck',
-    subtitle: '4 Cards · 1+ Rare, Slim Epic Odds',
+    subtitle: '4 Cards · 1+ Rare · 20% 2★',
     cost: 190,
     cardsPerPack: 4,
     guaranteedMinRarity: 'rare',
     weights: { common: 56, uncommon: 31, rare: 11.4, epic: 1.45, legendary: 0.15 },
     featuredWeights: { common: 0, uncommon: 0, rare: 91, epic: 8.2, legendary: 0.8 },
+    heroStarWeights: { star1: 80, star2: 20, star3: 0 },
     accentHex: '#5ca8ff'
   },
   {
     id: 'sovereign',
     name: 'Sovereign Deck',
-    subtitle: '4 Cards · 1+ Rare, Best Epic/Leg Odds',
+    subtitle: '4 Cards · 1+ Rare · 35% 2★ · 8% 3★',
     cost: 520,
     cardsPerPack: 4,
     guaranteedMinRarity: 'rare',
     weights: { common: 32, uncommon: 36, rare: 26, epic: 5.2, legendary: 0.8 },
     featuredWeights: { common: 0, uncommon: 0, rare: 82, epic: 15.5, legendary: 2.5 },
+    heroStarWeights: { star1: 57, star2: 35, star3: 8 },
     accentHex: '#ffcb57'
   }
 ]

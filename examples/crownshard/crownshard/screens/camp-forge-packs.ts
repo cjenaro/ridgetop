@@ -493,6 +493,7 @@ export type ScreenSession = CrownshardSession
                     detail: card.detail,
                     value: card.value,
                     isNew: card.isNew,
+                    stars: card.stars,
                     convertedShards: card.convertedShards,
                     pityTriggered: card.pityTriggered,
                     portrait: cardPortrait,
@@ -511,7 +512,7 @@ export type ScreenSession = CrownshardSession
                 draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => drawLabel(
                   ctx,
                   rect,
-                  `Duplicate Protection active · Unowned Rare+ prioritized · 3★ dupes → Hero Shards · Packs: ${camp.packsOpened}`,
+                  `Duplicate Protection active · Unowned Rare+ prioritized · 4★ maxed dupes → Hero Shards · Packs: ${camp.packsOpened}`,
                   { size: 10, color: COLOR.muted, align: 'center' }
                 )
               }

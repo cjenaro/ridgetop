@@ -10,7 +10,12 @@ import { executeBulkSalvageCommonDupes } from '../inventory-ops.ts'
 import type { BulkSalvageResult } from '../inventory-ops.ts'
 import { DEFAULT_BATTLE_SPEED } from '../auto-battle.ts'
 import type { CampaignState, ChapterSpec, EquipSlot, EquipmentSpec, GameState, HeroClassId, OwnedEquipCard, OwnedHeroCard, OwnedTacticCard } from '../types.ts'
-import { getHeroSubSpecById, isValidSubSpecForHero } from '../sub-specializations.ts'
+import {
+  getHeroSubSpecById,
+  getHeroTier4SpecById,
+  isValidSubSpecForHero,
+  isValidTier4SpecForHero
+} from '../sub-specializations.ts'
 import { clamp, computeCardValue, rarityRank, allocUid } from './core.ts'
 
 export interface ComputedHeroStats {
@@ -101,9 +106,9 @@ export function findEquipOwner(campaign: CampaignState, equipUid: string): Owned
 
 export function computeHeroStats(campaign: CampaignState, hero: OwnedHeroCard): ComputedHeroStats {
   const spec = HERO_SPECS[hero.heroId]
-  const hpMul = hero.stars === 3 ? 2.05 : hero.stars === 2 ? 1.48 : 1.0
-  const atkMul = hero.stars === 3 ? 1.85 : hero.stars === 2 ? 1.38 : 1.0
-  const defBonus = hero.stars === 3 ? 5 : hero.stars === 2 ? 2 : 0
+  const hpMul = hero.stars === 4 ? 2.15 : hero.stars === 3 ? 1.68 : hero.stars === 2 ? 1.32 : 1.0
+  const atkMul = hero.stars === 4 ? 1.95 : hero.stars === 3 ? 1.56 : hero.stars === 2 ? 1.26 : 1.0
+  const defBonus = hero.stars === 4 ? 7 : hero.stars === 3 ? 4 : hero.stars === 2 ? 2 : 0
   const lvlBonus = levelStatBonuses(hero.heroId, hero.level ?? 1)
 
   let maxHp = Math.round(spec.maxHp * hpMul) + lvlBonus.hp
@@ -129,6 +134,20 @@ export function computeHeroStats(campaign: CampaignState, hero: OwnedHeroCard): 
     range += subSpec.bonuses.range ?? 0
     crit += subSpec.bonuses.crit ?? 0
     lifesteal += subSpec.bonuses.lifesteal ?? 0
+  }
+
+  const tier4Spec = hero.stars >= 4 && subSpec && isValidTier4SpecForHero(hero.heroId, subSpec.id, hero.tier4SpecId)
+    ? getHeroTier4SpecById(hero.tier4SpecId)
+    : null
+  if (tier4Spec) {
+    maxHp += tier4Spec.bonuses.hp ?? 0
+    atk += tier4Spec.bonuses.atk ?? 0
+    def += tier4Spec.bonuses.def ?? 0
+    speed += tier4Spec.bonuses.speed ?? 0
+    move += tier4Spec.bonuses.move ?? 0
+    range += tier4Spec.bonuses.range ?? 0
+    crit += tier4Spec.bonuses.crit ?? 0
+    lifesteal += tier4Spec.bonuses.lifesteal ?? 0
   }
 
   const weaponOwned = getEquipmentByUid(campaign, hero.weaponUid)
@@ -170,7 +189,7 @@ export function computeHeroStats(campaign: CampaignState, hero: OwnedHeroCard): 
   speed = clamp(speed, 4, 24)
   move = clamp(move, 2, 6)
   jump = clamp(jump, 1, 4)
-  range = clamp(range, 1, 6)
+  range = clamp(range, 1, 7)
   const powerScore = Math.round(maxHp * 0.6 + atk * 3.2 + def * 2.5 + speed * 4 + move * 6 + range * 5 + crit * 40 + hero.stars * 25)
   return { maxHp, atk, def, speed, move, jump, range, crit, lifesteal, shieldStart, powerScore }
 }
@@ -194,10 +213,20 @@ export function computeDeckValue(campaign: CampaignState): number {
 
 export function getMergeCandidates(campaign: CampaignState, heroUid: string): OwnedHeroCard[] {
   const target = getHeroByUid(campaign, heroUid)
-  if (!target || target.stars >= 3) return []
+  if (!target || target.stars >= 4) return []
+  // 3★ → 4★ evolution requires the hero to have locked a Tier-3 branch first,
+  // and only accepts fodder copies of the EXACT same Tier-3 branch.
+  if (target.stars === 3 && !isValidSubSpecForHero(target.heroId, target.subSpecId)) {
+    return [target]
+  }
   // Locked copies cannot be consumed as fodder, while a locked target hero can still ascend.
   const matching = campaign.heroes.filter(
-    h => h.heroId === target.heroId && h.stars === target.stars && h.uid !== target.uid && !h.locked
+    h =>
+      h.heroId === target.heroId &&
+      h.stars === target.stars &&
+      h.uid !== target.uid &&
+      !h.locked &&
+      (target.stars < 3 || h.subSpecId === target.subSpecId)
   )
   // Prefer sacrificing non-squad, unequipped copies first
   matching.sort((a, b) => {
@@ -213,16 +242,18 @@ export function getMergeCandidates(campaign: CampaignState, heroUid: string): Ow
 
 export function canMergeHero(campaign: CampaignState, heroUid: string): boolean {
   const target = getHeroByUid(campaign, heroUid)
-  if (!target || target.stars === 3) return false
-  const required = target.stars === 1 ? MERGE_COPIES_REQUIRED[1] : MERGE_COPIES_REQUIRED[2]
+  if (!target || target.stars === 4) return false
+  if (target.stars === 3 && !isValidSubSpecForHero(target.heroId, target.subSpecId)) return false
+  const required = MERGE_COPIES_REQUIRED[target.stars]
   return getMergeCandidates(campaign, heroUid).length >= required
 }
 
 export function mergeHero(state: GameState, heroUid: string): boolean {
   const { campaign } = state
   const target = getHeroByUid(campaign, heroUid)
-  if (!target || target.stars === 3) return false
-  const required = target.stars === 1 ? MERGE_COPIES_REQUIRED[1] : MERGE_COPIES_REQUIRED[2]
+  if (!target || target.stars === 4) return false
+  if (target.stars === 3 && !isValidSubSpecForHero(target.heroId, target.subSpecId)) return false
+  const required = MERGE_COPIES_REQUIRED[target.stars]
   const candidates = getMergeCandidates(campaign, heroUid)
   if (candidates.length < required) return false
 
@@ -258,10 +289,16 @@ export function mergeHero(state: GameState, heroUid: string): boolean {
   campaign.heroes = campaign.heroes.filter(h => !sacrificeSet.has(h.uid))
   campaign.squadUids = campaign.squadUids.filter(uid => !sacrificeSet.has(uid))
 
-  // Upgrade star tier (unlocking the next skill! Ascending to 3★ keeps subSpecId unset until chosen at Camp.)
-  target.stars = target.stars === 1 ? 2 : 3
+  // Upgrade star tier:
+  // - 1★ → 2★: unlocks Skill 2
+  // - 2★ → 3★: unlocks 1st permanent class split (subSpecId chosen in Camp)
+  // - 3★ → 4★: unlocks 2nd permanent capstone split (tier4SpecId chosen in Camp)
+  target.stars = target.stars === 1 ? 2 : target.stars === 2 ? 3 : 4
   if (target.stars === 3) {
     delete target.subSpecId
+    delete target.tier4SpecId
+  } else if (target.stars === 4) {
+    delete target.tier4SpecId
   }
   if (!campaign.squadUids.includes(target.uid) && campaign.squadUids.length < maxSquadSize(campaign)) {
     campaign.squadUids.push(target.uid)
@@ -579,7 +616,7 @@ export function salvageHeroCard(state: GameState, heroUid: string): number {
   if (hero.locked) return 0
   const spec = HERO_SPECS[hero.heroId]
   const base = RARITY_META[spec.rarity].salvage
-  const gold = hero.stars === 3 ? base * 4 : hero.stars === 2 ? base * 2 : base
+  const gold = hero.stars === 4 ? base * 8 : hero.stars === 3 ? base * 4 : hero.stars === 2 ? base * 2 : base
   const shards = getHeroSalvageShards(spec.rarity, hero.stars)
   campaign.heroes.splice(idx, 1)
   campaign.squadUids = campaign.squadUids.filter(uid => uid !== heroUid)

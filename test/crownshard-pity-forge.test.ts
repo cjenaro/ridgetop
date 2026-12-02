@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import type { CanvasWidgetDrawState } from '../packages/ridgetop/framework/ui.ts'
 import { EQUIPMENT_BY_ID, EQUIPMENT_LIST, HERO_LIST, HERO_SPECS, RARITY_META, RARITY_ORDER } from '../examples/crownshard/crownshard/data.ts'
+import { ALL_HERO_TIER4_SPEC_IDS, getAllHeroTier4SpecsForHero } from '../examples/crownshard/crownshard/sub-specializations.ts'
 import {
   EPIC_PITY_THRESHOLD, EQUIP_CRAFT_COST, EQUIP_SALVAGE_DUST, HERO_CRAFT_COST, HERO_SALVAGE_SHARDS,
   LEGENDARY_PITY_THRESHOLD, MAX_HERO_OVERFLOW_SHARDS, canCraftEquipment, canCraftHero, craftEquipment,
@@ -208,8 +209,20 @@ test('Duplicate protection prioritizes unowned heroes/equipment and converts 3�
     assert.equal(selectProtectedHero(uncommonHeroes, hState.campaign, roll).id, 'rogue')
   }
 
-  // Now own Cleric (3★ MAX) and Rogue (1★) -> must prioritize Rogue (not yet 3★)
-  hState.campaign.heroes.find(h => h.heroId === 'cleric')!.stars = 3
+  // Now own Cleric with all 4 Tier-4 capstones (MAX) and Rogue (1★) -> must prioritize Rogue
+  hState.campaign.heroes = hState.campaign.heroes.filter(h => h.heroId !== 'cleric')
+  for (const cap of getAllHeroTier4SpecsForHero('cleric')) {
+    hState.campaign.heroes.push({
+      uid: `h_cleric_${cap.id}`,
+      heroId: 'cleric',
+      stars: 4,
+      subSpecId: cap.parentSubSpecId,
+      tier4SpecId: cap.id,
+      weaponUid: null,
+      armorUid: null,
+      relicUid: null
+    })
+  }
   hState.campaign.heroes.push({
     uid: 'h_rogue', heroId: 'rogue', stars: 1, weaponUid: null, armorUid: null, relicUid: null
   })
@@ -219,17 +232,22 @@ test('Duplicate protection prioritizes unowned heroes/equipment and converts 3�
     assert.equal(selectProtectedHero(uncommonHeroes, hState.campaign, roll).id, 'rogue')
   }
 
-  // 3. End-to-end buyPack: when ALL heroes are 3★ maxed, pulling any hero converts it into bonus Hero Shards
+  // 3. End-to-end buyPack: when ALL heroes own all 4 Tier-4 capstones, pulling any hero converts it into bonus Hero Shards
+  assert.equal(ALL_HERO_TIER4_SPEC_IDS.length, 32)
   const maxState = createInitialState(909)
   maxState.campaign.gold = 50000
-  maxState.campaign.heroes = HERO_LIST.map((spec, idx) => ({
-    uid: `max_h_${idx}`,
-    heroId: spec.id,
-    stars: 3 as const,
-    weaponUid: null,
-    armorUid: null,
-    relicUid: null
-  }))
+  maxState.campaign.heroes = HERO_LIST.flatMap(spec =>
+    getAllHeroTier4SpecsForHero(spec.id).map(cap => ({
+      uid: `max_${cap.id}`,
+      heroId: spec.id,
+      stars: 4 as const,
+      subSpecId: cap.parentSubSpecId,
+      tier4SpecId: cap.id,
+      weaponUid: null,
+      armorUid: null,
+      relicUid: null
+    }))
+  )
   const heroCountBefore = maxState.campaign.heroes.length
   const shardsBefore = maxState.campaign.shards
   let convertedCount = 0
