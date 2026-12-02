@@ -25,5 +25,14 @@ Crownshard is a mobile-first tactical RPG (targeting non-Max phones such as ~390
 - Suppress **all** visual keycap badges (`1-4`, `Space`, `F`, `T`, `C`, `Esc`, `Q/E`, `H`, etc.) and mouse-only wording (`"Click..."`, `"Hover..."`, `"Right-click..."`) when `vp.isTouchPrimary` / `!vp.showKeycaps` is true. Use `uiCopy(vp.isTouchPrimary, desktopText, touchText)` and pass `hideKeycap` / `isTouch` to `ui-art.ts` helpers.
 
 ## 5. Pure Simulation & Godot Compatibility
-- Keep simulation modules (`progression-unlocks.ts`, `discovery-tips.ts`, `codex.ts`, `simulation.ts`, etc.) free of browser globals (`window`, `document`, `localStorage`) and register new pure modules in `examples/crownshard/package.json` `ridgetop.godotEntries`.
-- Verify changes with `pnpm --filter @ridgetop/crownshard build`, `pnpm typecheck`, and `node --test test/crownshard-*.test.ts`.
+- Keep simulation modules (`sim/*.ts`, `progression-unlocks.ts`, `discovery-tips.ts`, `codex.ts`, `simulation.ts`, etc.) free of browser globals (`window`, `document`, `localStorage`) and register new pure modules in `examples/crownshard/package.json` `ridgetop.godotEntries`.
+- Keep `crownshard/simulation.ts` as an **explicit named re-export facade** (no `export *`, zero business logic) so Ridgetop's `ts-to-gd` Godot compiler traces and emits every binding cleanly.
+- Verify changes with `pnpm --filter @ridgetop/crownshard build`, `pnpm typecheck`, `pnpm lint`, `node --test test/crownshard.test.ts test/crownshard-*.test.ts test/cs-client-bugfixes.test.ts`, and `pnpm --filter @ridgetop/crownshard package -- --target godot`.
+
+## 6. Deep-Module Architecture & Size Guardrails
+- **Directory map** (never re-bloat `main.ts`, `simulation.ts`, `ui-art.ts`, or `scene.ts`):
+  - `crownshard/sim/`: Acyclic pure simulation layers (`core` → `campaign` → `packs`, `battle-grid` → `battle-setup`, `persistence` / `battle-forecast` / `battle-effects` → `battle-actions` → `battle-ai` → `battle-turn`).
+  - `crownshard/ui/`: Acyclic Canvas 2D stack (`tokens` → `primitives` → `illustrations` → `shared-widgets` / `world-map-art` → Layer 4 screen widgets with **zero** sibling cross-imports). `ui-art.ts` is an export-only facade.
+  - `crownshard/app/` + `crownshard/screens/`: `main.ts` is a thin bootstrap; runtime session state lives in `app/session.ts`, controllers/input/HUD/debug bridge in `app/*`, and layout tree builders in `screens/*`.
+  - `crownshard/scene/`: Pure `camera-math.ts`, `mesh-bank.ts` (`SceneSharedState`), `unit-vfx.ts`, `battle-renderer.ts`, and `diorama-renderer.ts`, coordinated by `scene.ts`.
+- **Size ceiling**: Flag any non-facade module crossing **1,600 lines** for splitting along a clean domain seam.

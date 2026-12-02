@@ -1,0 +1,459 @@
+import { boxNode, column, overlay, row } from 'ridgetop/ui'
+import type { CanvasWidgetDrawState, LayoutNode, LayoutRect } from 'ridgetop/ui'
+import { CHAPTERS, DIFFICULTY_META, EQUIPMENT_BY_ID, HERO_SPECS, PLAYABLE_CHAPTERS, RARITY_META } from '../data.ts'
+import { STAGE_TIER_SPECS, areDiscoveryTipsEnabled, computeChallengeRewards, formatAbyssFloorLabel, formatEndlessBiomeLabel, getChapterObjectiveSummary, getCrownlessDeepFloorSpec, getSelectedCrownlessDeepFloor, isCrownlessDeepStage, isEndlessBossWave, isStageCleared, isActionCameraEnabled } from '../simulation.ts'
+import { drawButton, drawControlHints, drawDevVersionPill, drawLabel, drawLetterbox, drawLootRow, drawModal, drawSettingRow, drawSheet, drawSpeakerPortrait, drawStoryHeading, drawTitleCard, drawTitleLogo, COLOR, TYPE } from '../ui-art.ts'
+import type { IconName } from '../ui-art.ts'
+import { formatDevVersionLabel } from '../ota-ui.ts'
+import { TITLE_HINTS_TOUCH, TITLE_HINTS, SPEAKER_PORTRAIT, getViewportProfile, formatResumableBattleLabel, resumeSavedBattle, discardResumableBattle, startCampaign, onPressDevVersionPill, openWorldMap, launchBattle, setScreen, togglePerfOverlay, toggleMusic, toggleMute, toggleActionCameraSetting, toggleDiscoveryTipsSetting, resetDiscoveryTipsNow, retreatFromBattle } from '../app/session.ts'
+import type { CrownshardSession } from '../app/session.ts'
+import { getStageChallenge } from '../app/world-map-controller.ts'
+
+export type ScreenSession = CrownshardSession
+
+  // =========================================================================
+  // TITLE SCREEN
+  // =========================================================================
+
+  export function buildTitleTree(s: ScreenSession, w: number, h: number): LayoutNode {
+    const vp = getViewportProfile(s, w, h)
+    const mobile = vp.isPortraitPhone
+    const shortH = vp.isLandscapePhone || h < 480
+    const hasBattleSave = Boolean(s.resumableBattle)
+    const hasSave = hasBattleSave || Boolean(s.existingSave && (s.existingSave.campaign.battlesWon > 0 || s.existingSave.campaign.packsOpened > 0))
+    const playLabel = hasSave
+      ? `Continue (${s.state.campaign.clearedStageIds.length}/${PLAYABLE_CHAPTERS.length})`
+      : 'Begin Campaign'
+    const resumeLabel = s.resumableBattle
+      ? formatResumableBattleLabel(s, s.resumableBattle, mobile || shortH)
+      : ''
+
+    const logoH = shortH ? Math.min(104, Math.round(h * 0.28)) : Math.min(138, Math.round(h * 0.22))
+    const cardW = Math.min(w - 28, shortH ? 460 : 520)
+    const btnH = shortH ? 40 : 48
+    const devVersionLabel = formatDevVersionLabel(s.otaState.status, {
+      isLocalWeb: s.isLocalWebHost,
+      checking: s.otaState.checking
+    })
+
+    return overlay({ id: 'root', style: { anchor: 'fill' } }, [
+      boxNode({
+        id: 'title-banner',
+        style: { anchor: 'top', width: Math.min(w - 24, 580), height: logoH, inset: shortH ? 8 : mobile ? 18 : 22, respectSafeArea: true },
+        widget: {
+          type: 'panel',
+          draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => drawTitleLogo(ctx, rect)
+        }
+      }),
+      column({
+        id: 'title-card',
+        transition: { preset: 'slideUp', spring: 'sheet', distance: 26, exit: false },
+        style: { anchor: 'bottom', width: cardW, inset: shortH ? 10 : mobile ? 14 : 20, padding: shortH ? [10, 14] : [16, 18], gap: shortH ? 7 : 12, respectSafeArea: true },
+        widget: {
+          type: 'panel',
+          blocksPointer: true,
+          draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => drawTitleCard(ctx, rect)
+        }
+      }, [
+        ...(shortH ? [] : [boxNode({
+          id: 't-desc',
+          style: { height: mobile ? 52 : 32 },
+          widget: {
+            type: 'panel',
+            draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => drawLabel(
+              ctx,
+              rect,
+              'Tactical grid combat meets deckbuilding. Collect relic gear, unseal card packs, and ascend heroes to Tier 3.',
+              { size: 12.5, weight: 500, color: COLOR.muted, align: 'center', wrap: true, lineHeight: 16.5 }
+            )
+          }
+        })]),
+        ...(hasBattleSave ? [row({ id: 't-resume', style: { height: btnH, gap: 8 } }, [
+          boxNode({
+            id: 'cs-resume-battle', style: { grow: 2.5, height: btnH },
+            widget: {
+              type: 'button',
+              label: resumeLabel,
+              primary: true,
+              onPress: () => resumeSavedBattle(s),
+              draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawButton(
+                ctx, rect, resumeLabel, st, { variant: 'primary', icon: 'sword', size: shortH || mobile ? 12.5 : 13.5 }
+              )
+            }
+          }),
+          boxNode({
+            id: 'cs-abandon-battle', style: { grow: 1, height: btnH },
+            widget: {
+              type: 'button',
+              label: 'Abandon',
+              onPress: () => discardResumableBattle(s),
+              draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawButton(
+                ctx, rect, 'Abandon', st, { variant: 'danger', icon: 'retreat', size: shortH || mobile ? 12 : 12.5 }
+              )
+            }
+          })
+        ])] : []),
+        row({ id: 't-actions', style: { height: btnH, gap: 10 } }, [
+          boxNode({
+            id: 'cs-play', style: { grow: 1.5, height: btnH },
+            widget: {
+              type: 'button',
+              label: playLabel,
+              primary: !hasBattleSave,
+              onPress: () => startCampaign(s, false),
+              draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawButton(
+                ctx, rect, playLabel, st, { variant: hasBattleSave ? 'secondary' : 'primary', icon: hasBattleSave ? 'map' : 'play', size: shortH ? 14 : 15 }
+              )
+            }
+          }),
+          boxNode({
+            id: 'cs-new', hidden: !hasSave, style: { grow: 1, height: btnH },
+            widget: {
+              type: 'button',
+              label: 'New Campaign',
+              onPress: () => startCampaign(s, true),
+              draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawButton(
+                ctx, rect, 'New Run', st, { variant: 'secondary', size: 13 }
+              )
+            }
+          })
+        ]),
+        ...(devVersionLabel ? [boxNode({
+          id: 'cs-dev-version',
+          style: { height: shortH ? 22 : 24 },
+          widget: {
+            type: 'button',
+            label: devVersionLabel,
+            onPress: () => onPressDevVersionPill(s),
+            draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawDevVersionPill(
+              ctx, rect, devVersionLabel, st, { highlight: Boolean(s.otaState.pending) }
+            )
+          }
+        })] : []),
+        ...(mobile || shortH ? [] : [boxNode({
+          id: 't-help',
+          style: { height: 18 },
+          widget: {
+            type: 'panel',
+            draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => drawControlHints(ctx, rect, vp.isTouchPrimary ? TITLE_HINTS_TOUCH : TITLE_HINTS)
+          }
+        })])
+      ])
+    ])
+  }
+
+  // =========================================================================
+  // STORY BRIEFING (CINEMATIC LETTERBOX OVER LIVE 3D DIORAMA)
+  // =========================================================================
+
+  export function buildStoryTree(s: ScreenSession, w: number, h: number): LayoutNode {
+    const mobile = w < 640
+    const shortH = h < 480
+    const ch = CHAPTERS[s.pendingChapter]
+    const alreadyCleared = s.pendingEndless === 0 && isStageCleared(s.state.campaign, ch.id)
+    const eq = ch.rewardEquipId ? EQUIPMENT_BY_ID[ch.rewardEquipId] : undefined
+    const hero = ch.rewardHeroId ? HERO_SPECS[ch.rewardHeroId] : undefined
+    const speakerIcon = s.portraits[SPEAKER_PORTRAIT[ch.introSpeaker] ?? 'knight']
+    const gridCols = ch.grid[0]?.length ?? 8
+    const gridRows = ch.grid.length
+    const diffMeta = DIFFICULTY_META[ch.difficulty]
+    const storyChallenge = alreadyCleared
+      ? getStageChallenge(s, ch.id)
+      : s.DEFAULT_STAGE_CHALLENGE
+    const storyTierSpec = STAGE_TIER_SPECS[storyChallenge.tier]
+    const storyRewards = alreadyCleared
+      ? computeChallengeRewards(ch.replayGold, ch.difficulty, storyChallenge.tier, storyChallenge.mutators)
+      : null
+    const storyAbyssSpec = s.pendingEndless === 0 && isCrownlessDeepStage(ch.id)
+      ? getCrownlessDeepFloorSpec(getSelectedCrownlessDeepFloor(s.state.campaign))
+      : null
+    const endlessBiomeLabel = formatEndlessBiomeLabel(ch.biome)
+    const endlessBlessingCount = s.state.campaign.endlessRun?.activeBlessings.length ?? 0
+    const header = s.pendingEndless > 0
+      ? `Endless Wave ${s.pendingEndless} · ${endlessBiomeLabel}`
+      : storyAbyssSpec
+        ? `${ch.title} — ${formatAbyssFloorLabel(storyAbyssSpec.floor)}`
+        : ch.title
+    const challengeTag = alreadyCleared && (storyChallenge.tier !== 'normal' || storyChallenge.mutators.length > 0)
+      ? ` · ${storyTierSpec.label.toUpperCase()}${storyChallenge.mutators.length > 0 ? ` +${storyChallenge.mutators.length} MUT` : ''}`
+      : ''
+    const kicker = s.pendingEndless > 0
+      ? `${ch.title} · ${gridCols}x${gridRows}${isEndlessBossWave(s.pendingEndless) ? ' · BOSS WAVE' : ''}${endlessBlessingCount > 0 ? ` · ${endlessBlessingCount} Blessings` : ''}`
+      : storyAbyssSpec
+        ? `${storyAbyssSpec.title} · ${storyAbyssSpec.modifierSummary}`
+        : `${ch.subtitle} · ${gridCols}x${gridRows} · Diff ${diffMeta.short}${challengeTag}`
+    const desc = s.pendingEndless > 0
+      ? (isEndlessBossWave(s.pendingEndless)
+          ? `A ${endlessBiomeLabel} Boss commands this Endless wave! Vanquish the host to draft a temporary Run Blessing for Wave ${s.pendingEndless + 1}.`
+          : `Rotating Roguelite Endless wave across the ${endlessBiomeLabel}. Clear the wave to draft 1 of 3 Run Blessings.`)
+      : `"${ch.introText}"`
+
+    const lootItems: { icon: IconName; text: string; color?: string }[] = []
+    if (s.pendingEndless > 0) {
+      lootItems.push(
+        { icon: 'coin', text: `+${130 + s.pendingEndless * 35}g`, color: COLOR.accentHi },
+        { icon: 'bag', text: 'Weighted Gear', color: '#9fd3ff' },
+        { icon: 'users', text: 'Weighted Hero', color: '#9ff0c4' }
+      )
+    } else if (alreadyCleared && storyRewards) {
+      lootItems.push(
+        {
+          icon: 'coin',
+          text: storyRewards.goldBonusPct > 0
+            ? `+${storyRewards.replayGold}g (+${storyRewards.goldBonusPct}%)`
+            : `+${storyRewards.replayGold}g (Replay)`,
+          color: COLOR.accentHi
+        },
+        {
+          icon: 'cards',
+          text: storyRewards.dropTierLabel,
+          color: storyChallenge.tier === 'mythic' ? '#e5adff' : storyChallenge.tier === 'veteran' ? '#ffd285' : '#9fd3ff'
+        }
+      )
+      if (storyRewards.bonusDust > 0 || storyRewards.bonusShards > 0) {
+        lootItems.push({
+          icon: 'sparkle',
+          text: `+${storyRewards.bonusDust} Dust · +${storyRewards.bonusShards} Shd`,
+          color: '#a3f7d0'
+        })
+      } else {
+        lootItems.push({ icon: 'check', text: 'Specials Claimed', color: COLOR.muted })
+      }
+    } else {
+      const objSum = getChapterObjectiveSummary(ch)
+      const objIcon: IconName = objSum.kind === 'assassinate'
+        ? 'target'
+        : objSum.kind === 'defend'
+          ? 'shield'
+          : objSum.kind === 'seize'
+            ? 'flag'
+            : 'sword'
+      const objColor = objSum.kind === 'assassinate'
+        ? '#ff8590'
+        : objSum.kind === 'defend'
+          ? '#7cf0ff'
+          : objSum.kind === 'seize'
+            ? COLOR.accentHi
+            : '#9ff0c4'
+      lootItems.push({ icon: objIcon, text: objSum.short, color: objColor })
+      lootItems.push({ icon: 'coin', text: `+${ch.rewardGold}g`, color: COLOR.accentHi })
+      if (eq) lootItems.push({ icon: 'bag', text: `${eq.name} (1x)`, color: RARITY_META[eq.rarity].hex })
+      if (hero) lootItems.push({ icon: 'users', text: `${hero.name} (1x)`, color: '#9ff0c4' })
+    }
+
+    const topBarH = shortH ? 62 : mobile ? 92 : 104
+    const bottomBarH = shortH ? 176 : mobile ? 268 : 226
+    const contentW = Math.min(w - 24, 760)
+    const portraitS = shortH ? 52 : mobile ? 58 : 80
+    const dialogH = shortH ? 58 : mobile ? 96 : 84
+    const actH = shortH ? 38 : 46
+
+    return overlay({ id: 'root', style: { anchor: 'fill' } }, [
+      boxNode({
+        id: 'story-letterbox',
+        style: { anchor: 'fill' },
+        widget: {
+          type: 'panel',
+          draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => drawLetterbox(ctx, rect, topBarH + 20, bottomBarH + 28)
+        }
+      }),
+      // Top chapter title in upper letterbox bar
+      boxNode({
+        id: 'st-head',
+        transition: { preset: 'slideDown', spring: 'sheet', distance: 18 },
+        style: { anchor: 'top', width: contentW, height: shortH ? 48 : 64, inset: shortH ? 6 : mobile ? 14 : 20, respectSafeArea: true },
+        widget: {
+          type: 'panel',
+          draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => drawStoryHeading(ctx, rect, kicker, header)
+        }
+      }),
+      // Bottom cinematic dialogue bar
+      column({
+        id: 'story-modal',
+        transition: { preset: 'slideUp', spring: 'sheet', distance: 28 },
+        style: { anchor: 'bottom', width: contentW, inset: shortH ? 8 : mobile ? 14 : 20, padding: shortH ? [10, 14] : [14, 18], gap: shortH ? 7 : 12, respectSafeArea: true },
+        widget: {
+          type: 'panel',
+          blocksPointer: true,
+          draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => drawSheet(ctx, rect)
+        }
+      }, [
+        row({ id: 'st-dialog', style: { height: dialogH, gap: shortH ? 10 : 14, align: 'center' } }, [
+          ...(speakerIcon ? [boxNode({
+            id: 'st-portrait', style: { width: portraitS, height: portraitS },
+            widget: {
+              type: 'panel',
+              draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => drawSpeakerPortrait(ctx, rect, speakerIcon)
+            }
+          })] : []),
+          column({ id: 'st-lines', style: { grow: 1, gap: shortH ? 2 : 4 } }, [
+            boxNode({
+              id: 'st-spk', style: { height: 16 },
+              widget: {
+                type: 'panel',
+                draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => drawLabel(
+                  ctx, rect, ch.introSpeaker, { size: shortH ? 11 : 12, weight: 800, color: COLOR.accent, upper: true, spacing: 1.4 }
+                )
+              }
+            }),
+            boxNode({
+              id: 'st-text', style: { height: shortH ? 40 : mobile ? 72 : 58 },
+              widget: {
+                type: 'panel',
+                draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => drawLabel(
+                  ctx, rect, desc, { size: shortH ? 12 : mobile ? 12.5 : 14, weight: 500, color: COLOR.text, wrap: true, lineHeight: shortH ? 15.5 : mobile ? 17 : 19 }
+                )
+              }
+            })
+          ])
+        ]),
+        boxNode({
+          id: 'st-loot', style: { height: shortH ? 22 : 26 },
+          widget: {
+            type: 'panel',
+            draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => drawLootRow(ctx, rect, lootItems, mobile ? 'left' : 'center')
+          }
+        }),
+        row({ id: 'st-actions', style: { height: actH, gap: 10 } }, [
+          boxNode({
+            id: 'cs-story-back', style: { grow: 1, height: actH },
+            widget: {
+              type: 'button',
+              label: 'World Map',
+              onPress: () => openWorldMap(s),
+              draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawButton(
+                ctx, rect, mobile ? 'Map' : 'World Map', st, { variant: 'secondary', icon: 'map', size: shortH ? 12 : 13 }
+              )
+            }
+          }),
+          boxNode({
+            id: 'cs-story-go', style: { grow: 1.5, height: actH },
+            widget: {
+              type: 'button',
+              label: 'Deploy Squad',
+              primary: true,
+              onPress: () => launchBattle(s),
+              draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawButton(
+                ctx, rect, alreadyCleared ? 'Replay Battle' : 'Deploy Squad', st, { variant: 'primary', icon: 'sword', size: shortH ? 14 : 15 }
+              )
+            }
+          })
+        ])
+      ])
+    ])
+  }
+
+  // =========================================================================
+  // PAUSE MODAL
+  // =========================================================================
+
+  export function buildPausedTree(s: ScreenSession, w: number, h: number): LayoutNode {
+    const vp = getViewportProfile(s, w, h)
+    const ultraShortH = vp.isLandscapePhone || h < 420
+    const shortH = vp.isPhone || h < 520
+    const rowH = ultraShortH ? 32 : shortH ? 36 : 42
+    const btnH = ultraShortH ? 38 : shortH ? 42 : 46
+    return overlay({ id: 'root', style: { anchor: 'fill' } }, [
+      boxNode({ id: 'p-scrim', transition: { preset: 'fade', spring: 'gentle' }, style: { anchor: 'fill' }, widget: { type: 'panel', scrim: true } }),
+      column({
+        id: 'p-card',
+        transition: { preset: 'pop', spring: 'snappy', scale: 0.92 },
+        style: {
+          anchor: 'center',
+          width: Math.min(w - Math.max(24, vp.safeArea.left + vp.safeArea.right + 16), 360),
+          padding: ultraShortH ? 12 : shortH ? 14 : 22,
+          gap: ultraShortH ? 6 : shortH ? 7 : 10,
+          respectSafeArea: true
+        },
+        widget: {
+          type: 'panel',
+          blocksPointer: true,
+          draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => drawModal(ctx, rect, COLOR.accent)
+        }
+      }, [
+        boxNode({
+          id: 'p-title', style: { height: ultraShortH ? 24 : shortH ? 26 : 34 },
+          widget: {
+            type: 'panel',
+            draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => drawLabel(
+              ctx, rect, 'Battle Paused', { size: shortH ? 19 : TYPE.h2 - 2, weight: 850, align: 'center', display: true }
+            )
+          }
+        }),
+        boxNode({
+          id: 'cs-resume', style: { height: btnH },
+          widget: {
+            type: 'button', label: 'Resume Battle', primary: true, onPress: () => setScreen(s, 'battle'),
+            draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawButton(
+              ctx, rect, 'Resume Battle', st, { variant: 'primary', icon: 'play', size: 14 }
+            )
+          }
+        }),
+        boxNode({
+          id: 'cs-perf', style: { height: rowH },
+          widget: {
+            type: 'button', label: 'FPS Overlay', onPress: () => togglePerfOverlay(s),
+            draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawSettingRow(
+              ctx, rect, 'Performance Overlay', 'gauge', s.showPerfPanel, st
+            )
+          }
+        }),
+        boxNode({
+          id: 'cs-music', style: { height: rowH },
+          widget: {
+            type: 'button', label: 'Music', onPress: () => toggleMusic(s),
+            draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawSettingRow(
+              ctx, rect, 'Background Music', 'music', s.audio.isMusicEnabled(), st
+            )
+          }
+        }),
+        boxNode({
+          id: 'cs-mute', style: { height: rowH },
+          widget: {
+            type: 'button', label: 'Audio', onPress: () => toggleMute(s),
+            draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawSettingRow(
+              ctx, rect, 'Master Audio', s.audio.isMuted() ? 'mute' : 'volume', !s.audio.isMuted(), st
+            )
+          }
+        }),
+        boxNode({
+          id: 'cs-setting-action-camera', style: { height: rowH },
+          widget: {
+            type: 'button', label: 'Action Camera', onPress: () => toggleActionCameraSetting(s),
+            draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawSettingRow(
+              ctx, rect, 'Action Camera', 'target', isActionCameraEnabled(s.state.campaign), st
+            )
+          }
+        }),
+        row({ id: 'p-tips-row', style: { height: rowH, gap: 6 } }, [
+          boxNode({
+            id: 'cs-tips-toggle', style: { grow: 1, height: rowH },
+            widget: {
+              type: 'button', label: 'Discovery Tips', onPress: () => toggleDiscoveryTipsSetting(s),
+              draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawSettingRow(
+                ctx, rect, 'Discovery Tips', 'sparkle', areDiscoveryTipsEnabled(s.state.campaign), st
+              )
+            }
+          }),
+          boxNode({
+            id: 'cs-tips-reset', style: { width: 72, height: rowH },
+            widget: {
+              type: 'button', label: 'Reset Tips', onPress: () => resetDiscoveryTipsNow(s),
+              draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawButton(
+                ctx, rect, 'Reset', st, { variant: 'secondary', size: 11.5 }
+              )
+            }
+          })
+        ]),
+        boxNode({
+          id: 'cs-retreat', style: { height: rowH },
+          widget: {
+            type: 'button', label: 'Retreat to Camp', onPress: () => retreatFromBattle(s),
+            draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawButton(
+              ctx, rect, 'Retreat to Camp', st, { variant: 'danger', icon: 'retreat', size: 13 }
+            )
+          }
+        })
+      ])
+    ])
+  }

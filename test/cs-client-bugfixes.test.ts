@@ -134,22 +134,24 @@ test('Decision Agent with live state getter observes and plays after campaign re
 
 test('main.ts regression guards: pause simulation, live decision-agent getter, WebGL/WebGPU snapshot, drag cleanup', () => {
   const mainSrc = readFileSync(new URL('../examples/crownshard/crownshard/main.ts', import.meta.url), 'utf8')
+  const sessionSrc = readFileSync(new URL('../examples/crownshard/crownshard/app/session.ts', import.meta.url), 'utf8')
+  const inputSrc = readFileSync(new URL('../examples/crownshard/crownshard/app/input.ts', import.meta.url), 'utf8')
 
   // 1. Pause menu stops stepGame and Victory/Defeat transition is outside phase-diff gate
-  assert.match(mainSrc, /update\(dt\)\s*\{\s*if\s*\(screen\s*===\s*'paused'\)\s*\{[\s\S]*?return\s*\}/)
-  assert.match(mainSrc, /if\s*\(screen\s*===\s*'battle'\s*&&\s*\(bPhase\s*===\s*'victory'\s*\|\|\s*bPhase\s*===\s*'defeat'\)\)/)
+  assert.match(mainSrc, /update\(dt\)\s*\{\s*if\s*\(s\.screen\s*===\s*'paused'\)\s*\{[\s\S]*?return\s*\}/)
+  assert.match(mainSrc, /if\s*\(s\.screen\s*===\s*'battle'\s*&&\s*\(bPhase\s*===\s*'victory'\s*\|\|\s*bPhase\s*===\s*'defeat'\)\)/)
 
   // 2. Decision agent uses a live getter for state
-  assert.match(mainSrc, /createCrownshardDecisionAgent\(\{\s*get state\(\)\s*\{\s*return state\s*\}/)
+  assert.match(mainSrc, /createCrownshardDecisionAgent\(\{\s*get state\(\)\s*\{\s*return s\.state\s*\}/)
 
   // 3. captureStageSnapshot re-renders synchronously for non-Canvas 2D backends + primes before mutations
-  assert.match(mainSrc, /if\s*\(renderer\.name\s*!==\s*'Canvas 2D'\)\s*\{\s*renderCurrentStage\(/)
-  assert.match(mainSrc, /function primeTransitionSnapshot\(next: Screen\)/)
+  assert.match(sessionSrc, /if\s*\(s\.renderer\.name\s*!==\s*'Canvas 2D'\)\s*\{\s*renderCurrentStage\(/)
+  assert.match(sessionSrc, /export function primeTransitionSnapshot\(s: CrownshardSession, next: Screen\)/)
 
   // 4. Camera drag release guards: setPointerCapture, buttons === 0, lostpointercapture, window pointerup & blur
-  assert.match(mainSrc, /uiCanvas\.setPointerCapture\?\.\(event\.pointerId\)/)
-  assert.match(mainSrc, /event\.pointerType\s*===\s*'mouse'\s*&&\s*event\.buttons\s*===\s*0/)
-  assert.match(mainSrc, /uiCanvas\.addEventListener\('lostpointercapture'/)
-  assert.match(mainSrc, /window\.addEventListener\('pointerup'/)
-  assert.match(mainSrc, /window\.addEventListener\('blur'/)
+  assert.match(inputSrc, /s\.uiCanvas\.setPointerCapture\?\.\(event\.pointerId\)/)
+  assert.match(inputSrc, /event\.pointerType\s*===\s*'mouse'\s*&&\s*event\.buttons\s*===\s*0/)
+  assert.match(inputSrc, /s\.uiCanvas\.addEventListener\('lostpointercapture'/)
+  assert.match(inputSrc, /window\.addEventListener\('pointerup'/)
+  assert.match(inputSrc, /window\.addEventListener\('blur'/)
 })
