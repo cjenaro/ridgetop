@@ -29,13 +29,17 @@ function time(ticks: number) {
 function cs(ticks: number) { return Math.floor(ticks * STEP * 100) }
 function readSafeInsets(source: unknown) {
   if (source && typeof source === 'object' && 'safeArea' in source) {
-    const s = (source as { safeArea?: { top?: number; right?: number; bottom?: number; left?: number } }).safeArea
-    if (s) {
+    const s = source.safeArea
+    if (s && typeof s === 'object') {
+      const top = 'top' in s && typeof s.top === 'number' ? s.top : 0
+      const right = 'right' in s && typeof s.right === 'number' ? s.right : 0
+      const bottom = 'bottom' in s && typeof s.bottom === 'number' ? s.bottom : 0
+      const left = 'left' in s && typeof s.left === 'number' ? s.left : 0
       return {
-        top: Math.max(12, s.top ?? 0),
-        right: Math.max(12, s.right ?? 0),
-        bottom: Math.max(12, s.bottom ?? 0),
-        left: Math.max(12, s.left ?? 0)
+        top: Math.max(12, top),
+        right: Math.max(12, right),
+        bottom: Math.max(12, bottom),
+        left: Math.max(12, left)
       }
     }
   }

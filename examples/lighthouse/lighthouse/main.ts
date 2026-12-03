@@ -431,10 +431,15 @@ async function start() {
     const h = p.height
     const compact = w < 640
     const short = h <= 450
-    const liveSafe = 'safeArea' in ui
-      ? (ui as { safeArea?: { top: number; right: number; bottom: number; left: number } }).safeArea
-      : undefined
-    const safe = liveSafe ?? { top: 10, right: 10, bottom: 10, left: 10 }
+    const rawSafe = 'safeArea' in ui ? ui.safeArea : undefined
+    const safe = rawSafe && typeof rawSafe === 'object'
+      ? {
+          top: 'top' in rawSafe && typeof rawSafe.top === 'number' ? rawSafe.top : 10,
+          right: 'right' in rawSafe && typeof rawSafe.right === 'number' ? rawSafe.right : 10,
+          bottom: 'bottom' in rawSafe && typeof rawSafe.bottom === 'number' ? rawSafe.bottom : 10,
+          left: 'left' in rawSafe && typeof rawSafe.left === 'number' ? rawSafe.left : 10
+        }
+      : { top: 10, right: 10, bottom: 10, left: 10 }
 
     // 1. Diegetic world-space pad labels & floating popups (projected via `worldToScreen`!)
     if (screen === 'playing') {

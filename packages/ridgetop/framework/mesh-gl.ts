@@ -568,7 +568,9 @@ void main() { pixel = texture(uScene, vUv); }`
               gl.bindFramebuffer(gl.FRAMEBUFFER, sceneTarget ? sceneTarget.fbo : null)
               gl.viewport(0, 0, canvas.width, canvas.height)
               gl.depthMask(true)
-              gl.clear(gl.DEPTH_BUFFER_BIT)
+              if (typeof gl.clearDepth === 'function') gl.clearDepth(1.0)
+              gl.clearColor(clear[0], clear[1], clear[2], clear[3])
+              gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
               if (!backdropBlitProgram) {
                 backdropBlitProgram = compileProgram(gl, FULLSCREEN_GLSL_VERTEX, BLIT_FRAGMENT)
                 backdropBlitSceneLoc = gl.getUniformLocation(backdropBlitProgram, 'uScene')
@@ -589,7 +591,10 @@ void main() { pixel = texture(uScene, vUv); }`
               drewBackdrop = true
             }
           } else {
-            gl.clear(gl.DEPTH_BUFFER_BIT)
+            gl.depthMask(true)
+            if (typeof gl.clearDepth === 'function') gl.clearDepth(1.0)
+            gl.clearColor(clear[0], clear[1], clear[2], clear[3])
+            gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
             gl.disable(gl.DEPTH_TEST)
             gl.depthMask(false)
             gl.useProgram(entry.program)
@@ -607,6 +612,10 @@ void main() { pixel = texture(uScene, vUv); }`
       }
 
       if (!drewBackdrop) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, sceneTarget ? sceneTarget.fbo : null)
+        gl.viewport(0, 0, canvas.width, canvas.height)
+        gl.depthMask(true)
+        if (typeof gl.clearDepth === 'function') gl.clearDepth(1.0)
         const c = backdropShader?.fallbackColor ?? clear
         gl.clearColor(c[0], c[1], c[2], c[3])
         gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
