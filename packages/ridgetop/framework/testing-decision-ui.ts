@@ -205,14 +205,17 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function safeStringify(value: unknown, space?: number): string {
-  const seen = new WeakSet<object>()
+export function safeStringify(value: unknown, space?: number): string {
+  const ancestors: object[] = []
   try {
-    return JSON.stringify(value, (_key, val: unknown) => {
+    return JSON.stringify(value, function (this: unknown, _key: string, val: unknown): unknown {
       if (typeof val === 'bigint') return val.toString()
       if (typeof val === 'object' && val !== null) {
-        if (seen.has(val)) return '[Circular]'
-        seen.add(val)
+        while (ancestors.length > 0 && ancestors[ancestors.length - 1] !== this) {
+          ancestors.pop()
+        }
+        if (ancestors.includes(val)) return '[Circular]'
+        ancestors.push(val)
       }
       return val
     }, space) ?? 'undefined'
@@ -395,18 +398,54 @@ export function createLocalDecisionAgentBridge(): DecisionAgentBridge {
     return agents[agents.length - 1]
   }
 
-  function captureFingerprint(): { screen: string; fingerprint: string } {
+  let lastObservedAdapterSnap: { ready: boolean; status: string; state: unknown } | undefined
+
+  function captureFingerprint(
+    source?: 'adapter' | 'ui' | 'sandbox',
+    preObservedAdapter?: { ready: boolean; status: string; state: unknown }
+  ): { screen: string; fingerprint: string } {
     const ui = getRidgetopUiGlobal()
-    const rawState = ui?.state ? compactStateSnapshot(ui.state()) : {}
+    const fullState = ui?.state ? ui.state() : {}
+    const rawState = isRecord(fullState) ? fullState : {}
+    let adapterState: unknown
+    let adapterScreen: string | undefined
+    if (source === 'adapter') {
+      if (preObservedAdapter !== undefined) {
+        adapterState = preObservedAdapter
+        if (isRecord(preObservedAdapter.state) && typeof preObservedAdapter.state.screen === 'string') {
+          adapterScreen = preObservedAdapter.state.screen
+        }
+      } else {
+        const adapter = activeAdapter()
+        if (adapter) {
+          try {
+            const obs = adapter.observe()
+            if (obs) {
+              adapterState = { ready: obs.ready, status: obs.status, state: obs.state }
+              if (isRecord(obs.state) && typeof obs.state.screen === 'string') {
+                adapterScreen = obs.state.screen
+              }
+            }
+          } catch {
+            // Ignore adapter observation errors during fingerprinting.
+          }
+        }
+      }
+    }
     const screen = typeof rawState.screen === 'string'
       ? rawState.screen
       : typeof rawState.mode === 'string'
         ? rawState.mode
-        : 'unknown'
+        : (adapterScreen ?? 'unknown')
     const widgetIds = ui?.query
       ? ui.query({ disabled: false }).map(w => `${w.id}:${w.selected ? 1 : 0}:${w.checked ? 1 : 0}`).slice(0, 24)
       : []
-    return { screen, fingerprint: safeStringify({ rawState, widgetIds }) }
+    return {
+      screen,
+      fingerprint: safeStringify(
+        adapterState !== undefined ? { rawState, widgetIds, adapterState } : { rawState, widgetIds }
+      )
+    }
   }
 
   function observeUniversalUi(
@@ -500,6 +539,7 @@ export function createLocalDecisionAgentBridge(): DecisionAgentBridge {
       if (adapter && mode !== 'ui') {
         const adapterObs = adapter.observe()
         if (adapterObs && adapterObs.ready && adapterObs.options.length > 0) {
+          lastObservedAdapterSnap = { ready: adapterObs.ready, status: adapterObs.status, state: adapterObs.state }
           const mergedRubric = goal.trim() ? `${goal.trim()}\n${adapterObs.rubric}` : adapterObs.rubric
           return {
             connected: true,
@@ -569,7 +609,9 @@ export function createLocalDecisionAgentBridge(): DecisionAgentBridge {
       }
     },
     async executeAction({ source, optionId, decision, captureScreenshot }): Promise<DecisionAgentActionOutcome> {
-      const beforeSnap = captureFingerprint()
+      const preAdapter = source === 'adapter' ? lastObservedAdapterSnap : undefined
+      lastObservedAdapterSnap = undefined
+      const beforeSnap = captureFingerprint(source, preAdapter)
       const errStartSeq = runtimeErrorSeq
       let executed = false
       let widgetId: string | undefined
@@ -590,9 +632,9 @@ export function createLocalDecisionAgentBridge(): DecisionAgentBridge {
         }
       }
       if (source !== 'sandbox') {
-        await new Promise(resolve => window.setTimeout(resolve, 120))
+        await new Promise(resolve => globalThis.setTimeout(resolve, 120))
       }
-      const afterSnap = captureFingerprint()
+      const afterSnap = captureFingerprint(source)
       const stepErrors = pendingRuntimeErrors
         .filter(entry => entry.seq > errStartSeq)
         .map(entry => entry.message)
@@ -1159,7 +1201,7 @@ export function mountDecisionAgentPane(
       adapterNameEl.textContent = titlePrefix + 'Sandbox Mode'
     }
     adapterSummaryEl.textContent = observation.summary || observation.status
-    enterBtn.hidden = !hasEnsurePlayable || source === 'adapter'
+    enterBtn.hidden = !(hasEnsurePlayable && (source !== 'adapter' || !observation.ready))
     if (busy) {
       adapterStateBadge.textContent = 'Thinking…'
       adapterStateBadge.className = 'rt-da-pill rt-da-pill-accent'
@@ -1403,6 +1445,13 @@ export function mountDecisionAgentPane(
       if (disposed) return false
       const { source, observation, gamePath } = snap
       if (!snap.connected || !observation.ready || !observation.options.length) {
+        if (!running) {
+          const msg = !snap.connected
+            ? (observation.summary || 'Game tab is not connected.')
+            : (observation.summary || observation.status || 'No legal options ready — click Jump to Gameplay to enter active gameplay.')
+          showError(msg)
+          options.onStatus?.(msg)
+        }
         return false
       }
       renderAdapterStatus(snap)
@@ -1519,7 +1568,7 @@ export function mountDecisionAgentPane(
 
       const displayAnomalies = data.bugSuspected === true
         ? [...deterministicAnomalies, `jev_bug_suspected(${pct(data.bugProbability)})`]
-        : deterministicAnomalies
+        : [...deterministicAnomalies]
 
       let screenshotFile: string | undefined
       let screenshotUrl: string | undefined
@@ -1665,6 +1714,7 @@ export function mountDecisionAgentPane(
   thinkBtn.onclick = () => { void runSingleDecision(false) }
   enterBtn.onclick = async () => {
     try {
+      showError(null)
       await bridge.ensurePlayable()
       if (disposed) return
       await refreshSnapshot()

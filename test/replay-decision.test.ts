@@ -3,7 +3,14 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { loadTrace, parseReplayArgs } from '../tools/replay-decision.ts'
+import {
+  isRidgetopTestingServer,
+  loadTrace,
+  parseReplayArgs,
+  resolveReplayServer,
+  waitForAfterScreen
+} from '../tools/replay-decision.ts'
+import type { HostedServer, HostedServerOptions } from '../tools/browser-driver.ts'
 
 test('parseReplayArgs parses valid flags and defaults', () => {
   const defaults = parseReplayArgs([])
@@ -182,4 +189,200 @@ test('loadTrace loads --file traces and applies --until', async t => {
     loadTrace(parseReplayArgs(['--file', emptyPath])),
     /has 0 matching steps/
   )
+})
+
+test('isRidgetopTestingServer verifies HTTP 200 and JSON { ok: true } on /__testing/decision/status', async () => {
+  const seenUrls: string[] = []
+  const okFetch = (async (input: string | URL | Request) => {
+    seenUrls.push(String(input))
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' }
+    })
+  }) as typeof fetch
+
+  assert.equal(await isRidgetopTestingServer('http://127.0.0.1:3000/', okFetch), true)
+  assert.deepEqual(seenUrls, ['http://127.0.0.1:3000/__testing/decision/status'])
+
+  const notFoundFetch = (async () => new Response('Not Found', { status: 404 })) as typeof fetch
+  assert.equal(await isRidgetopTestingServer('http://127.0.0.1:3000', notFoundFetch), false)
+
+  const htmlFetch = (async () => new Response('<html>unrelated app</html>', { status: 200 })) as typeof fetch
+  assert.equal(await isRidgetopTestingServer('http://127.0.0.1:3000', htmlFetch), false)
+
+  const okFalseFetch = (async () => new Response(JSON.stringify({ ok: false }), { status: 200 })) as typeof fetch
+  assert.equal(await isRidgetopTestingServer('http://127.0.0.1:3000', okFalseFetch), false)
+
+  const throwingFetch = (async () => {
+    throw new Error('ECONNREFUSED')
+  }) as typeof fetch
+  assert.equal(await isRidgetopTestingServer('http://127.0.0.1:3000', throwingFetch), false)
+})
+
+test('resolveReplayServer respects explicit RIDGETOP_URL, probes defaultOrigin, and starts managed server otherwise', async () => {
+  const makeStubServer = (origin: string): HostedServer => ({
+    origin,
+    port: Number(new URL(origin).port || 80),
+    logs: () => '',
+    stop: async () => {}
+  })
+
+  // 1. Explicit existingUrl bypasses probe and attaches directly.
+  const calls1: HostedServerOptions[] = []
+  let probeCalled = false
+  const srv1 = await resolveReplayServer({
+    existingUrl: 'http://127.0.0.1:4123/',
+    defaultOrigin: 'http://127.0.0.1:3000',
+    fetchImpl: (async () => {
+      probeCalled = true
+      return new Response('', { status: 500 })
+    }) as typeof fetch,
+    startServer: async opts => {
+      calls1.push(opts ?? {})
+      return makeStubServer('http://127.0.0.1:4123')
+    }
+  })
+  assert.equal(probeCalled, false)
+  assert.equal(srv1.origin, 'http://127.0.0.1:4123')
+  assert.deepEqual(calls1, [{ existingUrl: 'http://127.0.0.1:4123/' }])
+
+  // 2. When defaultOrigin is a Ridgetop Testing Mode server, reuse it.
+  const calls2: HostedServerOptions[] = []
+  const srv2 = await resolveReplayServer({
+    defaultOrigin: 'http://127.0.0.1:3000',
+    fetchImpl: (async () => new Response(JSON.stringify({ ok: true }), { status: 200 })) as typeof fetch,
+    startServer: async opts => {
+      calls2.push(opts ?? {})
+      return makeStubServer('http://127.0.0.1:3000')
+    }
+  })
+  assert.equal(srv2.origin, 'http://127.0.0.1:3000')
+  assert.deepEqual(calls2, [{ existingUrl: 'http://127.0.0.1:3000' }])
+
+  // 3. When defaultOrigin is an unrelated server (e.g. returns 404 on testing status), start managed server.
+  const calls3: HostedServerOptions[] = []
+  const srv3 = await resolveReplayServer({
+    defaultOrigin: 'http://127.0.0.1:3000',
+    fetchImpl: (async () => new Response('Not Found', { status: 404 })) as typeof fetch,
+    startServer: async opts => {
+      calls3.push(opts ?? {})
+      return makeStubServer('http://127.0.0.1:54321')
+    }
+  })
+  assert.equal(srv3.origin, 'http://127.0.0.1:54321')
+  assert.deepEqual(calls3, [{ testing: true, tempPrefix: 'ridgetop-replay-server-' }])
+})
+
+test('waitForAfterScreen polls through animated transitions and keeps fast path when matched or not needed', async () => {
+  // Fast path: immediate match after initial 160ms delay.
+  {
+    let clock = 0
+    const sleeps: number[] = []
+    let reads = 0
+    const screen = await waitForAfterScreen(
+      async () => {
+        reads++
+        return 'battle'
+      },
+      'battle',
+      {
+        actionOk: true,
+        sleep: async ms => {
+          sleeps.push(ms)
+          clock += ms
+        },
+        now: () => clock
+      }
+    )
+    assert.equal(screen, 'battle')
+    assert.equal(reads, 1)
+    assert.deepEqual(sleeps, [160])
+  }
+
+  // Fast path: no expectedAfterScreen defined.
+  {
+    let clock = 0
+    const sleeps: number[] = []
+    const screen = await waitForAfterScreen(
+      async () => 'title',
+      undefined,
+      {
+        actionOk: true,
+        sleep: async ms => {
+          sleeps.push(ms)
+          clock += ms
+        },
+        now: () => clock
+      }
+    )
+    assert.equal(screen, 'title')
+    assert.deepEqual(sleeps, [160])
+  }
+
+  // Fast path: action already failed (actionOk === false), do not waste 1200ms polling.
+  {
+    let clock = 0
+    const sleeps: number[] = []
+    const screen = await waitForAfterScreen(
+      async () => 'title',
+      'battle',
+      {
+        actionOk: false,
+        sleep: async ms => {
+          sleeps.push(ms)
+          clock += ms
+        },
+        now: () => clock
+      }
+    )
+    assert.equal(screen, 'title')
+    assert.deepEqual(sleeps, [160])
+  }
+
+  // Animated transition: screen flips from "title" to "battle" after ~320ms (initial 160ms + 2x80ms polls).
+  {
+    let clock = 0
+    const sleeps: number[] = []
+    let reads = 0
+    const screen = await waitForAfterScreen(
+      async () => {
+        reads++
+        return clock >= 320 ? 'battle' : 'title'
+      },
+      'battle',
+      {
+        actionOk: true,
+        sleep: async ms => {
+          sleeps.push(ms)
+          clock += ms
+        },
+        now: () => clock
+      }
+    )
+    assert.equal(screen, 'battle')
+    assert.equal(reads, 3)
+    assert.deepEqual(sleeps, [160, 80, 80])
+  }
+
+  // Timeout: screen stays "title" beyond 1200ms polling window and returns mismatch.
+  {
+    let clock = 0
+    const sleeps: number[] = []
+    const screen = await waitForAfterScreen(
+      async () => 'title',
+      'battle',
+      {
+        actionOk: true,
+        sleep: async ms => {
+          sleeps.push(ms)
+          clock += ms
+        },
+        now: () => clock
+      }
+    )
+    assert.equal(screen, 'title')
+    assert.equal(sleeps[0], 160)
+    assert.ok(clock >= 160 + 1200)
+    assert.ok(sleeps.slice(1).every(ms => ms === 80))
+  }
 })

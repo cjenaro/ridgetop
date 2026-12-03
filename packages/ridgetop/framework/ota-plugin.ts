@@ -853,7 +853,11 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Base64;
+import android.util.Log;
+import android.webkit.WebView;
 
 import com.getcapacitor.Bridge;
 import com.getcapacitor.JSObject;
@@ -868,15 +872,12 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.math.BigInteger;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
-import java.security.KeyFactory;
 import java.security.MessageDigest;
-import java.security.PublicKey;
-import java.security.Signature;
-import java.security.spec.X509EncodedKeySpec;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
@@ -888,6 +889,7 @@ import java.util.zip.ZipInputStream;
 
 @CapacitorPlugin(name = "RidgetopOta")
 public class RidgetopOtaPlugin extends Plugin {
+    private static final String TAG = "RidgetopOta";
     private static final String PINNED_PUBLIC_KEY_BASE64 = "${escapeNativeString(pinnedPublicKey)}";
     private static final String ALLOWED_HOST = "${escapeNativeString(allowedHost)}";
     private static final boolean ALLOW_LOCAL_CHANNEL = ${allowLocal ? 'true' : 'false'};
@@ -896,8 +898,24 @@ public class RidgetopOtaPlugin extends Plugin {
     private static final int MAX_FILE_BYTES = 20 * 1024 * 1024;
     private static final int MAX_TOTAL_EXTRACTED_BYTES = 100 * 1024 * 1024;
     private static final int MAX_REDIRECTS = 5;
-    private static final byte[] ED25519_SPKI_PREFIX = new byte[] {
-        0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00
+
+    // RFC 8032 Ed25519 constants (pure-Java verification works across all Android API levels 24+).
+    private static final BigInteger ED_P = BigInteger.ONE.shiftLeft(255).subtract(BigInteger.valueOf(19));
+    private static final BigInteger ED_L = BigInteger.ONE.shiftLeft(252)
+        .add(new BigInteger("27742317777372353535851937790883648493"));
+    private static final BigInteger ED_D = BigInteger.valueOf(-121665)
+        .multiply(BigInteger.valueOf(121666).modInverse(ED_P)).mod(ED_P);
+    private static final BigInteger ED_2D = ED_D.shiftLeft(1).mod(ED_P);
+    private static final BigInteger ED_SQRT_M1 = BigInteger.valueOf(2)
+        .modPow(ED_P.subtract(BigInteger.ONE).shiftRight(2), ED_P);
+    private static final BigInteger ED_P_MINUS_5_DIV_8 = ED_P.subtract(BigInteger.valueOf(5)).shiftRight(3);
+    private static final BigInteger ED_BY = BigInteger.valueOf(4)
+        .multiply(BigInteger.valueOf(5).modInverse(ED_P)).mod(ED_P);
+    private static final BigInteger ED_BX = new BigInteger(
+        "15112221349535400772501151409588531511454012693041857206046113283949847762202"
+    );
+    private static final BigInteger[] ED_BASE = new BigInteger[] {
+        ED_BX, ED_BY, BigInteger.ONE, ED_BX.multiply(ED_BY).mod(ED_P)
     };
 
     private static final String PREFS_NAME = "ridgetop_ota";
@@ -914,6 +932,21 @@ public class RidgetopOtaPlugin extends Plugin {
 
     private SharedPreferences prefs() {
         return getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+    }
+
+    private void syncCapacitorServerPath(String path) {
+        try {
+            SharedPreferences capPrefs = getContext().getSharedPreferences(
+                com.getcapacitor.plugin.WebView.WEBVIEW_PREFS_NAME,
+                Context.MODE_PRIVATE
+            );
+            capPrefs.edit().putString(
+                com.getcapacitor.plugin.WebView.CAP_SERVER_PATH,
+                path != null ? path : ""
+            ).commit();
+        } catch (Exception e) {
+            Log.w(TAG, "Could not sync Capacitor serverBasePath: " + e.getMessage());
+        }
     }
 
     private String getOtaAppId() {
@@ -940,7 +973,12 @@ public class RidgetopOtaPlugin extends Plugin {
     }
 
     private String getNativeSignature() {
-        return getNativeVersion() + "(" + getNativeBuild() + ")";
+        long updatedAt = 0L;
+        try {
+            PackageInfo info = getContext().getPackageManager().getPackageInfo(getContext().getPackageName(), 0);
+            updatedAt = info.lastUpdateTime;
+        } catch (Exception ignored) {}
+        return getNativeVersion() + "(" + getNativeBuild() + ")@" + updatedAt;
     }
 
     private File bundlesRoot() {
@@ -1009,6 +1047,104 @@ public class RidgetopOtaPlugin extends Plugin {
         return "http".equals(protoLower) && allowLocalHttp && isPrivateLanHost(host);
     }
 
+    private static BigInteger littleEndianToBigInt(byte[] data, int offset, int len) {
+        byte[] be = new byte[len];
+        for (int i = 0; i < len; i++) {
+            be[len - 1 - i] = data[offset + i];
+        }
+        return new BigInteger(1, be);
+    }
+
+    private static BigInteger[] edDecodePoint(byte[] enc, int offset) {
+        byte[] copy = new byte[32];
+        System.arraycopy(enc, offset, copy, 0, 32);
+        int xSign = (copy[31] >> 7) & 1;
+        copy[31] &= 0x7f;
+        BigInteger y = littleEndianToBigInt(copy, 0, 32);
+        if (y.compareTo(ED_P) >= 0) return null;
+
+        BigInteger y2 = y.multiply(y).mod(ED_P);
+        BigInteger u = y2.subtract(BigInteger.ONE).mod(ED_P);
+        BigInteger v = ED_D.multiply(y2).add(BigInteger.ONE).mod(ED_P);
+        BigInteger v3 = v.multiply(v).mod(ED_P).multiply(v).mod(ED_P);
+        BigInteger v7 = v3.multiply(v3).mod(ED_P).multiply(v).mod(ED_P);
+        BigInteger x = u.multiply(v3).mod(ED_P)
+            .multiply(u.multiply(v7).mod(ED_P).modPow(ED_P_MINUS_5_DIV_8, ED_P))
+            .mod(ED_P);
+
+        BigInteger vx2 = v.multiply(x).mod(ED_P).multiply(x).mod(ED_P);
+        if (!vx2.equals(u)) {
+            if (vx2.equals(ED_P.subtract(u).mod(ED_P))) {
+                x = x.multiply(ED_SQRT_M1).mod(ED_P);
+            } else {
+                return null;
+            }
+        }
+        if (x.signum() == 0 && xSign == 1) return null;
+        if ((x.testBit(0) ? 1 : 0) != xSign) {
+            x = ED_P.subtract(x).mod(ED_P);
+        }
+        return new BigInteger[] { x, y, BigInteger.ONE, x.multiply(y).mod(ED_P) };
+    }
+
+    private static BigInteger[] edPointAdd(BigInteger[] p1, BigInteger[] p2) {
+        BigInteger a = p1[1].subtract(p1[0]).multiply(p2[1].subtract(p2[0])).mod(ED_P);
+        BigInteger b = p1[1].add(p1[0]).multiply(p2[1].add(p2[0])).mod(ED_P);
+        BigInteger c = p1[3].multiply(ED_2D).mod(ED_P).multiply(p2[3]).mod(ED_P);
+        BigInteger d = p1[2].shiftLeft(1).multiply(p2[2]).mod(ED_P);
+        BigInteger e = b.subtract(a).mod(ED_P);
+        BigInteger f = d.subtract(c).mod(ED_P);
+        BigInteger g = d.add(c).mod(ED_P);
+        BigInteger h = b.add(a).mod(ED_P);
+        return new BigInteger[] {
+            e.multiply(f).mod(ED_P),
+            g.multiply(h).mod(ED_P),
+            f.multiply(g).mod(ED_P),
+            e.multiply(h).mod(ED_P)
+        };
+    }
+
+    private static BigInteger[] edScalarMul(BigInteger[] pt, BigInteger scalar) {
+        BigInteger[] acc = new BigInteger[] { BigInteger.ZERO, BigInteger.ONE, BigInteger.ONE, BigInteger.ZERO };
+        BigInteger[] cur = pt;
+        int bitLen = scalar.bitLength();
+        for (int i = 0; i < bitLen; i++) {
+            if (scalar.testBit(i)) {
+                acc = edPointAdd(acc, cur);
+            }
+            cur = edPointAdd(cur, cur);
+        }
+        return acc;
+    }
+
+    private static boolean edPointsEqual(BigInteger[] p1, BigInteger[] p2) {
+        BigInteger x1z2 = p1[0].multiply(p2[2]).mod(ED_P);
+        BigInteger x2z1 = p2[0].multiply(p1[2]).mod(ED_P);
+        BigInteger y1z2 = p1[1].multiply(p2[2]).mod(ED_P);
+        BigInteger y2z1 = p2[1].multiply(p1[2]).mod(ED_P);
+        return x1z2.equals(x2z1) && y1z2.equals(y2z1);
+    }
+
+    private static boolean verifyEd25519Raw(byte[] rawPub, byte[] msg, byte[] sigBytes) throws Exception {
+        if (rawPub.length != 32 || sigBytes.length != 64) return false;
+        BigInteger s = littleEndianToBigInt(sigBytes, 32, 32);
+        if (s.compareTo(ED_L) >= 0) return false;
+
+        BigInteger[] pointA = edDecodePoint(rawPub, 0);
+        BigInteger[] pointR = edDecodePoint(sigBytes, 0);
+        if (pointA == null || pointR == null) return false;
+
+        MessageDigest sha512 = MessageDigest.getInstance("SHA-512");
+        sha512.update(sigBytes, 0, 32);
+        sha512.update(rawPub, 0, 32);
+        sha512.update(msg);
+        BigInteger h = littleEndianToBigInt(sha512.digest(), 0, 64).mod(ED_L);
+
+        BigInteger[] lhs = edScalarMul(ED_BASE, s);
+        BigInteger[] rhs = edPointAdd(pointR, edScalarMul(pointA, h));
+        return edPointsEqual(lhs, rhs);
+    }
+
     private boolean verifyManifestSignature(
         String channel,
         String version,
@@ -1022,18 +1158,11 @@ public class RidgetopOtaPlugin extends Plugin {
         try {
             byte[] rawPub = Base64.decode(PINNED_PUBLIC_KEY_BASE64, Base64.DEFAULT);
             byte[] sigBytes = Base64.decode(signatureBase64, Base64.DEFAULT);
-            if (rawPub.length != 32 || sigBytes.length != 64) return false;
-            byte[] spki = new byte[ED25519_SPKI_PREFIX.length + 32];
-            System.arraycopy(ED25519_SPKI_PREFIX, 0, spki, 0, ED25519_SPKI_PREFIX.length);
-            System.arraycopy(rawPub, 0, spki, ED25519_SPKI_PREFIX.length, 32);
-            PublicKey pubKey = KeyFactory.getInstance("Ed25519").generatePublic(new X509EncodedKeySpec(spki));
             String canonical = "ridgetop-ota-v1\\n" + getOtaAppId() + "\\n" + channel + "\\n"
                 + version + "\\n" + minNativeVersion + "\\n" + sha256.toLowerCase(Locale.US);
-            Signature verifier = Signature.getInstance("Ed25519");
-            verifier.initVerify(pubKey);
-            verifier.update(canonical.getBytes(StandardCharsets.UTF_8));
-            return verifier.verify(sigBytes);
+            return verifyEd25519Raw(rawPub, canonical.getBytes(StandardCharsets.UTF_8), sigBytes);
         } catch (Exception e) {
+            Log.w(TAG, "OTA signature verification failed: " + e.getMessage());
             return false;
         }
     }
@@ -1052,6 +1181,7 @@ public class RidgetopOtaPlugin extends Plugin {
     private void clearAllOtaState() {
         servedOtaVersion = null;
         prefs().edit().clear().commit();
+        syncCapacitorServerPath("");
         deleteRecursive(bundlesRoot());
     }
 
@@ -1118,13 +1248,22 @@ public class RidgetopOtaPlugin extends Plugin {
                 pathToLoad = null;
                 versionToLoad = null;
             }
+
+            // Persist path into Capacitor's WebView prefs so Bridge.loadWebView() boots directly into it.
+            syncCapacitorServerPath(pathToLoad);
         }
         if (pathToLoad != null && versionToLoad != null) {
-            runOnActivityUiThread(() -> {
+            servedOtaVersion = versionToLoad;
+            // Post asynchronously so Bridge.loadWebView() finishes initializing localServer before any fallback switch.
+            new Handler(Looper.getMainLooper()).post(() -> {
                 Bridge bridge = getBridge();
-                if (bridge != null) {
-                    servedOtaVersion = versionToLoad;
-                    bridge.setServerBasePath(pathToLoad);
+                if (bridge != null && bridge.getLocalServer() != null) {
+                    String currentBase = bridge.getServerBasePath();
+                    if (!pathToLoad.equals(currentBase)) {
+                        WebView wv = bridge.getWebView();
+                        if (wv != null) wv.clearCache(true);
+                        bridge.setServerBasePath(pathToLoad);
+                    }
                 }
             });
         }
@@ -1236,11 +1375,14 @@ public class RidgetopOtaPlugin extends Plugin {
                 .remove(KEY_STAGED)
                 .putBoolean(KEY_PENDING, true)
                 .commit();
+            syncCapacitorServerPath(resolvedPath);
             path = resolvedPath;
         }
         runOnActivityUiThread(() -> {
             Bridge bridge = getBridge();
-            if (bridge != null) {
+            if (bridge != null && bridge.getLocalServer() != null) {
+                WebView wv = bridge.getWebView();
+                if (wv != null) wv.clearCache(true);
                 servedOtaVersion = staged;
                 bridge.setServerBasePath(path);
             }
@@ -1299,7 +1441,11 @@ public class RidgetopOtaPlugin extends Plugin {
         }
         runOnActivityUiThread(() -> {
             Bridge bridge = getBridge();
-            if (bridge != null) bridge.setServerAssetPath("public");
+            if (bridge != null && bridge.getLocalServer() != null) {
+                WebView wv = bridge.getWebView();
+                if (wv != null) wv.clearCache(true);
+                bridge.setServerAssetPath("public");
+            }
         });
         JSObject ret = new JSObject();
         ret.put("reset", true);

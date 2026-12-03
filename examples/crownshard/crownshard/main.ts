@@ -481,7 +481,7 @@ async function start() {
       }
 
       const u0 = performance.now()
-      stepSceneTransition(s, renderDt)
+      stepSceneTransition(s, rawDt)
       syncUi(s)
       const uiMs = performance.now() - u0
 

@@ -4,7 +4,8 @@ import type { CodexTab } from '../simulation.ts'
 import { isUnitDowned } from '../types.ts'
 import type { BattleSpeedMultiplier, FacingDir, HeroClassId, HeroSubSpecId, HeroTier4SpecId, PackId } from '../types.ts'
 import { isWorldMapRevealed } from '../progression-unlocks.ts'
-import { ACT_ID_ALIASES, syncUi, openWorldMap, openCamp, openCodex, runBestFit, saveNow, resumeSavedBattle, discardResumableBattle, dismissCurrentDiscoveryTip, skipAllTipsNow, resetDiscoveryTipsNow } from './session.ts'
+import { getActiveScreenDiscoveryTip } from '../discovery-tips.ts'
+import { ACT_ID_ALIASES, syncUi, openWorldMap, openCamp, openCodex, runBestFit, saveNow, resumeSavedBattle, discardResumableBattle, dismissCurrentDiscoveryTip, skipAllTipsNow, resetDiscoveryTipsNow, getVisibleTutorialScreen } from './session.ts'
 import type { CrownshardSession, CampTab } from './session.ts'
 import { skipPackCeremony, startPackCeremony } from './ceremonies.ts'
 import { confirmDeployAndStart, performUndoMove, toggleDangerZone, toggleCombatLog, handleToggleBattleSpeed, handleToggleAutoBattle, resolveActiveForecast } from './battle-controller.ts'
@@ -25,6 +26,15 @@ export function installDebugBridge(s: CrownshardSession): void {
       getState: () => ({
         screen: s.screen,
         campTab: s.campTab,
+        activeGuidedTipId: (() => {
+          const tutScreen = getVisibleTutorialScreen(s)
+          if (!tutScreen) return null
+          return (tutScreen === 'battle'
+            ? getActiveDiscoveryTip(s.state)
+            : getActiveScreenDiscoveryTip(s.state.campaign, tutScreen))?.id ?? null
+        })(),
+        tutorialStepIndex: s.tutorialStepIndex,
+        worldFlyInActive: Boolean(s.pendingWorldFlyIn),
         backend: s.renderer.name,
         showPerfPanel: s.showPerfPanel,
         fps: Math.round(s.perf.snapshot().fps),

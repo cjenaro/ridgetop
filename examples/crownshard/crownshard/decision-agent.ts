@@ -105,7 +105,7 @@ export function createCrownshardDecisionAgent(host: CrownshardDecisionAgentHost)
           status: battle.phase === 'victory' ? 'Battle Won!' : 'Battle Defeated',
           summary: `Battle ended (${battle.phase}) on Turn ${battle.turn}. Click "Enter Gameplay" to start a fresh battle.`,
           rubric: '',
-          state: { phase: battle.phase, turn: battle.turn },
+          state: { screen: screen ?? 'battle', phase: battle.phase, turn: battle.turn },
           options: [],
           evidence: []
         }
@@ -118,7 +118,7 @@ export function createCrownshardDecisionAgent(host: CrownshardDecisionAgentHost)
           status: 'Deployment phase',
           summary: `Ready to deploy squad for ${battle.objective.label}`,
           rubric: 'Confirm squad deployment to begin the tactical battle.',
-          state: { phase: 'deploy', objective: battle.objective.label },
+          state: { screen: screen ?? 'battle', phase: 'deploy', objective: battle.objective.label },
           options: [
             { id: 'confirm_deploy', label: 'Confirm Deployment', description: 'Begin battle with current hero formation', heuristicScore: 100 }
           ],
@@ -204,6 +204,7 @@ export function createCrownshardDecisionAgent(host: CrownshardDecisionAgentHost)
         summary: `Turn ${battle.turn} · ${actor.name} (${actor.hp}/${actor.maxHp} HP) · ${enemies.length} enemies left · ${battle.objective.label}`,
         rubric: 'Choose the best tactical action for the active hero in Crownshard. Prioritize eliminating weakened enemies, healing/reviving endangered allies, escaping active hazards, and advancing toward the objective.',
         state: {
+          screen: screen ?? 'battle',
           turn: battle.turn,
           ap: battle.ap,
           objective: battle.objective.label,

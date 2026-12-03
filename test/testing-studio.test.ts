@@ -24,10 +24,14 @@ import { shouldAutoMountTestingStudio } from '../packages/ridgetop/framework/tes
 import { boxNode, createCanvasUi } from '../packages/ridgetop/framework/ui.ts'
 import {
   captureSourceSite, getLastSpriteDraws, recognizeAssetFromPick, recordFrame, recordSpriteDraw,
-  registerHudRegion, registerTestingHooks, resetTestingRuntime
+  registerDecisionAgent, registerHudRegion, registerTestingHooks, resetTestingRuntime
 } from '../packages/ridgetop/framework/testing-runtime.ts'
+import {
+  createLocalDecisionAgentBridge, mountDecisionAgentPane, safeStringify
+} from '../packages/ridgetop/framework/testing-decision-ui.ts'
 import type { ArtRecipe } from '../packages/ridgetop/framework/index.ts'
 import type { SpriteDrawRecord } from '../packages/ridgetop/framework/testing-runtime.ts'
+import type { DecisionAgentBridge, DecisionAgentHostSnapshot } from '../packages/ridgetop/framework/testing-decision-ui.ts'
 
 const PNG_1X1 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aDLsAAAAASUVORK5CYII='
 
@@ -1122,4 +1126,298 @@ test('shared testing-protocol rejects invalid pins/reviews/manifests and unifies
     captureSourceSite('Error\n    at buildUnit (http://127.0.0.1:3000/crownshard/characters.js:88:4)'),
     'crownshard/characters.js:88'
   )
+})
+
+test('safeStringify preserves shared non-circular references while still catching ancestor cycles', () => {
+  const sharedAnomalies = ['runtime_error']
+  const sharedObj = { hp: 12, tags: ['burn'] }
+  const dagJson = safeStringify({
+    anomalies: sharedAnomalies,
+    deterministicAnomalies: sharedAnomalies,
+    first: sharedObj,
+    second: sharedObj,
+    big: 42n
+  })
+  assert.deepEqual(JSON.parse(dagJson), {
+    anomalies: ['runtime_error'],
+    deterministicAnomalies: ['runtime_error'],
+    first: { hp: 12, tags: ['burn'] },
+    second: { hp: 12, tags: ['burn'] },
+    big: '42'
+  })
+
+  const selfCycle: Record<string, unknown> = { name: 'root' }
+  selfCycle.self = selfCycle
+  assert.deepEqual(JSON.parse(safeStringify(selfCycle)), {
+    name: 'root',
+    self: '[Circular]'
+  })
+
+  const nodeA: Record<string, unknown> = { id: 'a' }
+  const nodeB: Record<string, unknown> = { id: 'b', back: nodeA }
+  nodeA.next = nodeB
+  assert.deepEqual(JSON.parse(safeStringify(nodeA)), {
+    id: 'a',
+    next: { id: 'b', back: '[Circular]' }
+  })
+})
+
+test('createLocalDecisionAgentBridge detects stateChanged when adapter observe().state changes', async t => {
+  t.after(() => {
+    resetTestingRuntime()
+  })
+
+  let enemyHp = 20
+  let shouldMutate = true
+  let shouldThrow = false
+  const unregister = registerDecisionAgent({
+    name: 'Tactical Test Adapter',
+    observe() {
+      if (shouldThrow) throw new Error('observe failed')
+      return {
+        ready: true,
+        status: 'Player Turn',
+        rubric: 'Pick an action',
+        state: { screen: 'battle', turn: 1, enemy: { id: 'goblin', hp: enemyHp } },
+        options: [{ id: 'strike', label: 'Strike', description: 'Attack goblin' }],
+        evidence: []
+      }
+    },
+    act() {
+      if (shouldMutate) enemyHp -= 10
+      return true
+    }
+  })
+  t.after(() => unregister())
+
+  const bridge = createLocalDecisionAgentBridge()
+  t.after(() => bridge.dispose())
+
+  // Adapter state changes (enemyHp 20 -> 10) without any __ridgetopUi changes -> stateChanged === true
+  const changed = await bridge.executeAction({
+    source: 'adapter',
+    optionId: 'strike',
+    decision: { choice: 'strike' },
+    captureScreenshot: false
+  })
+  assert.equal(changed.executed, true)
+  assert.equal(changed.stateChanged, true)
+  assert.equal(changed.beforeScreen, 'battle')
+  assert.equal(changed.afterScreen, 'battle')
+
+  // Adapter state unchanged -> stateChanged === false
+  shouldMutate = false
+  const unchanged = await bridge.executeAction({
+    source: 'adapter',
+    optionId: 'strike',
+    decision: { choice: 'strike' },
+    captureScreenshot: false
+  })
+  assert.equal(unchanged.executed, true)
+  assert.equal(unchanged.stateChanged, false)
+
+  // Throwing observe() during fingerprinting does not crash executeAction
+  shouldThrow = true
+  const safeOutcome = await bridge.executeAction({
+    source: 'adapter',
+    optionId: 'strike',
+    decision: { choice: 'strike' },
+    captureScreenshot: false
+  })
+  assert.equal(safeOutcome.executed, true)
+})
+
+test('mountDecisionAgentPane shows Jump to Gameplay in adapter mode when not ready and reports feedback on manual step', async t => {
+  class FakeClassList {
+    private set = new Set<string>()
+    toggle(name: string, force?: boolean) {
+      if (force === undefined) {
+        if (this.set.has(name)) this.set.delete(name)
+        else this.set.add(name)
+      } else if (force) {
+        this.set.add(name)
+      } else {
+        this.set.delete(name)
+      }
+    }
+  }
+
+  class FakeElement {
+    tagName: string
+    id = ''
+    className = ''
+    textContent = ''
+    title = ''
+    placeholder = ''
+    type = ''
+    value = ''
+    checked = false
+    disabled = false
+    hidden = false
+    open = false
+    style: Record<string, string> = {}
+    classList = new FakeClassList()
+    children: (FakeElement | string)[] = []
+    options: FakeElement[] = []
+    offsetParent: FakeElement | null = null
+    onclick: (() => void | Promise<void>) | null = null
+    onchange: (() => void | Promise<void>) | null = null
+    oninput: (() => void | Promise<void>) | null = null
+
+    constructor(tagName: string) {
+      this.tagName = tagName.toUpperCase()
+    }
+
+    append(...nodes: (FakeElement | string)[]) {
+      for (const n of nodes) {
+        this.children.push(n)
+        if (this.tagName === 'SELECT' && n instanceof FakeElement && n.tagName === 'OPTION') {
+          this.options.push(n)
+          if (!this.value) this.value = n.value
+        }
+      }
+    }
+
+    replaceChildren(...nodes: (FakeElement | string)[]) {
+      this.children = []
+      if (this.tagName === 'SELECT') this.options = []
+      this.append(...nodes)
+    }
+
+    setAttribute() {}
+    closest() { return null }
+
+    findById(id: string): FakeElement | null {
+      if (this.id === id) return this
+      for (const child of this.children) {
+        if (child instanceof FakeElement) {
+          const found = child.findById(id)
+          if (found) return found
+        }
+      }
+      return null
+    }
+
+    findByClass(cls: string): FakeElement | null {
+      if (this.className.split(/\s+/).includes(cls)) return this
+      for (const child of this.children) {
+        if (child instanceof FakeElement) {
+          const found = child.findByClass(cls)
+          if (found) return found
+        }
+      }
+      return null
+    }
+  }
+
+  let currentSnap: DecisionAgentHostSnapshot = {
+    connected: true,
+    gamePath: '/crownshard',
+    viewport: '1280×720',
+    source: 'adapter',
+    adapterName: 'Crownshard Tactics',
+    hasEnsurePlayable: true,
+    observation: {
+      ready: false,
+      status: 'On title screen — click Jump to Gameplay',
+      summary: 'Waiting for active battle screen',
+      rubric: '',
+      state: { screen: 'title' },
+      options: [],
+      evidence: []
+    }
+  }
+
+  let ensurePlayableCalls = 0
+  const fakeBridge: DecisionAgentBridge = {
+    isRemote: false,
+    async getSnapshot() { return currentSnap },
+    async executeAction() {
+      return { executed: false, beforeScreen: 'title', afterScreen: 'title', stateChanged: false, runtimeErrors: [] }
+    },
+    async ensurePlayable() {
+      ensurePlayableCalls++
+      currentSnap = {
+        ...currentSnap,
+        observation: {
+          ready: true,
+          status: 'Player Turn',
+          summary: 'Battle active',
+          rubric: 'Pick best move',
+          state: { screen: 'battle' },
+          options: [{ id: 'move', label: 'Move', description: 'Advance unit' }],
+          evidence: []
+        }
+      }
+    },
+    async captureScreenshot() { return undefined },
+    dispose() {}
+  }
+
+  const fakeDoc = {
+    createElement(tag: string) {
+      return new FakeElement(tag)
+    }
+  }
+  const fakeWin = {
+    setInterval: () => 1,
+    setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms)
+  }
+
+  class FakeOption extends FakeElement {
+    constructor(text?: string, value?: string) {
+      super('option')
+      this.textContent = text ?? ''
+      this.value = value ?? text ?? ''
+    }
+  }
+
+  const statusMessages: string[] = []
+  await withGlobals({
+    document: fakeDoc,
+    window: fakeWin,
+    Option: FakeOption,
+    HTMLInputElement: FakeElement,
+    HTMLTextAreaElement: FakeElement,
+    HTMLButtonElement: FakeElement,
+    BroadcastChannel: undefined,
+    fetch: async () => new Response(JSON.stringify({ ok: true, defaultProvider: 'local', configuredProviders: {}, defaultModels: {} }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' }
+    })
+  }, async () => {
+    const container = new FakeElement('div')
+    const handle = mountDecisionAgentPane(container as unknown as HTMLElement, {
+      bridge: fakeBridge,
+      onStatus: msg => statusMessages.push(msg)
+    })
+    t.after(() => handle.dispose())
+
+    // Wait for initial refreshSnapshot() microtask
+    await new Promise(resolve => setTimeout(resolve, 10))
+
+    const enterBtn = container.findById('rt-da-enter-btn')
+    const stepBtn = container.findById('rt-da-step-btn')
+    const errorBanner = container.findByClass('rt-da-error')
+    assert.ok(enterBtn, 'enterBtn should exist')
+    assert.ok(stepBtn, 'stepBtn should exist')
+    assert.ok(errorBanner, 'errorBanner should exist')
+
+    // In adapter mode when observation.ready === false and hasEnsurePlayable === true, Jump to Gameplay must be visible
+    assert.equal(enterBtn.hidden, false)
+
+    // Clicking Step Once manually when not ready should show feedback instead of silently no-oping
+    await stepBtn.onclick?.()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(errorBanner.hidden, false)
+    assert.match(errorBanner.textContent, /Waiting for active battle screen/)
+    assert.ok(statusMessages.some(m => m.includes('Waiting for active battle screen')))
+
+    // Clicking Jump to Gameplay transitions to ready adapter state and hides Jump to Gameplay
+    await enterBtn.onclick?.()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(ensurePlayableCalls, 1)
+    assert.equal(enterBtn.hidden, true)
+    assert.equal(errorBanner.hidden, true)
+  })
 })

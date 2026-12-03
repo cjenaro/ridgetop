@@ -7,12 +7,13 @@ import { join, resolve } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import {
-  connectOrStartServer,
   isRecord,
   openTab,
+  startHostedServer,
   uiAct,
   uiStateRecord,
-  until
+  until,
+  type HostedServer
 } from './browser-driver.ts'
 
 export interface ReplayStep {
@@ -238,20 +239,90 @@ export async function loadTrace(
   return { sessionId: targetSession, game, viewport, steps }
 }
 
+export async function isRidgetopTestingServer(
+  origin: string,
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs = 800
+): Promise<boolean> {
+  const base = origin.replace(/\/$/, '')
+  try {
+    const res = await fetchImpl(`${base}/__testing/decision/status`, {
+      signal: AbortSignal.timeout(timeoutMs)
+    })
+    if (res.status !== 200) return false
+    const body: unknown = await res.json()
+    return isRecord(body) && body.ok === true
+  } catch {
+    return false
+  }
+}
+
+export async function resolveReplayServer(options: {
+  existingUrl?: string
+  defaultOrigin?: string
+  fetchImpl?: typeof fetch
+  startServer?: typeof startHostedServer
+} = {}): Promise<HostedServer> {
+  const startServer = options.startServer ?? startHostedServer
+  const explicitUrl = options.existingUrl?.trim()
+  if (explicitUrl) {
+    return await startServer({ existingUrl: explicitUrl })
+  }
+  const defaultOrigin = options.defaultOrigin ?? 'http://127.0.0.1:3000'
+  if (await isRidgetopTestingServer(defaultOrigin, options.fetchImpl)) {
+    return await startServer({ existingUrl: defaultOrigin })
+  }
+  return await startServer({
+    testing: true,
+    tempPrefix: 'ridgetop-replay-server-'
+  })
+}
+
+export async function waitForAfterScreen(
+  readScreen: () => Promise<string>,
+  expectedAfterScreen: string | undefined,
+  options: {
+    actionOk: boolean
+    initialDelayMs?: number
+    pollIntervalMs?: number
+    timeoutMs?: number
+    sleep?: (ms: number) => Promise<void>
+    now?: () => number
+  }
+): Promise<string> {
+  const initialDelayMs = options.initialDelayMs ?? 160
+  const pollIntervalMs = options.pollIntervalMs ?? 80
+  const timeoutMs = options.timeoutMs ?? 1200
+  const sleep = options.sleep ?? (ms => wait(ms))
+  const now = options.now ?? (() => Date.now())
+
+  if (initialDelayMs > 0) await sleep(initialDelayMs)
+  let screen = await readScreen()
+  if (!options.actionOk || !expectedAfterScreen || screen === expectedAfterScreen) {
+    return screen
+  }
+
+  const deadline = now() + timeoutMs
+  while (screen !== expectedAfterScreen && now() < deadline) {
+    await sleep(pollIntervalMs)
+    screen = await readScreen()
+  }
+  return screen
+}
+
 async function main(): Promise<void> {
   const args = parseReplayArgs(process.argv.slice(2))
   const trace = await loadTrace(args)
 
   let stopChromium: (() => Promise<void>) | undefined
-  let server: Awaited<ReturnType<typeof connectOrStartServer>> | undefined
+  let server: HostedServer | undefined
   let tab: Awaited<ReturnType<typeof openTab>> | undefined
 
   try {
     stopChromium = await ensureChromium(args.headed)
-    server = await connectOrStartServer({
+    server = await resolveReplayServer({
       existingUrl: process.env.RIDGETOP_URL,
-      defaultOrigin: 'http://127.0.0.1:3000',
-      testing: true
+      defaultOrigin: 'http://127.0.0.1:3000'
     })
 
     const url = `${server.origin}${trace.game}${trace.game.includes('?') ? '&' : '?'}testing=0`
@@ -356,9 +427,14 @@ async function main(): Promise<void> {
         }
       }
 
-      await wait(160)
-      const afterState = await uiStateRecord(tab)
-      const screenAfter = typeof afterState.screen === 'string' ? afterState.screen : 'unknown'
+      const screenAfter = await waitForAfterScreen(
+        async () => {
+          const state = await uiStateRecord(page)
+          return typeof state.screen === 'string' ? state.screen : 'unknown'
+        },
+        step.afterScreen,
+        { actionOk: ok }
+      )
 
       if (step.afterScreen && screenAfter !== step.afterScreen) {
         ok = false

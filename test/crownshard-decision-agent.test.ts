@@ -402,6 +402,32 @@ test('createCrownshardDecisionAgent executes valid plans, rejects stale/replayed
   // Off-screen rejection: getScreen() !== 'battle'
   const obs4 = agent2.observe()
   assert.ok(obs4)
+  assert.equal((obs4.state as Record<string, unknown> | null)?.screen, 'battle', 'Player turn observation state must include screen: "battle"')
   screen2 = 'world_map'
   assert.equal(agent2.act(obs4.options[0].id), false, 'act() must reject when screen is not battle')
+})
+
+test('createCrownshardDecisionAgent includes screen in observe() state for deploy and player phases', () => {
+  const state = createInitialState(58207)
+  startChapterBattle(state, 0, 0, { deployPhase: true })
+
+  // Without getScreen, defaults to 'battle'
+  const agentDefault = createCrownshardDecisionAgent({
+    state,
+    enterBattle() {},
+    confirmDeployment: () => confirmDeployment(state),
+    onActed() {}
+  })
+  const deployObs = agentDefault.observe()
+  assert.ok(deployObs)
+  assert.equal(deployObs.ready, true)
+  assert.equal((deployObs.state as Record<string, unknown> | null)?.screen, 'battle')
+  assert.equal((deployObs.state as Record<string, unknown> | null)?.phase, 'deploy')
+
+  // Confirm deploy -> player turn also reports screen: 'battle'
+  assert.equal(agentDefault.act('confirm_deploy'), true)
+  const playerObs = agentDefault.observe()
+  assert.ok(playerObs)
+  assert.equal(playerObs.ready, true)
+  assert.equal((playerObs.state as Record<string, unknown> | null)?.screen, 'battle')
 })
