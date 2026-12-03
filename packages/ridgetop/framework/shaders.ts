@@ -476,4 +476,112 @@ export function bakeShaderSheet(
   return { image, manifest: baked.manifest }
 }
 
+export interface EmissiveBloomOptions {
+  /** Luminance/peak threshold above which emissive pixels emit bloom (default `0.82`, range `0..1.5`). */
+  readonly threshold?: number
+  /** Soft knee width around `threshold` for smooth highlight roll-in (default `0.14`, range `0..1`). */
+  readonly knee?: number
+  /** Additive bloom strength multiplier (default `0.42`, range `0..2`). */
+  readonly intensity?: number
+  /** Sampling radius in pixels for the soft 9-tap halo kernel (default `2.25`, range `0.5..8`). */
+  readonly radius?: number
+  /** Optional RGB bloom tint multiplier (default `[1, 1, 1]`). */
+  readonly tint?: readonly [number, number, number]
+  /** Resolution scale factor passed to `createShader` (default `1`). */
+  readonly resolutionScale?: number
+  /** Optional shader label (default `'emissive-bloom'`). */
+  readonly label?: string
+}
+
+/**
+ * Built-in lightweight 9-tap thresholded emissive bloom post-process shader (GLSL ES 3.00).
+ * Transpiles cleanly to WebGL 2 (`glsl`), WebGPU (`wgsl`), and Godot 4 (`gdshader`).
+ * Preserves dark/mid-tone silhouettes with zero washout while giving unlit emissive cores a soft halo.
+ */
+export const EMISSIVE_BLOOM_GLSL = `#version 300 es
+precision highp float;
+
+uniform vec2 uResolution;
+uniform sampler2D uScene;
+uniform float uThreshold;
+uniform float uKnee;
+uniform float uIntensity;
+uniform float uRadius;
+uniform vec3 uTint;
+
+out vec4 fragColor;
+
+vec3 rtBloomExtract(vec3 col, float threshold, float knee) {
+  float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
+  float peak = max(col.r, max(col.g, col.b)) * 0.88;
+  float energy = max(luma, peak);
+  float lo = max(0.0, threshold - knee);
+  float hi = max(lo + 0.001, threshold + knee);
+  float mask = smoothstep(lo, hi, energy);
+  return col * mask;
+}
+
+void main() {
+  vec2 res = max(uResolution, vec2(1.0));
+  vec2 uv = gl_FragCoord.xy / res;
+  vec2 px = vec2(1.0) / res;
+  vec4 base = texture(uScene, uv);
+
+  vec2 r1 = px * (uRadius * 0.78);
+  vec2 r2 = px * (uRadius * 1.65);
+  vec2 uvMin = vec2(0.001);
+  vec2 uvMax = vec2(0.999);
+
+  vec3 bloom = rtBloomExtract(base.rgb, uThreshold, uKnee) * 0.24;
+  bloom += rtBloomExtract(texture(uScene, clamp(uv + vec2( r1.x,  r1.y), uvMin, uvMax)).rgb, uThreshold, uKnee) * 0.11;
+  bloom += rtBloomExtract(texture(uScene, clamp(uv + vec2(-r1.x,  r1.y), uvMin, uvMax)).rgb, uThreshold, uKnee) * 0.11;
+  bloom += rtBloomExtract(texture(uScene, clamp(uv + vec2( r1.x, -r1.y), uvMin, uvMax)).rgb, uThreshold, uKnee) * 0.11;
+  bloom += rtBloomExtract(texture(uScene, clamp(uv + vec2(-r1.x, -r1.y), uvMin, uvMax)).rgb, uThreshold, uKnee) * 0.11;
+  bloom += rtBloomExtract(texture(uScene, clamp(uv + vec2( r2.x,  0.0 ), uvMin, uvMax)).rgb, uThreshold, uKnee) * 0.08;
+  bloom += rtBloomExtract(texture(uScene, clamp(uv + vec2(-r2.x,  0.0 ), uvMin, uvMax)).rgb, uThreshold, uKnee) * 0.08;
+  bloom += rtBloomExtract(texture(uScene, clamp(uv + vec2( 0.0,   r2.y), uvMin, uvMax)).rgb, uThreshold, uKnee) * 0.08;
+  bloom += rtBloomExtract(texture(uScene, clamp(uv + vec2( 0.0,  -r2.y), uvMin, uvMax)).rgb, uThreshold, uKnee) * 0.08;
+
+  vec3 glow = bloom * uTint * uIntensity;
+  vec3 combined = base.rgb + glow * (vec3(1.0) - base.rgb * 0.32);
+  fragColor = vec4(clamp(combined, vec3(0.0), vec3(1.0)), base.a);
+}
+`
+
+function checkBloomParam(name: string, value: number, min: number, max: number): number {
+  if (!Number.isFinite(value) || value < min || value > max) {
+    throw new RangeError(`createEmissiveBloomShader ${name} must be a finite number in [${min}, ${max}]`)
+  }
+  return value
+}
+
+/**
+ * Create a lightweight optional emissive bloom post-process shader ready for `renderer.setPostProcess(...)`.
+ * Scenes that do not attach it pay zero runtime cost.
+ */
+export function createEmissiveBloomShader(options: EmissiveBloomOptions = {}): ProceduralShader {
+  const threshold = checkBloomParam('threshold', options.threshold ?? 0.82, 0, 1.5)
+  const knee = checkBloomParam('knee', options.knee ?? 0.14, 0, 1)
+  const intensity = checkBloomParam('intensity', options.intensity ?? 0.42, 0, 2)
+  const radius = checkBloomParam('radius', options.radius ?? 2.25, 0.5, 8)
+  const rawTint = options.tint ?? [1, 1, 1]
+  if (rawTint.length < 3 || !Number.isFinite(rawTint[0]) || !Number.isFinite(rawTint[1]) || !Number.isFinite(rawTint[2]) ||
+      rawTint[0] < 0 || rawTint[1] < 0 || rawTint[2] < 0) {
+    throw new RangeError('createEmissiveBloomShader tint must contain 3 non-negative finite numbers')
+  }
+  return createShader({
+    source: EMISSIVE_BLOOM_GLSL,
+    mode: 'post',
+    resolutionScale: options.resolutionScale,
+    label: options.label ?? 'emissive-bloom',
+    uniforms: {
+      uThreshold: threshold,
+      uKnee: knee,
+      uIntensity: intensity,
+      uRadius: radius,
+      uTint: [rawTint[0], rawTint[1], rawTint[2]]
+    }
+  })
+}
+
 export const _SHADER_HEADER_FLOATS = SHADER_HEADER_FLOATS

@@ -128,9 +128,10 @@ fn shadeSurface(albedo: vec3f, n: vec3f, rawNdotL: f32, worldPos: vec3f, unlit: 
   var lit: vec3f;
   if (camera.skyHemi.w > 0.5) {
     let hemi = mix(camera.groundToon.rgb, camera.skyHemi.rgb, n.y * 0.5 + 0.5);
-    let bounce = max(0.0, -rawNdotL) * 0.12;
-    lit = hemi * (camera.sunDir.w * 1.25)
-      + camera.groundToon.rgb * (bounce * camera.sunDir.w)
+    let bounce = max(0.0, -rawNdotL) * 0.14;
+    let cavity = 1.0 - 0.14 * max(0.0, -n.y) * (1.0 - diff * 0.6);
+    lit = (hemi * (camera.sunDir.w * 1.25)
+      + camera.groundToon.rgb * (bounce * camera.sunDir.w)) * cavity
       + camera.sunColor.rgb * ((1.0 - camera.sunDir.w * 0.85) * diff);
   } else {
     let sunShade = camera.sunDir.w + (1.0 - camera.sunDir.w) * diff;
@@ -157,7 +158,7 @@ fn shadeSurface(albedo: vec3f, n: vec3f, rawNdotL: f32, worldPos: vec3f, unlit: 
     }
   }
   var specRgb = vec3f(0.0);
-  if (camera.fogExtra.y > 0.0 && camera.groundToon.w < 2.0 && unlit < 0.5 && rawNdotL > 0.0) {
+  if (camera.fogExtra.y > 0.0 && camera.groundToon.w < 2.0 && unlit < 0.999 && rawNdotL > 0.0) {
     let halfSum = camera.sunDir.xyz + viewDir;
     let halfLenSq = dot(halfSum, halfSum);
     if (halfLenSq > 1e-6) {

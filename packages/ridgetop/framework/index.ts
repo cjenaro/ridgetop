@@ -1,10 +1,10 @@
 export * from './low-poly.ts'
 export {
-  bakeShaderPixels, bakeShaderSheet, composeGlslSources, createShader,
-  GlslTranspileError, reflectGlslShader, transpileGlslShader
+  bakeShaderPixels, bakeShaderSheet, composeGlslSources, createEmissiveBloomShader, createShader,
+  EMISSIVE_BLOOM_GLSL, GlslTranspileError, reflectGlslShader, transpileGlslShader
 } from './shaders.ts'
 export type {
-  BakedShaderPixels, BakeShaderOptions, CompiledShaderResult, ProceduralShader,
+  BakedShaderPixels, BakeShaderOptions, CompiledShaderResult, EmissiveBloomOptions, ProceduralShader,
   ProceduralShaderOptions, ShaderMode, ShaderReflection, ShaderTarget,
   ShaderUniformInfo, ShaderUniformType, ShaderUniformValue
 } from './shaders.ts'

@@ -542,11 +542,15 @@ function transformBatch(
         const hr = grdR + (skyR - grdR) * ht
         const hg = grdG + (skyG - grdG) * ht
         const hb = grdB + (skyB - grdB) * ht
-        const ambW = ambient * 1.25
+        const rawNdotL = ndotl * invNLen
+        const bounce = rawNdotL < 0 ? -rawNdotL * 0.14 : 0
+        const cavity = wny < 0 ? 1 - 0.14 * (-wny) * (1 - diffuse * 0.6) : 1
+        const ambW = ambient * 1.25 * cavity
+        const bounceW = bounce * ambient * cavity
         const sunW = (1 - ambient * 0.85) * diffuse
-        litR = hr * ambW + sunR * sunW
-        litG = hg * ambW + sunG * sunW
-        litB = hb * ambW + sunB * sunW
+        litR = hr * ambW + grdR * bounceW + sunR * sunW
+        litG = hg * ambW + grdG * bounceW + sunG * sunW
+        litB = hb * ambW + grdB * bounceW + sunB * sunW
       } else {
         const shade = ambient + (1 - ambient) * diffuse
         litR = sunR * shade; litG = sunG * shade; litB = sunB * shade

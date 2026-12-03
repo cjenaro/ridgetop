@@ -1113,3 +1113,105 @@ test('instances reserves data[at + 7] for material/outline weight and createFram
   const frame2 = preparer.prepare(cam, [bA1, bB1, bA2, bB2], lighting, false, stats)
   assert.strictEqual(frame1, frame2, 'createFramePreparer reuses PreparedFrame wrapper object')
 })
+
+test('hemisphere cavity & ground bounce parity across WebGPU, WebGL 2, and Canvas 2D preserves unlit [1,1,1]', async t => {
+  // 1. Verify WebGPU WGSL and WebGL 2 GLSL shaders both contain the unified cavity + bounce hemisphere formula
+  const gpuMock = createMockWebGPU()
+  const prevGpu = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const prevUsage = globalThis.GPUBufferUsage
+  const prevTexUsage = globalThis.GPUTextureUsage
+  const prevStage = globalThis.GPUShaderStage
+  const glSources: string[] = []
+  Object.defineProperty(globalThis, 'GPUBufferUsage', { value: { UNIFORM: 1, COPY_DST: 2, VERTEX: 4 }, configurable: true })
+  Object.defineProperty(globalThis, 'GPUTextureUsage', { value: { RENDER_ATTACHMENT: 1, TEXTURE_BINDING: 2 }, configurable: true })
+  Object.defineProperty(globalThis, 'GPUShaderStage', { value: { VERTEX: 1, FRAGMENT: 2 }, configurable: true })
+  Object.defineProperty(globalThis, 'navigator', {
+    value: {
+      gpu: {
+        requestAdapter: async () => ({ requestDevice: async () => gpuMock.fakeDevice }),
+        getPreferredCanvasFormat: () => 'bgra8unorm'
+      }
+    },
+    configurable: true
+  })
+  t.after(() => {
+    if (prevGpu) Object.defineProperty(globalThis, 'navigator', prevGpu)
+    Object.defineProperty(globalThis, 'GPUBufferUsage', { value: prevUsage, configurable: true })
+    Object.defineProperty(globalThis, 'GPUTextureUsage', { value: prevTexUsage, configurable: true })
+    Object.defineProperty(globalThis, 'GPUShaderStage', { value: prevStage, configurable: true })
+  })
+
+  const gpuCanvas = {
+    width: 64, height: 64,
+    getContext: () => ({ configure() {}, unconfigure() {}, getCurrentTexture: () => ({ createView: () => ({}) }) })
+  } as unknown as HTMLCanvasElement
+  const gpuBackend = await gpuMeshes(gpuCanvas, packLighting({ skyColor: [0.6, 0.8, 1.0], groundColor: [0.3, 0.25, 0.2] }))
+  assert.ok(gpuBackend)
+  assert.ok(gpuMock.shaders.some(s => s.includes('let cavity = 1.0 - 0.14 * max(0.0, -n.y)')), 'WebGPU shader includes cavity AO term')
+  assert.ok(gpuMock.shaders.some(s => s.includes('let bounce = max(0.0, -rawNdotL) * 0.14')), 'WebGPU shader includes hemisphere ground bounce')
+  gpuBackend.dispose()
+
+  const glMock = createMockWebGL2()
+  const origShaderSource = glMock.gl.shaderSource.bind(glMock.gl)
+  glMock.gl.shaderSource = (shader: WebGLShader, source: string) => {
+    glSources.push(source)
+    return origShaderSource(shader, source)
+  }
+  const glCanvas = {
+    width: 64, height: 64,
+    getContext: () => glMock.gl,
+    addEventListener() {},
+    removeEventListener() {}
+  } as unknown as HTMLCanvasElement
+  const glBackend = glMeshes(glCanvas, packLighting({ skyColor: [0.6, 0.8, 1.0], groundColor: [0.3, 0.25, 0.2] }))
+  assert.ok(glBackend)
+  assert.ok(glSources.some(s => s.includes('float cavity = 1.0 - 0.14 * max(0.0, -N.y)')), 'WebGL 2 shader includes matching cavity AO term')
+  assert.ok(glSources.some(s => s.includes('float bounce = max(0.0, -rawNdotL) * 0.14')), 'WebGL 2 shader includes matching hemisphere ground bounce')
+  glBackend.dispose()
+
+  // 2. Verify Canvas 2D shades downward undersides subtly darker than upward faces under hemisphere lighting,
+  //    while keeping unlit [1, 1, 1] exact rgb(255,255,255)
+  const fills: string[] = []
+  const fakeCanvas = {
+    width: 64, height: 64,
+    getContext: () => ({
+      set fillStyle(v: string) { fills.push(v) },
+      get fillStyle() { return fills[fills.length - 1] ?? '' },
+      globalAlpha: 1,
+      globalCompositeOperation: 'source-over',
+      fillRect() {}, clearRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, closePath() {}, fill() {}
+    })
+  } as unknown as HTMLCanvasElement
+  const hemiLight = packLighting({
+    direction: [0, 1, 0],
+    ambient: 0.5,
+    color: [1, 1, 1],
+    skyColor: [0.8, 0.8, 0.8],
+    groundColor: [0.8, 0.8, 0.8],
+    filmicThreshold: 0
+  })
+  const cBackend = canvasMeshes(fakeCanvas, hemiLight)
+  const stats = { drawCalls: 0, triangles: 0, instances: 0, uploadBytes: 0, culledBatches: 0 }
+
+  // Downward-facing shadow face (normal = [0, -1, 0], camera looking up from below)
+  const downCam = multiply(orthographic(6, 6, 0.1, 100), view([0, -10, 0.01], [0, 0, 0]))
+  const litBatch = instances(box, 1)
+  litBatch.add([0, 0, 0], [1, 1, 1], 0, [1, 1, 1, 1], 0)
+  fills.length = 0
+  cBackend.draw(downCam, [0, 0, 0, 1], [litBatch], stats)
+  const downFill = fills[fills.length - 1]
+  // With sky=ground=0.8, ambient=0.5, diff=0, bounce=0.14, cavity=0.86:
+  // lit = 0.8 * (0.5 * 1.25 + 0.14 * 0.5) * 0.86 = 0.8 * 0.695 * 0.86 = 0.47816 -> ~122
+  const downMatch = /rgb\((\d+),(\d+),(\d+)\)/.exec(downFill)
+  assert.ok(downMatch, `Expected rgb fill, got ${downFill}`)
+  const downVal = Number(downMatch[1])
+  assert.ok(downVal >= 118 && downVal <= 126, `Expected cavity-shaded underside ~122, got ${downVal}`)
+
+  // Unlit [1, 1, 1] stays exact rgb(255,255,255) even on shadowed downward face under hemisphere lighting
+  const unlitBatch = instances(box, 1)
+  unlitBatch.add([0, 0, 0], [1, 1, 1], 0, [1, 1, 1, 1], 1)
+  fills.length = 0
+  cBackend.draw(downCam, [0, 0, 0, 1], [unlitBatch], stats)
+  assert.equal(fills[fills.length - 1], 'rgb(255,255,255)', 'unlit [1,1,1] stays exact [1,1,1] under hemisphere cavity shading')
+  cBackend.dispose()
+})

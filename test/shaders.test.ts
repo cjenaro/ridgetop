@@ -4,8 +4,10 @@ import {
   bakeShaderPixels,
   box,
   color,
+  createEmissiveBloomShader,
   createLowPolyRenderer,
   createShader,
+  EMISSIVE_BLOOM_GLSL,
   instances,
   multiply,
   orthographic,
@@ -484,4 +486,84 @@ test('bakeShaderPixels renders multi-frame horizontal sprite strip with Y-flip a
   } finally {
     g.OffscreenCanvas = prevOffscreen
   }
+})
+
+test('createEmissiveBloomShader validates options, transpiles to GLSL/WGSL/gdshader, and runs on WebGPU & WebGL 2', async () => {
+  assert.ok(EMISSIVE_BLOOM_GLSL.includes('rtBloomExtract'))
+  assert.throws(() => createEmissiveBloomShader({ threshold: -0.1 }), RangeError)
+  assert.throws(() => createEmissiveBloomShader({ knee: 2 }), RangeError)
+  assert.throws(() => createEmissiveBloomShader({ intensity: NaN }), RangeError)
+  assert.throws(() => createEmissiveBloomShader({ radius: 0.1 }), RangeError)
+  assert.throws(() => createEmissiveBloomShader({ tint: [-1, 1, 1] }), RangeError)
+
+  const bloom = createEmissiveBloomShader({
+    threshold: 0.8,
+    knee: 0.15,
+    intensity: 0.45,
+    radius: 2.5,
+    tint: [1.0, 0.96, 0.9]
+  })
+  assert.equal(bloom.mode, 'post')
+  assert.equal(bloom.label, 'emissive-bloom')
+  assert.equal(bloom.reflection.usesScene, true)
+  assert.equal(bloom.getUniform('uThreshold'), 0.8)
+  assert.equal(bloom.getUniform('uKnee'), 0.15)
+  assert.equal(bloom.getUniform('uIntensity'), 0.45)
+  assert.equal(bloom.getUniform('uRadius'), 2.5)
+  assert.deepEqual(bloom.getUniform('uTint'), [1.0, 0.96, 0.9])
+
+  // Transpile to all 3 targets cleanly
+  const glsl = bloom.compile('glsl')
+  const wgsl = bloom.compile('wgsl')
+  const gd = bloom.compile('gdshader')
+  assert.ok(glsl.fragment.includes('rtBloomExtract'))
+  assert.ok(wgsl.code.includes('rt_sample_scene'))
+  assert.ok(wgsl.code.includes('smoothstep'))
+  assert.ok(gd.code.includes('hint_screen_texture'))
+
+  // WebGL 2 execution: zero post-pass overhead when unset, 1 extra fullscreen draw when attached
+  const glMock = createMockWebGL2()
+  const glCanvas = {
+    width: 320,
+    height: 180,
+    getContext: (kind: string) => kind === 'webgl2' ? glMock.gl : null,
+    addEventListener() {},
+    removeEventListener() {}
+  } as unknown as HTMLCanvasElement
+  const glBackend = glMeshes(glCanvas, packLighting())!
+  const b = instances(box, 1)
+  b.add([0, 0, 0], [1, 1, 1], 0, [1, 1, 1, 1], 1)
+  const cam = makeCamera()
+  const statsOff = { drawCalls: 0, triangles: 0, instances: 0, uploadBytes: 0, culledBatches: 0 }
+  glBackend.draw(cam, [0, 0, 0, 1], [b], statsOff)
+  assert.equal(glMock.drawArraysCalls.length, 0, 'zero post-process fullscreen draws when bloom is not attached')
+
+  glBackend.setPostProcess!([bloom])
+  const statsOn = { drawCalls: 0, triangles: 0, instances: 0, uploadBytes: 0, culledBatches: 0 }
+  glBackend.draw(cam, [0, 0, 0, 1], [b], statsOn)
+  assert.equal(glMock.drawArraysCalls.length, 1, 'emissive bloom runs 1 fullscreen post pass on WebGL 2')
+  assert.equal(statsOn.drawCalls, statsOff.drawCalls + 1)
+  assert.ok(glMock.uniformCalls.some(c => c.name === 'uThreshold' && Math.abs(c.args[0] - 0.8) < 1e-6))
+  assert.ok(glMock.uniformCalls.some(c => c.name === 'uIntensity' && Math.abs(c.args[0] - 0.45) < 1e-6))
+  glBackend.dispose()
+
+  // WebGPU execution
+  const gpuMock = createMockWebGPUWithShaders()
+  try {
+    const gpuBackend = (await gpuMeshes(gpuMock.fakeCanvas, packLighting()))!
+    const gStatsOff = { drawCalls: 0, triangles: 0, instances: 0, uploadBytes: 0, culledBatches: 0 }
+    gpuBackend.draw(cam, [0, 0, 0, 1], [b], gStatsOff)
+    const drawsBefore = gpuMock.draws.length
+
+    gpuBackend.setPostProcess!([bloom])
+    const gStatsOn = { drawCalls: 0, triangles: 0, instances: 0, uploadBytes: 0, culledBatches: 0 }
+    gpuBackend.draw(cam, [0, 0, 0, 1], [b], gStatsOn)
+    assert.equal(gStatsOn.drawCalls, gStatsOff.drawCalls + 1, 'emissive bloom adds 1 post draw on WebGPU')
+    assert.ok(gpuMock.draws.length > drawsBefore)
+    assert.ok(gpuMock.shaders.some(code => code.includes('rtBloomExtract')), 'WGSL emissive bloom shader compiled')
+    gpuBackend.dispose()
+  } finally {
+    gpuMock.restore()
+  }
+  bloom.dispose()
 })

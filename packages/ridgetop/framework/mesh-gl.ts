@@ -133,10 +133,13 @@ void main() {
   vec3 lit;
   if (skyHemi.w > 0.5) {
     vec3 hemi = mix(groundToon.rgb, skyHemi.rgb, N.y * 0.5 + 0.5);
-    lit = hemi * (sunDir.w * 1.25) + sunColor.rgb * ((1.0 - sunDir.w * 0.85) * diff);
+    float bounce = max(0.0, -rawNdotL) * 0.14;
+    float cavity = 1.0 - 0.14 * max(0.0, -N.y) * (1.0 - diff * 0.6);
+    lit = (hemi * (sunDir.w * 1.25)
+      + groundToon.rgb * (bounce * sunDir.w)) * cavity
+      + sunColor.rgb * ((1.0 - sunDir.w * 0.85) * diff);
   } else {
-    float bounce = 0.94 + 0.06 * N.y;
-    float sunShade = sunDir.w * bounce + (1.0 - sunDir.w) * diff;
+    float sunShade = sunDir.w + (1.0 - sunDir.w) * diff;
     lit = sunColor.rgb * sunShade;
   }
   if (rimLight.w > 0.0) {
