@@ -31,11 +31,16 @@ import {
   uiStateRecord,
   until
 } from './browser-driver.ts'
-import type { MobileViewportSpec, UiWidgetSnapshot } from './mobile-audit.ts'
+import type { MobileViewportSpec, SafeAreaInsetsSpec, UiWidgetSnapshot } from './mobile-audit.ts'
 import {
+  ANDROID_MIN_TOUCH_SIZE,
+  ANDROID_MOBILE_VIEWPORTS,
+  ANDROID_STRICT_TOUCH_SIZE,
   MOBILE_VIEWPORTS,
   assertMobileLayout,
   auditMobileLayout,
+  configureMobileViewport,
+  injectSafeAreaInsets,
   readUiSnapshot,
   touchTapRect,
   touchTapWidget,
@@ -45,9 +50,14 @@ import type { SmokeBackend } from './smoke-suites.ts'
 import { RENDERER_NAMES, parseBackends } from './smoke-suites.ts'
 
 export {
+  ANDROID_MIN_TOUCH_SIZE,
+  ANDROID_MOBILE_VIEWPORTS,
+  ANDROID_STRICT_TOUCH_SIZE,
   MOBILE_VIEWPORTS,
   assertMobileLayout,
   auditMobileLayout,
+  configureMobileViewport,
+  injectSafeAreaInsets,
   readUiSnapshot,
   touchTapRect,
   touchTapWidget
@@ -202,7 +212,8 @@ function buildCampaignSeedSave(): SaveData {
   camp.gold = 2400
   camp.dust = 320
   camp.shards = 12
-  camp.battlesWon = 6
+  // 8+ wins unlocks Mythic difficulty tier on cleared stages (see progression-unlocks.ts getAllowedChallengeTiers).
+  camp.battlesWon = 8
   camp.tipsDisabled = true
   camp.clearedStageIds = [
     'border_watch',
@@ -538,6 +549,19 @@ async function runMobileVerification(
   const tag = `${viewport.id} (${viewport.name}) [${backend}]`
   const gameUrl = `${origin}/crownshard?renderer=${backend}&testing=0`
 
+  const strictTouchEnv = process.env.RIDGETOP_MOBILE_STRICT_TOUCH?.trim()
+  const strictTouchTargets: boolean | undefined =
+    strictTouchEnv === '1' || strictTouchEnv === 'true'
+      ? true
+      : strictTouchEnv === '0' || strictTouchEnv === 'false'
+        ? false
+        : undefined
+  const checkSafeArea = Boolean(
+    viewport.safeArea &&
+    (process.env.RIDGETOP_MOBILE_SAFE_AREA === '1' || process.env.RIDGETOP_MOBILE_SAFE_AREA === 'true')
+  )
+  const activeSafeArea: SafeAreaInsetsSpec | undefined = checkSafeArea ? viewport.safeArea : undefined
+
   const audit = async (
     screenLabel: string,
     opts?: {
@@ -545,12 +569,17 @@ async function runMobileVerification(
       ignoreWorldProjectedPrefixes?: readonly string[]
     }
   ) => {
+    if (activeSafeArea) {
+      await injectSafeAreaInsets(page, activeSafeArea)
+    }
     return await assertMobileLayout(page, {
       stage: 'cs-stage',
       uiLayer: 'cs-ui',
       viewportWidth: viewport.width,
       viewportHeight: viewport.height,
       label: `${tag} — ${screenLabel}`,
+      strictTouchTargets,
+      safeArea: activeSafeArea,
       ignoreOverlapPairs: opts?.ignoreOverlapPairs,
       ignoreWorldProjectedPrefixes: opts?.ignoreWorldProjectedPrefixes
     })
@@ -558,8 +587,7 @@ async function runMobileVerification(
 
   const removeNamespace = await page.addPreloadScript(namespaceStorageScript(`${storageSeed}.${backend}.${viewport.id}.`))
   try {
-    await page.setViewport(viewport.width, viewport.height, true)
-    await page.setTouchEnabled(true, 2)
+    await configureMobileViewport(page, viewport, { injectSafeArea: false })
     page.clearErrors()
 
     // Initial load to seed localStorage cleanly inside the namespaced origin
@@ -886,9 +914,11 @@ function buildRunMatrix(): RunSpec[] {
   const viewportFilter = rawViewports
     ? rawViewports.split(',').map(s => s.trim()).filter(Boolean)
     : null
-  const viewports = viewportFilter
-    ? MOBILE_VIEWPORTS.filter(v => viewportFilter.includes(v.id))
-    : [...MOBILE_VIEWPORTS]
+  const viewports = !viewportFilter
+    ? [...MOBILE_VIEWPORTS]
+    : viewportFilter.length === 1 && viewportFilter[0].toLowerCase() === 'android'
+      ? [...ANDROID_MOBILE_VIEWPORTS]
+      : MOBILE_VIEWPORTS.filter(v => viewportFilter.includes(v.id))
   if (viewports.length === 0) {
     throw new Error(`No mobile viewports matched RIDGETOP_MOBILE_VIEWPORTS="${rawViewports ?? ''}"`)
   }
@@ -937,8 +967,7 @@ async function runTestingModePillVerification(
   const gameUrl = `${origin}/crownshard?renderer=canvas&testing=1`
   const removeNamespace = await page.addPreloadScript(namespaceStorageScript(`${storageSeed}.testing.${viewport.id}.`))
   try {
-    await page.setViewport(viewport.width, viewport.height, true)
-    await page.setTouchEnabled(true, 2)
+    await configureMobileViewport(page, viewport, { injectSafeArea: false })
     page.clearErrors()
 
     await page.navigate(gameUrl)

@@ -189,41 +189,43 @@ async function start() {
     return { x, z }
   }
 
-  function buildUiTree(w: number) {
+  function buildUiTree(w: number, h: number) {
     const compact = w < 640
+    const short = h <= 450
     const canBuy = hasAffordableUpgrade()
 
     if (screen === 'title') {
       const hasSave = Boolean(existingSave && (existingSave.totalEarned ?? 0) > 25)
-      const titleAlign = compact ? 'center' : 'left'
+      const titleAlign = compact || short ? 'center' : 'left'
       return overlay({ id: 'root', style: { anchor: 'fill' } }, [
         column({
           id: 'title-card',
           style: {
-            anchor: compact ? 'center' : 'top-left',
-            width: Math.min(w - 32, 396),
-            inset: compact ? 16 : 44,
-            padding: 24,
-            gap: 10,
-            respectSafeArea: true
+            anchor: compact || short ? 'center' : 'top-left',
+            width: Math.min(w - 24, short ? 460 : 396),
+            inset: compact || short ? 10 : 44,
+            padding: short ? 14 : 24,
+            gap: short ? 6 : 10,
+            respectSafeArea: true,
+            overflow: 'scroll'
           },
           widget: { type: 'panel' }
         }, [
           boxNode({ id: 't-kicker', style: { height: 18 }, widget: { type: 'text', text: 'COASTAL LIGHTHOUSE KEEPER', size: 11, weight: 800, color: '#84f2d8', align: titleAlign, mono: true } }),
-          boxNode({ id: 't-title', style: { height: 42 }, widget: { type: 'text', text: 'TIDEWATCH', size: compact ? 30 : 36, weight: 900, align: titleAlign } }),
+          boxNode({ id: 't-title', style: { height: short ? 34 : 42 }, widget: { type: 'text', text: 'TIDEWATCH', size: short ? 28 : compact ? 30 : 36, weight: 900, align: titleAlign } }),
           boxNode({
             id: 't-desc',
-            style: { height: 56 },
+            style: { height: short ? 38 : 56 },
             widget: {
               type: 'text',
               text: 'Gather coastal salvage at low tide, keep the lighthouse lit through fog and gales, guide passing ships, and upgrade your gear.',
-              size: 13,
+              size: short ? 12 : 13,
               color: ui.theme.muted,
               align: titleAlign,
               wrap: true
             }
           }),
-          spacerNode(4),
+          ...(short ? [] : [spacerNode(4)]),
           boxNode({
             id: 'lh-play',
             style: { height: 46 },
@@ -232,13 +234,13 @@ async function start() {
           boxNode({
             id: 'lh-new',
             hidden: !hasSave,
-            style: { height: 40 },
+            style: { height: 44 },
             widget: { type: 'button', label: 'Start Fresh Watch', onPress: () => startWatch(true) }
           }),
-          spacerNode(2),
+          ...(short ? [] : [spacerNode(2)]),
           boxNode({
             id: 't-controls',
-            style: { height: 34 },
+            style: { height: short ? 28 : 34 },
             widget: { type: 'text', text: 'WASD / Arrows / Drag to Move\nE Workshop  ·  M Music  ·  Esc Pause', size: 11, color: ui.theme.muted, align: titleAlign, wrap: true, mono: true }
           })
         ])
@@ -246,18 +248,20 @@ async function start() {
     }
 
     if (screen === 'shop') {
-      const cardW = Math.min(w - 28, 620)
+      const cols = short && w >= 540 ? 3 : 2
+      const cardW = Math.min(w - 20, cols === 3 ? 740 : 620)
+      const upgH = short ? 58 : 66
       const rows = []
-      for (let i = 0; i < UPGRADES.length; i += 2) {
-        const pair = UPGRADES.slice(i, i + 2)
-        rows.push(row({ id: `shop-row-${i}`, style: { gap: 10 } }, pair.map(spec => {
+      for (let i = 0; i < UPGRADES.length; i += cols) {
+        const group = UPGRADES.slice(i, i + cols)
+        rows.push(row({ id: `shop-row-${i}`, style: { gap: short ? 8 : 10 } }, group.map(spec => {
           const lv = state.upgrades[spec.id]
           const maxed = lv >= spec.maxLevel
           const cost = upgradeCost(spec, lv)
           const affordable = !maxed && state.coins >= cost
           return boxNode({
             id: `lh-upg-${spec.id}`,
-            style: { grow: 1, height: 66 },
+            style: { grow: 1, height: upgH },
             widget: {
               type: 'button',
               label: `${spec.name} ${maxed ? 'MAX' : `Lv${lv}→${lv + 1}`}`,
@@ -275,23 +279,31 @@ async function start() {
         boxNode({ id: 'shop-scrim', style: { anchor: 'fill' }, widget: { type: 'panel', scrim: true } }),
         column({
           id: 'shop-modal',
-          style: { anchor: 'center', width: cardW, padding: 20, gap: 10 },
+          style: {
+            anchor: 'center',
+            width: cardW,
+            inset: 8,
+            padding: short ? 12 : compact ? 14 : 20,
+            gap: short ? 6 : 10,
+            respectSafeArea: true,
+            overflow: 'scroll'
+          },
           widget: { type: 'panel' }
         }, [
-          row({ id: 'shop-head', style: { height: 32, align: 'center', gap: 10 } }, [
-            boxNode({ id: 'shop-title', style: { grow: 1, height: 28 }, widget: { type: 'text', text: 'KEEPER WORKSHOP & GEAR', size: 19, weight: 800 } }),
-            boxNode({ id: 'shop-coins', style: { width: 120, height: 28 }, widget: { type: 'text', text: `${state.coins}g`, size: 18, weight: 800, color: '#ffe17a', align: 'right', mono: true } })
+          row({ id: 'shop-head', style: { height: short ? 26 : 32, align: 'center', gap: 10 } }, [
+            boxNode({ id: 'shop-title', style: { grow: 1, height: short ? 24 : 28 }, widget: { type: 'text', text: compact ? 'WORKSHOP & GEAR' : 'KEEPER WORKSHOP & GEAR', size: compact ? 15 : short ? 17 : 19, weight: 800 } }),
+            boxNode({ id: 'shop-coins', style: { width: compact ? 84 : 120, height: short ? 24 : 28 }, widget: { type: 'text', text: `${state.coins}g`, size: compact ? 16 : 18, weight: 800, color: '#ffe17a', align: 'right', mono: true } })
           ]),
           boxNode({
             id: 'shop-sub',
-            style: { height: 20 },
-            widget: { type: 'text', text: `Goal: Upgrade Fresnel Lens to Lv 5 or guide 8 ships (Guided: ${state.shipsGuided}/8)`, size: 12, color: ui.theme.muted }
+            style: { height: compact ? 28 : short ? 18 : 20 },
+            widget: { type: 'text', text: `Goal: Upgrade Fresnel Lens to Lv 5 or guide 8 ships (Guided: ${state.shipsGuided}/8)`, size: compact || short ? 11 : 12, color: ui.theme.muted, wrap: true }
           }),
           ...rows,
-          spacerNode(2),
+          ...(short ? [] : [spacerNode(2)]),
           boxNode({
             id: 'lh-shop-close',
-            style: { height: 42 },
+            style: { height: 44 },
             widget: { type: 'button', label: 'Back to Island (E)', onPress: () => setScreen('playing') }
           })
         ])
@@ -300,17 +312,35 @@ async function start() {
 
     if (screen === 'paused' || screen === 'victory') {
       const isWin = screen === 'victory'
+      const muteBtn = boxNode({
+        id: 'lh-mute',
+        style: { ...(short ? { grow: 1 } : {}), height: 44 },
+        widget: { type: 'button', label: audio.isMuted() ? 'Audio: MUTED' : 'Audio: ON', onPress: toggleMute }
+      })
+      const musicBtn = boxNode({
+        id: 'lh-music',
+        style: { ...(short ? { grow: 1 } : {}), height: 44 },
+        widget: { type: 'button', label: audio.isMusicEnabled() ? 'Music: ON' : 'Music: OFF', onPress: toggleMusic }
+      })
       return overlay({ id: 'root', style: { anchor: 'fill' } }, [
         boxNode({ id: 'pause-scrim', style: { anchor: 'fill' }, widget: { type: 'panel', scrim: true } }),
         column({
           id: 'pause-card',
-          style: { anchor: 'center', width: Math.min(w - 32, 370), padding: 22, gap: 10 },
+          style: {
+            anchor: 'center',
+            width: Math.min(w - 24, 370),
+            inset: 8,
+            padding: short ? 14 : 22,
+            gap: short ? 8 : 10,
+            respectSafeArea: true,
+            overflow: 'scroll'
+          },
           widget: { type: 'panel' }
         }, [
-          boxNode({ id: 'p-head', style: { height: 32 }, widget: { type: 'text', text: isWin ? 'MASTER KEEPER!' : 'WATCH PAUSED', size: 22, weight: 800, align: 'center', color: isWin ? '#ffe588' : ui.theme.text } }),
+          boxNode({ id: 'p-head', style: { height: short ? 28 : 32 }, widget: { type: 'text', text: isWin ? 'MASTER KEEPER!' : 'WATCH PAUSED', size: short ? 20 : 22, weight: 800, align: 'center', color: isWin ? '#ffe588' : ui.theme.text } }),
           boxNode({
             id: 'p-stats',
-            style: { height: 42 },
+            style: { height: short ? 34 : 42 },
             widget: {
               type: 'text',
               text: isWin
@@ -327,38 +357,38 @@ async function start() {
             style: { height: 44 },
             widget: { type: 'button', label: isWin ? 'Keep Watching (Endless)' : 'Resume Watch', primary: true, onPress: () => setScreen('playing') }
           }),
-          boxNode({
-            id: 'lh-mute',
-            style: { height: 40 },
-            widget: { type: 'button', label: audio.isMuted() ? 'Audio: MUTED' : 'Audio: ON', onPress: toggleMute }
-          }),
-          boxNode({
-            id: 'lh-music',
-            style: { height: 40 },
-            widget: { type: 'button', label: audio.isMusicEnabled() ? 'Music: ON' : 'Music: OFF', onPress: toggleMusic }
-          }),
+          ...(short
+            ? [row({ id: 'pause-audio-row', style: { gap: 8 } }, [muteBtn, musicBtn])]
+            : [muteBtn, musicBtn]),
           boxNode({
             id: 'lh-new',
-            style: { height: 40 },
+            style: { height: 44 },
             widget: { type: 'button', label: 'Reset & New Watch', onPress: () => startWatch(true) }
           })
         ])
       ])
     }
 
-    // Playing HUD buttons (top-right corner — gauges & world popups paint on #lh-ui underlay)
-    const btnH = compact ? 38 : 42
+    // Playing HUD buttons (full-width top bar on narrow portrait so it never overlaps Keeper Status Card)
+    const btnH = 44
+    const tightLandscape = !compact && w < 760
     return overlay({ id: 'root', style: { anchor: 'fill' } }, [
       row({
         id: 'top-actions',
-        style: { anchor: 'top-right', inset: 12, gap: 8, align: 'center', respectSafeArea: true }
+        style: compact
+          ? { anchor: 'top', width: Math.min(w - 16, 420), inset: 8, gap: 6, align: 'center', respectSafeArea: true }
+          : { anchor: 'top-right', inset: short ? 8 : 12, gap: short ? 6 : 8, align: 'center', respectSafeArea: true }
       }, [
         boxNode({
           id: 'lh-shop',
-          style: { width: compact ? 88 : 118, height: btnH },
+          style: compact
+            ? { grow: 1, height: btnH }
+            : { width: tightLandscape ? 96 : 118, height: btnH },
           widget: {
             type: 'button',
-            label: canBuy ? 'Gear * (E)' : 'Gear (E)',
+            label: compact || tightLandscape
+              ? (canBuy ? 'Gear *' : 'Gear')
+              : (canBuy ? 'Gear * (E)' : 'Gear (E)'),
             primary: canBuy || state.activePad === 'shop',
             onPress: () => {
               audio.unlock()
@@ -369,12 +399,12 @@ async function start() {
         }),
         boxNode({
           id: 'lh-music',
-          style: { width: compact ? 76 : 96, height: btnH },
+          style: { width: compact ? 92 : tightLandscape ? 88 : 96, height: btnH },
           widget: { type: 'button', label: audio.isMusicEnabled() ? 'Music ON' : 'Music OFF', onPress: toggleMusic }
         }),
         boxNode({
           id: 'lh-menu',
-          style: { width: compact ? 62 : 74, height: btnH },
+          style: { width: compact ? 72 : tightLandscape ? 68 : 74, height: btnH },
           widget: { type: 'button', label: 'Menu', onPress: () => { audio.unlock(); togglePause() } }
         })
       ])
@@ -400,6 +430,11 @@ async function start() {
     const w = p.width
     const h = p.height
     const compact = w < 640
+    const short = h <= 450
+    const liveSafe = 'safeArea' in ui
+      ? (ui as { safeArea?: { top: number; right: number; bottom: number; left: number } }).safeArea
+      : undefined
+    const safe = liveSafe ?? { top: 10, right: 10, bottom: 10, left: 10 }
 
     // 1. Diegetic world-space pad labels & floating popups (projected via `worldToScreen`!)
     if (screen === 'playing') {
@@ -438,53 +473,66 @@ async function start() {
       }
     }
 
-    // 2. Top-left Keeper Status Card (Coins, Pack, Ships, Fuel, Warmth)
-    const cardW = compact ? Math.min(w - 24, 248) : 348
-    const cardH = compact ? 96 : 92
-    p.panel(12, 12, cardW, cardH, { fill: '#10222ceb', stroke: '#76aeb099', radius: 8 })
+    // 2. Keeper Status Card (Coins, Pack, Ships, Fuel, Warmth)
+    // On narrow portrait (<640px), stacked cleanly below `top-actions` so they never collide.
+    const margin = compact || short ? 8 : 12
+    const availW = Math.max(200, w - safe.left - safe.right - margin * 2)
+    const cardW = compact ? Math.min(availW, 420) : w < 760 ? Math.min(248, availW) : 348
+    const cardH = compact ? 88 : short ? 86 : 92
+    const cardX = compact ? Math.round(safe.left + (w - safe.left - safe.right - cardW) / 2) : safe.left + margin
+    const cardY = compact ? safe.top + 60 : safe.top + margin
+    p.panel(cardX, cardY, cardW, cardH, { fill: '#10222ceb', stroke: '#76aeb099', radius: 8 })
     const cap = carryCapFor(state.upgrades.pack)
-    p.text('GOLD', 24, 20, { fill: '#9bc0c2', size: 9, weight: 800, mono: true })
-    p.text(`${state.coins}g`, 24, 31, { fill: '#ffe17a', size: 15, weight: 800, mono: true })
+    const showShips = cardW >= 290
+    const colStep = showShips ? Math.floor((cardW - 24) / 3) : Math.floor((cardW - 24) / 2)
+    p.text('GOLD', cardX + 12, cardY + 8, { fill: '#9bc0c2', size: 9, weight: 800, mono: true })
+    p.text(`${state.coins}g`, cardX + 12, cardY + 19, { fill: '#ffe17a', size: 15, weight: 800, mono: true })
 
-    const packX = compact ? 132 : 136
-    p.text('PACK', packX, 20, { fill: '#9bc0c2', size: 9, weight: 800, mono: true })
-    p.text(`${state.player.carry.length}/${cap}`, packX, 31, {
+    const packX = cardX + 12 + colStep
+    p.text('PACK', packX, cardY + 8, { fill: '#9bc0c2', size: 9, weight: 800, mono: true })
+    p.text(`${state.player.carry.length}/${cap}`, packX, cardY + 19, {
       fill: state.player.carry.length >= cap ? '#ff937d' : '#9cf2dc', size: 15, weight: 800, mono: true
     })
 
-    if (!compact) {
-      p.text('SHIPS', 246, 20, { fill: '#9bc0c2', size: 9, weight: 800, mono: true })
-      p.text(`${state.shipsGuided}/8`, 246, 31, { fill: '#c8eef5', size: 15, weight: 800, mono: true })
+    if (showShips) {
+      const shipsX = cardX + 12 + colStep * 2
+      p.text('SHIPS', shipsX, cardY + 8, { fill: '#9bc0c2', size: 9, weight: 800, mono: true })
+      p.text(`${state.shipsGuided}/8`, shipsX, cardY + 19, { fill: '#c8eef5', size: 15, weight: 800, mono: true })
     }
 
-    p.panel(24, 52, cardW - 24, 1, { fill: '#5a889044', radius: 0 })
+    p.panel(cardX + 12, cardY + 40, cardW - 24, 1, { fill: '#5a889044', radius: 0 })
 
-    const barW = compact ? 106 : 148
+    const barGap = 16
+    const barW = Math.max(72, Math.floor((cardW - 24 - barGap) / 2))
+    const gaugeY = cardY + 48
     const fuelColor = state.fuel < 25 ? '#e85d4a' : '#f2bb52'
-    paintGauge(p, 24, 60, barW, state.fuel / 100, fuelColor, 'LAMP', `${Math.round(state.fuel)}%`, state.fuel < 25 ? '#ff9c8a' : '#f5d48a')
+    paintGauge(p, cardX + 12, gaugeY, barW, state.fuel / 100, fuelColor, 'LAMP', `${Math.round(state.fuel)}%`, state.fuel < 25 ? '#ff9c8a' : '#f5d48a')
 
     const warmColor = state.player.warmth < 30 ? '#6bb7f5' : '#f0894a'
-    paintGauge(p, 24 + barW + 16, 60, barW, state.player.warmth / 100, warmColor, 'WARMTH', `${Math.round(state.player.warmth)}%`, state.player.warmth < 30 ? '#9cd3ff' : '#f6b48a')
+    paintGauge(p, cardX + 12 + barW + barGap, gaugeY, barW, state.player.warmth / 100, warmColor, 'WARMTH', `${Math.round(state.player.warmth)}%`, state.player.warmth < 30 ? '#9cd3ff' : '#f6b48a')
 
     // 3. Bottom-left Tide & Weather Telemetry Card
     const weatherMeta = WEATHER_LABELS[state.weather]
     const tideMeta = TIDE_LABELS[state.tidePhase]
     const tideNorm = Math.max(0, Math.min(1, (state.tideLevel + 0.22) / 0.72))
-    const envW = compact ? 212 : 258
-    p.panel(12, h - 82, envW, 70, { fill: '#10222ceb', stroke: '#76aeb099', radius: 8 })
-    p.text(`DAY ${state.day}`, 24, h - 72, { fill: '#f5f2e1', size: 11, weight: 800, mono: true })
-    p.text(weatherMeta.text, 12 + envW - 12, h - 72, { fill: weatherMeta.color, size: 11, weight: 800, align: 'right', mono: true })
-    p.panel(24, h - 55, envW - 24, 1, { fill: '#5a889044', radius: 0 })
-    paintGauge(p, 24, h - 47, envW - 24, tideNorm, tideMeta.color, tideMeta.text, `${Math.round(tideNorm * 100)}%`, tideMeta.color)
+    const envW = compact ? Math.min(220, availW) : short ? 228 : 258
+    const envH = short ? 64 : 70
+    const envX = safe.left + margin
+    const envY = h - safe.bottom - margin - envH
+    p.panel(envX, envY, envW, envH, { fill: '#10222ceb', stroke: '#76aeb099', radius: 8 })
+    p.text(`DAY ${state.day}`, envX + 12, envY + 10, { fill: '#f5f2e1', size: 11, weight: 800, mono: true })
+    p.text(weatherMeta.text, envX + envW - 12, envY + 10, { fill: weatherMeta.color, size: 11, weight: 800, align: 'right', mono: true })
+    p.panel(envX + 12, envY + 27, envW - 24, 1, { fill: '#5a889044', radius: 0 })
+    paintGauge(p, envX + 12, envY + (short ? 32 : 35), envW - 24, tideNorm, tideMeta.color, tideMeta.text, `${Math.round(tideNorm * 100)}%`, tideMeta.color)
 
     // 4. Centered Event Banner (top-center on wide viewports so it never covers the lighthouse lantern)
     if (state.banner && screen === 'playing') {
       const wide = w >= 980
-      const bw = Math.min(wide ? w - 700 : w - 40, Math.max(260, state.banner.text.length * 8.2 + 32))
-      const bx = (w - bw) / 2
-      const by = wide ? 16 : compact ? 116 : 112
+      const bw = Math.min(wide ? w - 700 : availW, Math.max(220, state.banner.text.length * 8.2 + 32))
+      const bx = safe.left + (w - safe.left - safe.right - bw) / 2
+      const by = wide ? safe.top + 16 : cardY + cardH + 8
       p.panel(bx, by, bw, 32, { fill: '#10212bed', stroke: state.banner.color, radius: 7 })
-      p.text(state.banner.text, w / 2, by + 9, { fill: state.banner.color, size: 12, weight: 800, align: 'center', mono: true, maxWidth: bw - 20 })
+      p.text(state.banner.text, bx + bw / 2, by + 9, { fill: state.banner.color, size: 12, weight: 800, align: 'center', mono: true, maxWidth: bw - 20 })
     }
 
     // 5. Virtual Drag Joystick indicator (when pointer-dragging)
@@ -508,7 +556,7 @@ async function start() {
 
   function syncUi(force = false) {
     const canvas = renderer.canvas
-    ui.sync(w => buildUiTree(w), {
+    ui.sync((w, h) => buildUiTree(w, h), {
       width: canvas.clientWidth || canvas.width || 960,
       height: canvas.clientHeight || canvas.height || 540,
       force

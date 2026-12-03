@@ -30,7 +30,7 @@ export type ScreenSession = CrownshardSession
 
     const logoH = shortH ? Math.min(104, Math.round(h * 0.28)) : Math.min(138, Math.round(h * 0.22))
     const cardW = Math.min(w - 28, shortH ? 460 : 520)
-    const btnH = shortH ? 40 : 48
+    const btnH = shortH ? 44 : 48
     const devVersionLabel = formatDevVersionLabel(s.otaState.status, {
       isLocalWeb: s.isLocalWebHost,
       checking: s.otaState.checking
@@ -120,7 +120,7 @@ export type ScreenSession = CrownshardSession
         ]),
         ...(devVersionLabel ? [boxNode({
           id: 'cs-dev-version',
-          style: { height: shortH ? 22 : 24 },
+          style: { height: vp.isPhone || vp.isTouchPrimary ? 44 : 24 },
           widget: {
             type: 'button',
             label: devVersionLabel,
@@ -242,11 +242,11 @@ export type ScreenSession = CrownshardSession
     }
 
     const topBarH = shortH ? 62 : mobile ? 92 : 104
-    const bottomBarH = shortH ? 176 : mobile ? 268 : 226
+    const bottomBarH = shortH ? 182 : mobile ? 268 : 226
     const contentW = Math.min(w - 24, 760)
     const portraitS = shortH ? 52 : mobile ? 58 : 80
     const dialogH = shortH ? 58 : mobile ? 96 : 84
-    const actH = shortH ? 38 : 46
+    const actH = shortH ? 44 : 46
 
     return overlay({ id: 'root', style: { anchor: 'fill' } }, [
       boxNode({

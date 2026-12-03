@@ -5,18 +5,33 @@
   --sal: env(safe-area-inset-left, 0px);
 }
 
-body.crownshard-page, body.ridgetop-game, body:has(> main.game-viewport) {
+html:has(> body.ridgetop-game), html:has(> body > main.game-viewport) {
+  width: 100%;
+  height: 100%;
   margin: 0;
+  padding: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+body.crownshard-page, body.ridgetop-game, body:has(> main.game-viewport) {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
   overflow: hidden;
   overscroll-behavior: none;
   background: #070a12;
 }
 
 main.game-viewport {
-  position: relative;
+  box-sizing: border-box;
+  position: fixed;
+  inset: 0;
   isolation: isolate;
   width: 100%;
-  height: 100vh;
+  width: 100dvw;
+  height: 100%;
   height: 100dvh;
   margin: 0;
   padding: 0;

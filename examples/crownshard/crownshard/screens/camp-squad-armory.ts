@@ -68,7 +68,7 @@ export function buildCampSquadOrArmoryBody(p: CampSquadOrArmoryParams): CampSqua
         const portrait = heroCardPortrait(s, hero)
         return boxNode({
           id: `camp-hero-${idx}`,
-          style: mobile ? { grow: 1, height: has3StarSquadHero ? 56 : 64 } : { height: 48 },
+          style: mobile ? { grow: 1, height: has3StarSquadHero ? 56 : 64 } : { height: shortH ? 42 : 48 },
           widget: {
             type: 'button',
             label: `${spec.name} (${effectiveTitle})`,
@@ -130,6 +130,7 @@ export function buildCampSquadOrArmoryBody(p: CampSquadOrArmoryParams): CampSqua
         const heroPortrait = heroCardPortrait(s, selHero)
         const heroGearSets = getHeroGearSetProgress(camp, selHero)
 
+        const narrowActions = (mobile && w < 420) || (shortH && w < 720)
         const mergeLabel = selHero.stars >= 4
           ? 'Max Tier'
           : selHero.stars === 3 && needsSubSpecChoice(selHero)
@@ -137,7 +138,19 @@ export function buildCampSquadOrArmoryBody(p: CampSquadOrArmoryParams): CampSqua
             : canMerge
               ? `Ascend (${copies}/${need})`
               : `Merge (${copies}/${need})`
+        const mergeBtnText = narrowActions
+          ? (selHero.stars >= 4
+              ? 'Max'
+              : selHero.stars === 3 && needsSubSpecChoice(selHero)
+                ? '3★ Spec'
+                : canMerge
+                  ? `Ascend ${copies}/${need}`
+                  : `Merge ${copies}/${need}`)
+          : mergeLabel
         const squadLabel = inSquad ? 'Bench' : `Deploy (${camp.squadUids.length}/${maxSquadSize(camp)})`
+        const squadBtnText = narrowActions && !inSquad
+          ? `Deploy ${camp.squadUids.length}/${maxSquadSize(camp)}`
+          : squadLabel
 
         const statItems: { icon: IconName; label: string; value: string; color: string }[] = [
           { icon: 'heart', label: 'HP', value: `${stats.maxHp}`, color: COLOR.good },
@@ -189,9 +202,9 @@ export function buildCampSquadOrArmoryBody(p: CampSquadOrArmoryParams): CampSqua
         })
 
         const actRowH = is3Star && shortH ? 30 : is3Star && mobile ? 32 : shortH ? 32 : 36
-        const actionsNode = row({ id: 'ins-actions', style: { height: actRowH, gap: 8 } }, [
+        const actionsNode = row({ id: 'ins-actions', style: { height: actRowH, gap: mobile || shortH ? 5 : 8 } }, [
           boxNode({
-            id: 'cs-merge-hero', style: { grow: 1.4, height: actRowH },
+            id: 'cs-merge-hero', style: { grow: narrowActions ? 1.55 : 1.4, height: actRowH },
             widget: {
               type: 'button',
               label: mergeLabel,
@@ -206,12 +219,12 @@ export function buildCampSquadOrArmoryBody(p: CampSquadOrArmoryParams): CampSqua
                 }
               },
               draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawButton(
-                ctx, rect, mergeLabel, st, { variant: canMerge ? 'success' : 'secondary', icon: 'up', size: 12 }
+                ctx, rect, mergeBtnText, st, { variant: canMerge ? 'success' : 'secondary', icon: 'up', size: narrowActions ? 10.5 : 12 }
               )
             }
           }),
           boxNode({
-            id: 'cs-toggle-squad', style: { grow: 1.1, height: actRowH },
+            id: 'cs-toggle-squad', style: { grow: narrowActions ? 1.0 : 1.1, height: actRowH },
             widget: {
               type: 'button',
               label: squadLabel,
@@ -224,12 +237,12 @@ export function buildCampSquadOrArmoryBody(p: CampSquadOrArmoryParams): CampSqua
                 }
               },
               draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawButton(
-                ctx, rect, squadLabel, st, { variant: inSquad ? 'secondary' : 'primary', size: 12 }
+                ctx, rect, squadBtnText, st, { variant: inSquad ? 'secondary' : 'primary', size: narrowActions ? 10.5 : 12 }
               )
             }
           }),
           boxNode({
-            id: 'cs-lock-hero', style: { width: mobile ? 36 : 40, height: actRowH },
+            id: 'cs-lock-hero', style: { width: narrowActions ? 32 : mobile ? 36 : 40, height: actRowH },
             widget: {
               type: 'button',
               label: selHero.locked ? 'Unlock Hero' : 'Lock Hero',
@@ -247,7 +260,7 @@ export function buildCampSquadOrArmoryBody(p: CampSquadOrArmoryParams): CampSqua
             }
           }),
           boxNode({
-            id: 'cs-salvage-hero', style: { width: mobile ? 86 : 104, height: actRowH },
+            id: 'cs-salvage-hero', style: { width: narrowActions ? 70 : mobile ? 78 : shortH ? 78 : 104, height: actRowH },
             widget: {
               type: 'button',
               label: selHero.locked
@@ -368,7 +381,7 @@ export function buildCampSquadOrArmoryBody(p: CampSquadOrArmoryParams): CampSqua
         const tier4Options = is4Star && selHero.subSpecId ? getHeroTier4SpecOptions(selHero.subSpecId) : null
         const subSpecOptions = is3Star && !tier4Options ? getHeroSubSpecOptions(selHero.heroId) : null
         const subSpecHeaderH = 15
-        const subSpecCardH = wide ? 68 : shortH ? 58 : mobile ? 66 : 62
+        const subSpecCardH = wide ? 68 : shortH ? 54 : mobile ? 66 : 62
         const subSpecPickerNode: LayoutNode | null = tier4Options
           ? column({ id: 'sq-subspec-wrap', style: { height: subSpecHeaderH + 3 + subSpecCardH, gap: 3 } }, [
               boxNode({
@@ -465,7 +478,7 @@ export function buildCampSquadOrArmoryBody(p: CampSquadOrArmoryParams): CampSqua
               ])
             : null
 
-        const skillRowH = is3Star && wide ? 34 : wide ? 42 : is3Star && mobile ? 24 : shortH ? 26 : mobile ? 28 : 34
+        const skillRowH = is3Star && wide ? 34 : wide ? 42 : is3Star && shortH ? 24 : shortH ? 28 : is3Star && mobile ? 24 : mobile ? 28 : 34
         const skillNodes: LayoutNode[] = spec.skills.map((baseSkill, i) => {
           const sk = getEffectiveHeroSkill(
             selHero.heroId,
@@ -527,26 +540,34 @@ export function buildCampSquadOrArmoryBody(p: CampSquadOrArmoryParams): CampSqua
               ...skillNodes
             ])
           ])
-        } else if (wide) {
-          // 3-column desktop sheet: compact height so the 3D camp diorama shines above!
-          bodyNode = row({ id: 'camp-squad-body', style: { grow: 1, gap: 10 } }, [
-            column({ id: 'camp-roster-col', style: { width: 228, gap: 6 } }, [
+        } else if (wide || shortH) {
+          // 3-column sheet for desktop AND landscape phones so skills (ins-sk-0..2) never clip below the bottom!
+          const rosterW = wide ? 228 : w < 720 ? 128 : w < 860 ? 156 : 176
+          const colGap = wide ? 10 : 6
+          const colPad = wide ? 10 : 7
+          bodyNode = row({ id: 'camp-squad-body', style: { grow: 1, gap: colGap } }, [
+            column({ id: 'camp-roster-col', style: { width: rosterW, gap: wide ? 6 : 4 } }, [
               boxNode({
                 id: 'cr-title', style: { height: 14 },
                 widget: {
                   type: 'panel',
                   draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => drawOverline(
-                    ctx, `Roster ${camp.heroes.length}  -  Squad ${camp.squadUids.length}/${maxSquadSize(camp)}`, rect.x, rect.y + 7, rect.width
+                    ctx,
+                    wide ? `Roster ${camp.heroes.length}  -  Squad ${camp.squadUids.length}/${maxSquadSize(camp)}` : `Squad ${camp.squadUids.length}/${maxSquadSize(camp)}`,
+                    rect.x,
+                    rect.y + 7,
+                    rect.width
                   )
                 }
               }),
               ...rosterButtons,
               spacerNode(1),
+              ...(shortH ? squadBondsNodes : []),
               pagerNode
             ]),
             column({
               id: 'camp-inspector-col',
-              style: { grow: 1.25, gap: 6, padding: 10 },
+              style: { grow: shortH && w < 720 ? 1.45 : shortH ? 1.32 : 1.25, gap: wide ? 6 : 4, padding: colPad },
               widget: { type: 'panel', draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => drawWell(ctx, rect) }
             }, [
               headerNode,
@@ -554,7 +575,7 @@ export function buildCampSquadOrArmoryBody(p: CampSquadOrArmoryParams): CampSqua
               actionsNode,
               gearHeaderRow,
               gearRow,
-              ...(heroGearSets.length > 0
+              ...(wide && heroGearSets.length > 0
                 ? [boxNode({
                     id: 'ins-gear-sets',
                     style: { height: 24 },
@@ -564,11 +585,11 @@ export function buildCampSquadOrArmoryBody(p: CampSquadOrArmoryParams): CampSqua
                     }
                   })]
                 : []),
-              ...squadBondsNodes
+              ...(wide ? squadBondsNodes : [])
             ]),
             column({
               id: 'camp-skills-col',
-              style: { grow: 0.95, gap: is3Star ? 4 : 5, padding: 10, overflow: 'scroll' },
+              style: { grow: 0.95, gap: is3Star || shortH ? 4 : 5, padding: colPad, overflow: 'scroll' },
               widget: { type: 'panel', draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => drawWell(ctx, rect) }
             }, [
               ...(passiveNode ? [passiveNode] : []),
@@ -581,7 +602,7 @@ export function buildCampSquadOrArmoryBody(p: CampSquadOrArmoryParams): CampSqua
                 }
               }),
               ...skillNodes,
-              ...(is3Star ? [] : [
+              ...(is3Star || shortH ? [] : [
                 spacerNode(1),
                 boxNode({
                   id: 'ins-sk-tip', style: { height: 15 },

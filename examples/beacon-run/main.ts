@@ -27,6 +27,33 @@ function time(ticks: number) {
   return Math.floor(cs(ticks) / 6000) + ':' + remainder.slice(0, 2) + '.' + remainder.slice(2)
 }
 function cs(ticks: number) { return Math.floor(ticks * STEP * 100) }
+function readSafeInsets(source: unknown) {
+  if (source && typeof source === 'object' && 'safeArea' in source) {
+    const s = (source as { safeArea?: { top?: number; right?: number; bottom?: number; left?: number } }).safeArea
+    if (s) {
+      return {
+        top: Math.max(12, s.top ?? 0),
+        right: Math.max(12, s.right ?? 0),
+        bottom: Math.max(12, s.bottom ?? 0),
+        left: Math.max(12, s.left ?? 0)
+      }
+    }
+  }
+  if (typeof document === 'undefined' || !document.documentElement) {
+    return { top: 12, right: 12, bottom: 12, left: 12 }
+  }
+  const style = getComputedStyle(document.documentElement)
+  const parse = (prop: string) => {
+    const v = parseFloat(style.getPropertyValue(prop))
+    return Number.isFinite(v) && v > 0 ? v : 0
+  }
+  return {
+    top: Math.max(12, parse('--sat')),
+    right: Math.max(12, parse('--sar')),
+    bottom: Math.max(12, parse('--sab')),
+    left: Math.max(12, parse('--sal'))
+  }
+}
 function unlockSound() { if (progress.sound) audio.unlock() }
 audio.mute(!progress.sound)
 
@@ -320,44 +347,58 @@ async function start() {
     const best = mode === 'expedition' ? '' : bestText
     const checkpoint = local?.checkpoint ? 'Checkpoint saved' : ''
     const chapter = 'Relay ' + (ROUTE.indexOf(courseId) + 1) + ' of ' + ROUTE.length
-    const key = local?.finished ? 'overlay' : [courseId, mode, collected, chip, status, best, checkpoint].join('|')
+    const safe = readSafeInsets(ui)
+    const key = local?.finished ? 'overlay' : [courseId, mode, collected, chip, status, best, checkpoint, safe.top, safe.left, safe.right, safe.bottom].join('|')
     ui.setUnderlay(local?.finished ? null : painter => {
-      const inset = Math.max(10, Math.min(24, painter.width * .02))
-      const width = Math.min(252, Math.max(176, painter.width * .46))
-      const x = inset + 14
-      const right = inset + width - 14
-      const label = { size: 11, fill: '#b8d8c7', mono: true, maxWidth: width - 28 }
+      const isNarrow = painter.width < 460
+      const isShort = painter.height < 480
+      const pad = isNarrow || isShort ? 8 : Math.max(10, Math.min(24, painter.width * .02))
+      const hudX = safe.left + pad
+      const hudY = safe.top + pad
+      const actionsRect = ui.rects.get('play-actions')
+      const fallbackActionsW = shared() ? 152 : 78
+      const actionsLeft = actionsRect && actionsRect.width > 0
+        ? actionsRect.x
+        : painter.width - safe.right - pad - fallbackActionsW
+      const maxHudW = Math.max(140, actionsLeft - hudX - 8)
+      const width = Math.min(252, Math.max(140, Math.min(maxHudW, painter.width * .46)))
+      const innerPad = width < 176 ? 10 : 14
+      const x = hudX + innerPad
+      const right = hudX + width - innerPad
+      const label = { size: width < 176 ? 10 : 11, fill: '#b8d8c7', mono: true, maxWidth: width - innerPad * 2 }
       const extraRows = (checkpoint ? 18 : 0)
-      painter.panel(inset, inset, width, 122 + extraRows, {
+      painter.panel(hudX, hudY, width, 122 + extraRows, {
         fill: '#102229ed', stroke: '#9cdbb577', radius: 8
       })
-      painter.text(chapter.toUpperCase(), x, inset + 11, { ...label, size: 10, weight: 800, fill: '#a9efb4' })
+      painter.text(chapter.toUpperCase(), x, hudY + 11, { ...label, size: 10, weight: 800, fill: '#a9efb4' })
       if (mode !== 'expedition') {
-        painter.text(elapsed, right, inset + 11, { size: 11, weight: 800, fill: '#f1f9ef', align: 'right', mono: true })
+        painter.text(elapsed, right, hudY + 11, { size: 11, weight: 800, fill: '#f1f9ef', align: 'right', mono: true })
       }
-      painter.text(course.name, x, inset + 26, { fill: '#f1f9ef', size: 22, weight: 900, maxWidth: width - 28 })
-      painter.panel(x, inset + 53, width - 28, 1, { fill: '#6e9a8744', radius: 0 })
+      painter.text(course.name, x, hudY + 26, { fill: '#f1f9ef', size: width < 176 ? 19 : 22, weight: 900, maxWidth: width - innerPad * 2 })
+      painter.panel(x, hudY + 53, width - innerPad * 2, 1, { fill: '#6e9a8744', radius: 0 })
+      const slotStep = width < 176 ? 19 : 22
+      const slotSize = width < 176 ? 16 : 18
       for (let i = 0; i < course.crystals.length; i++) {
         const found = Boolean(crystalBits & (1 << i))
-        const sx = x + i * 22
-        painter.panel(sx, inset + 60, 18, 18, {
+        const sx = x + i * slotStep
+        painter.panel(sx, hudY + 60, slotSize, slotSize, {
           fill: found ? '#1c4a49e0' : '#0b181eb8',
           stroke: found ? '#92ffdd99' : '#5f847d55',
           radius: 4
         })
-        painter.text(found ? '◆' : '◇', sx + 9, inset + 62, { size: 13, fill: found ? '#a6ffee' : '#85a69d', align: 'center' })
+        painter.text(found ? '◆' : '◇', sx + slotSize / 2, hudY + (width < 176 ? 61 : 62), { size: width < 176 ? 11 : 13, fill: found ? '#a6ffee' : '#85a69d', align: 'center' })
       }
-      painter.text(`${collected}/${course.crystals.length}`, right, inset + 63, {
+      painter.text(`${collected}/${course.crystals.length}`, right, hudY + 63, {
         size: 11, weight: 800, fill: collected === course.crystals.length ? '#a6ffee' : '#b8d8c7', align: 'right', mono: true
       })
-      painter.text(chip, x, inset + 85, { ...label, fill: local?.signal ? '#f8d782' : '#a8c6b9', weight: local?.signal ? 800 : 600 })
+      painter.text(chip, x, hudY + 85, { ...label, fill: local?.signal ? '#f8d782' : '#a8c6b9', weight: local?.signal ? 800 : 600 })
       if (mode === 'expedition') {
-        painter.text(connectionLabel, x, inset + 102, { ...label, fill: connectionOnline ? '#a9efb4' : label.fill })
+        painter.text(connectionLabel, x, hudY + 102, { ...label, fill: connectionOnline ? '#a9efb4' : label.fill })
       } else {
-        painter.text(falls, x, inset + 102, label)
-        if (best) painter.text(best, right, inset + 102, { ...label, align: 'right', fill: '#d6e9df' })
+        painter.text(falls, x, hudY + 102, label)
+        if (best) painter.text(best, right, hudY + 102, { ...label, align: 'right', fill: '#d6e9df' })
       }
-      if (checkpoint) painter.text('● ' + checkpoint, x, inset + 120, { ...label, fill: '#a9efb4', weight: 700 })
+      if (checkpoint) painter.text('● ' + checkpoint, x, hudY + 120, { ...label, fill: '#a9efb4', weight: 700 })
     }, key)
     if (!local) return
 
@@ -405,13 +446,16 @@ async function start() {
     }
   }
 
-  function buildUiTree(w: number) {
+  function buildUiTree(w: number, h: number) {
     const summary = campaignSummary(progress)
     const compact = w < 560
+    const narrow = w < 420
+    const short = h < 480
+    const touch = page.touch.matches
     const playing = screen === 'play'
     const finished = playing && Boolean(latest?.finished)
     const showControls = playing && !finished
-    const showTouch = showControls && page.touch.matches
+    const showTouch = showControls && touch
     const campaignLabel = summary.complete ? 'Replay campaign' : summary.cleared ? 'Continue campaign' : 'Start campaign'
     const campaignProgress = `${summary.cleared} / ${ROUTE.length} relays online`
     const endingStats = `${summary.signals} / ${ROUTE.length} signal chips · ${summary.gold} / ${ROUTE.length} gold · best combined ${time(summary.ticks)}`
@@ -420,16 +464,22 @@ async function start() {
       : mode === 'expedition' ? 'Next zone' : 'Next course'
     const guildClear = Boolean(character?.guild.includes(courseId))
     const zoneClear = Boolean(character?.cleared.includes(courseId))
+    const titleGuideText = touch
+      ? 'Move: ← / →  ·  Jump: Jump  ·  Menu: top-right'
+      : 'Move: A/D or Arrows  ·  Jump: Space  ·  Menu: Esc'
+    const pauseGuideText = touch
+      ? 'Move: ← / →  ·  Jump: Jump  ·  Pause: Menu'
+      : 'Move: A/D or Stick · Jump: Space or A · Menu: Esc or Start'
 
     return overlay({ id: 'root', style: { anchor: 'fill' } }, [
       // Top-right play actions
-      row({ id: 'play-actions', hidden: !showControls, style: { anchor: 'top-right', inset: 14, gap: 8, respectSafeArea: true } }, [
-        boxNode({ id: 'journal-open', hidden: !shared(), style: { width: 88, height: 40 }, widget: { type: 'button', label: 'Journal', onPress: () => setScreen('journal') } }),
-        boxNode({ id: 'pause', style: { width: 78, height: 40 }, widget: { type: 'button', label: 'Menu', onPress: togglePause } })
+      row({ id: 'play-actions', hidden: !showControls, style: { anchor: 'top-right', inset: narrow || short ? 8 : 14, gap: narrow ? 6 : 8, respectSafeArea: true } }, [
+        boxNode({ id: 'journal-open', hidden: !shared(), style: { width: narrow ? 76 : 88, height: 44 }, widget: { type: 'button', label: 'Journal', onPress: () => setScreen('journal') } }),
+        boxNode({ id: 'pause', style: { width: narrow ? 68 : 78, height: 44 }, widget: { type: 'button', label: 'Menu', onPress: togglePause } })
       ]),
 
       // Multi-touch platformer deck (only on coarse-pointer touch screens)
-      row({ id: 'touch-left-group', hidden: !showTouch, style: { anchor: 'bottom-left', inset: 14, gap: 8, respectSafeArea: true } }, [
+      row({ id: 'touch-left-group', hidden: !showTouch, style: { anchor: 'bottom-left', inset: narrow || short ? 10 : 14, gap: 8, respectSafeArea: true } }, [
         boxNode({
           id: 'touch-left',
           style: { width: 58, height: 54 },
@@ -444,7 +494,7 @@ async function start() {
       boxNode({
         id: 'touch-jump',
         hidden: !showTouch,
-        style: { anchor: 'bottom-right', width: 92, height: 54, inset: 14, respectSafeArea: true },
+        style: { anchor: 'bottom-right', width: 92, height: 54, inset: narrow || short ? 10 : 14, respectSafeArea: true },
         widget: { type: 'button', label: 'Jump', primary: true, onHold: (active: boolean) => controls.setHold('jump', active) }
       }),
 
@@ -453,28 +503,36 @@ async function start() {
       column({
         id: 'title-card',
         hidden: screen !== 'title',
-        style: { anchor: compact ? 'center' : 'top-left', width: Math.min(w - 32, 430), inset: compact ? 16 : 44, padding: 24, gap: 11, respectSafeArea: true },
+        style: {
+          anchor: compact || short ? 'center' : 'top-left',
+          width: Math.min(w - (compact || short ? 20 : 32), short ? 480 : 430),
+          inset: compact || short ? (short ? 8 : 16) : 44,
+          padding: short ? [10, 16] : compact ? 18 : 24,
+          gap: short ? 5 : 11,
+          overflow: 'scroll',
+          respectSafeArea: true
+        },
         widget: { type: 'panel' }
       }, [
-        row({ id: 'hero-mark', style: { height: 42, gap: 10, align: 'center' } }, [
-          ...(portraitReady ? [boxNode({ id: 'hero-portrait', style: { width: 36, height: 42 }, widget: { type: 'icon', image: portrait, pixelated: true } })] : []),
-          boxNode({ id: 'hero-kicker', style: { grow: 1, height: 22 }, widget: { type: 'text', text: "WAYFARERS' GUILD", size: 12, weight: 800, color: ui.theme.accent, mono: true } })
+        row({ id: 'hero-mark', style: { height: short ? 24 : 42, gap: short ? 8 : 10, align: 'center' } }, [
+          ...(portraitReady ? [boxNode({ id: 'hero-portrait', style: { width: short ? 20 : 36, height: short ? 24 : 42 }, widget: { type: 'icon', image: portrait, pixelated: true } })] : []),
+          boxNode({ id: 'hero-kicker', style: { grow: 1, height: short ? 16 : 22 }, widget: { type: 'text', text: "WAYFARERS' GUILD", size: short ? 11 : 12, weight: 800, color: ui.theme.accent, mono: true } })
         ]),
-        boxNode({ id: 'hero-title', style: { height: 50 }, widget: { type: 'text', text: 'BEACON RUN', size: compact ? 36 : 44, weight: 900 } }),
-        boxNode({ id: 'hero-desc', style: { height: 42 }, widget: { type: 'text', text: 'Join the Wayfarers’ Guild and bring six island beacons back online.', size: 14, color: ui.theme.muted, wrap: true } }),
-        boxNode({ id: 'campaign-progress', style: { height: 20 }, widget: { type: 'text', text: campaignProgress.toUpperCase(), size: 12, weight: 700, color: ui.theme.accent, mono: true } }),
-        boxNode({ id: 'expedition', style: { height: 46 }, widget: { type: 'button', label: expeditionLoading ? 'Joining…' : 'Join expedition', primary: true, disabled: expeditionLoading, onPress: () => { void joinExpedition() } } }),
+        boxNode({ id: 'hero-title', style: { height: short ? 32 : 50 }, widget: { type: 'text', text: 'BEACON RUN', size: short ? 28 : compact ? 36 : 44, weight: 900 } }),
+        boxNode({ id: 'hero-desc', style: { height: short ? 28 : 42 }, widget: { type: 'text', text: 'Join the Wayfarers’ Guild and bring six island beacons back online.', size: short ? 12 : 14, color: ui.theme.muted, wrap: true } }),
+        boxNode({ id: 'campaign-progress', style: { height: short ? 15 : 20 }, widget: { type: 'text', text: campaignProgress.toUpperCase(), size: short ? 11 : 12, weight: 700, color: ui.theme.accent, mono: true } }),
+        boxNode({ id: 'expedition', style: { height: short ? 44 : 46 }, widget: { type: 'button', label: expeditionLoading ? 'Joining…' : 'Join expedition', primary: true, disabled: expeditionLoading, onPress: () => { void joinExpedition() } } }),
         row({ id: 'title-row-2', style: { gap: 8 } }, [
-          boxNode({ id: 'campaign', style: { grow: 1, height: 42 }, widget: { type: 'button', label: campaignLabel, onPress: () => { unlockSound(); enter('campaign', campaignSummary(progress).next ?? ROUTE[0]) } } }),
-          boxNode({ id: 'practice', style: { width: 112, height: 42 }, widget: { type: 'button', label: 'Practice', onPress: () => { unlockSound(); enter('practice', ROUTE[0]) } } })
+          boxNode({ id: 'campaign', style: { grow: 1, height: 44 }, widget: { type: 'button', label: campaignLabel, onPress: () => { unlockSound(); enter('campaign', campaignSummary(progress).next ?? ROUTE[0]) } } }),
+          boxNode({ id: 'practice', style: { width: 112, height: 44 }, widget: { type: 'button', label: 'Practice', onPress: () => { unlockSound(); enter('practice', ROUTE[0]) } } })
         ]),
-        boxNode({ id: 'view-ending', hidden: !summary.complete, style: { height: 40 }, widget: { type: 'button', label: 'View ending', onPress: () => { unlockSound(); showEnding() } } }),
+        boxNode({ id: 'view-ending', hidden: !summary.complete, style: { height: 44 }, widget: { type: 'button', label: 'View ending', onPress: () => { unlockSound(); showEnding() } } }),
         row({ id: 'title-footer', style: { gap: 8 } }, [
-          boxNode({ id: 'sound', style: { grow: 1, height: 38 }, widget: { type: 'button', label: progress.sound ? 'Sound: On' : 'Sound: Off', onPress: () => setSound(!progress.sound) } }),
-          boxNode({ id: 'play-racing', hidden: !isHosted, style: { grow: 1, height: 38 }, widget: { type: 'button', label: 'Play Signal Drift', onPress: () => { location.href = '/racing' } } }),
-          boxNode({ id: 'quit', hidden: !page.platform.canQuit, style: { width: 88, height: 38 }, widget: { type: 'button', label: 'Quit', onPress: () => { void page.platform.quit() } } })
+          boxNode({ id: 'sound', style: { grow: 1, height: 44 }, widget: { type: 'button', label: progress.sound ? 'Sound: On' : 'Sound: Off', onPress: () => setSound(!progress.sound) } }),
+          boxNode({ id: 'play-racing', hidden: !isHosted, style: { grow: 1, height: 44 }, widget: { type: 'button', label: 'Play Signal Drift', onPress: () => { location.href = '/racing' } } }),
+          boxNode({ id: 'quit', hidden: !page.platform.canQuit, style: { width: 88, height: 44 }, widget: { type: 'button', label: 'Quit', onPress: () => { void page.platform.quit() } } })
         ]),
-        boxNode({ id: 'title-guide', style: { height: 18 }, widget: { type: 'text', text: 'Move: A/D or Arrows  ·  Jump: Space  ·  Menu: Esc', size: 11, color: ui.theme.muted, mono: true } })
+        boxNode({ id: 'title-guide', style: { height: short ? 15 : 18 }, widget: { type: 'text', text: titleGuideText, size: 11, color: ui.theme.muted, mono: true } })
       ]),
 
       // Pause / Room menu
@@ -482,15 +540,23 @@ async function start() {
       column({
         id: 'pause-card',
         hidden: screen !== 'pause',
-        style: { anchor: 'center', width: Math.min(w - 32, 420), padding: 22, gap: 10 },
+        style: {
+          anchor: 'center',
+          width: Math.min(w - (compact || short ? 20 : 32), short ? 480 : 420),
+          inset: short ? 8 : 16,
+          padding: short ? [10, 16] : 22,
+          gap: short ? 4 : 10,
+          overflow: 'scroll',
+          respectSafeArea: true
+        },
         widget: { type: 'panel' }
       }, [
-        boxNode({ id: 'menu-status', style: { height: 18 }, widget: { type: 'text', text: (mode === 'expedition' ? 'Expedition menu' : shared() ? 'Room menu' : 'Paused').toUpperCase(), size: 11, weight: 800, color: ui.theme.accent, mono: true } }),
-        boxNode({ id: 'course-heading', style: { height: 34 }, widget: { type: 'text', text: courses[courseId].name, size: 26, weight: 800 } }),
-        boxNode({ id: 'briefing', style: { height: 38 }, widget: { type: 'text', text: courses[courseId].description, size: 13, color: ui.theme.muted, wrap: true } }),
+        boxNode({ id: 'menu-status', style: { height: short ? 14 : 18 }, widget: { type: 'text', text: (mode === 'expedition' ? 'Expedition menu' : shared() ? 'Room menu' : 'Paused').toUpperCase(), size: 11, weight: 800, color: ui.theme.accent, mono: true } }),
+        boxNode({ id: 'course-heading', style: { height: short ? 26 : 34 }, widget: { type: 'text', text: courses[courseId].name, size: short ? 22 : 26, weight: 800 } }),
+        boxNode({ id: 'briefing', style: { height: short ? 24 : 38 }, widget: { type: 'text', text: courses[courseId].description, size: short ? 12 : 13, color: ui.theme.muted, wrap: true } }),
         boxNode({
           id: 'course',
-          style: { height: 42 },
+          style: { height: 44 },
           widget: {
             type: 'select',
             label: 'Course',
@@ -501,18 +567,18 @@ async function start() {
           }
         }),
         row({ id: 'pause-row-1', style: { gap: 8 } }, [
-          boxNode({ id: 'resume', style: { grow: 1, height: 42 }, widget: { type: 'button', label: 'Resume', primary: true, onPress: togglePause } }),
-          boxNode({ id: 'reset', style: { grow: 1, height: 42 }, widget: { type: 'button', label: 'Restart', onPress: restartRun } })
+          boxNode({ id: 'resume', style: { grow: 1, height: 44 }, widget: { type: 'button', label: 'Resume', primary: true, onPress: togglePause } }),
+          boxNode({ id: 'reset', style: { grow: 1, height: 44 }, widget: { type: 'button', label: 'Restart', onPress: restartRun } })
         ]),
         row({ id: 'pause-row-2', style: { gap: 8 } }, [
-          boxNode({ id: 'invite', style: { grow: 1, height: 40 }, widget: { type: 'button', label: code ? 'Copy room link' : 'Invite players', onPress: () => { void copyInvite() } } }),
-          boxNode({ id: 'pause-sound', style: { grow: 1, height: 40 }, widget: { type: 'toggle', label: 'Sound', checked: progress.sound, onToggle: setSound } })
+          boxNode({ id: 'invite', style: { grow: 1, height: 44 }, widget: { type: 'button', label: code ? 'Copy room link' : 'Invite players', onPress: () => { void copyInvite() } } }),
+          boxNode({ id: 'pause-sound', style: { grow: 1, height: 44 }, widget: { type: 'toggle', label: 'Sound', checked: progress.sound, onToggle: setSound } })
         ]),
         row({ id: 'pause-row-3', style: { gap: 8 } }, [
-          boxNode({ id: 'mode', hidden: !shared(), style: { grow: 1, height: 40 }, widget: { type: 'button', label: mode === 'expedition' ? 'Main menu' : 'Solo practice', onPress: () => { if (mode === 'expedition') showTitle(); else enter('practice') } } }),
-          boxNode({ id: 'pause-menu', hidden: mode === 'expedition', style: { grow: 1, height: 40 }, widget: { type: 'button', label: 'Main menu', onPress: showTitle } })
+          boxNode({ id: 'mode', hidden: !shared(), style: { grow: 1, height: 44 }, widget: { type: 'button', label: mode === 'expedition' ? 'Main menu' : 'Solo practice', onPress: () => { if (mode === 'expedition') showTitle(); else enter('practice') } } }),
+          boxNode({ id: 'pause-menu', hidden: mode === 'expedition', style: { grow: 1, height: 44 }, widget: { type: 'button', label: 'Main menu', onPress: showTitle } })
         ]),
-        boxNode({ id: 'pause-guide', style: { height: 18 }, widget: { type: 'text', text: 'Move: A/D or Stick · Jump: Space or A · Menu: Esc or Start', size: 11, color: ui.theme.muted, mono: true, align: 'center' } })
+        boxNode({ id: 'pause-guide', style: { height: short ? 15 : 18 }, widget: { type: 'text', text: pauseGuideText, size: 11, color: ui.theme.muted, mono: true, align: 'center' } })
       ]),
 
       // Journal & Room Standings
@@ -520,28 +586,36 @@ async function start() {
       column({
         id: 'journal-card',
         hidden: screen !== 'journal',
-        style: { anchor: 'center', width: Math.min(w - 32, 460), padding: 22, gap: 10 },
+        style: {
+          anchor: 'center',
+          width: Math.min(w - (compact || short ? 20 : 32), 460),
+          inset: short ? 8 : 16,
+          padding: short ? [12, 16] : 22,
+          gap: short ? 6 : 10,
+          overflow: 'scroll',
+          respectSafeArea: true
+        },
         widget: { type: 'panel' }
       }, [
-        row({ id: 'journal-head', style: { height: 38, align: 'center' } }, [
-          boxNode({ id: 'journal-title', style: { grow: 1, height: 32 }, widget: { type: 'text', text: mode === 'expedition' ? 'Journal' : 'Room standings', size: 24, weight: 800 } }),
-          boxNode({ id: 'journal-close', style: { width: 82, height: 36 }, widget: { type: 'button', label: 'Close', onPress: togglePause } })
+        row({ id: 'journal-head', style: { height: 44, align: 'center' } }, [
+          boxNode({ id: 'journal-title', style: { grow: 1, height: 32 }, widget: { type: 'text', text: mode === 'expedition' ? 'Journal' : 'Room standings', size: short ? 20 : 24, weight: 800 } }),
+          boxNode({ id: 'journal-close', style: { width: 82, height: 44 }, widget: { type: 'button', label: 'Close', onPress: togglePause } })
         ]),
         ...(mode === 'expedition' && character ? [
-          row({ id: 'char-row', style: { height: 46, gap: 10, align: 'center' } }, [
-            ...(portraitReady ? [boxNode({ id: 'char-icon', style: { width: 38, height: 44 }, widget: { type: 'icon', image: portrait, pixelated: true } })] : []),
+          row({ id: 'char-row', style: { height: short ? 40 : 46, gap: 10, align: 'center' } }, [
+            ...(portraitReady ? [boxNode({ id: 'char-icon', style: { width: short ? 32 : 38, height: short ? 38 : 44 }, widget: { type: 'icon', image: portrait, pixelated: true } })] : []),
             column({ id: 'char-info', style: { grow: 1, gap: 2 } }, [
-              boxNode({ id: 'character-name', style: { height: 22 }, widget: { type: 'text', text: character.name, size: 16, weight: 800 } }),
+              boxNode({ id: 'character-name', style: { height: short ? 20 : 22 }, widget: { type: 'text', text: character.name, size: short ? 15 : 16, weight: 800 } }),
               boxNode({ id: 'character-rank', style: { height: 18 }, widget: { type: 'text', text: `Level ${character.level} · ${character.xp} XP`, size: 12, color: ui.theme.accent, mono: true } })
             ])
           ]),
-          boxNode({ id: 'zone-quest', style: { height: 34 }, widget: { type: 'text', text: zoneClear ? `Relay restored · ${expeditionLoot[courseId]} earned` : 'Gather five crystals and reach the relay for 100 XP and a relic.', size: 13, color: ui.theme.muted, wrap: true } }),
-          boxNode({ id: 'guild-quest', style: { height: 34 }, widget: { type: 'text', text: guildClear ? 'Guild contract complete · +60 XP' : 'Guild contract · Reach the relay with another wayfarer.', size: 13, color: ui.theme.muted, wrap: true } }),
-          boxNode({ id: 'relics', style: { height: 22 }, widget: { type: 'text', text: character.cleared.map(id => expeditionLoot[id]).join(' · ') || 'No relics yet', size: 12, color: ui.theme.accent, mono: true } })
+          boxNode({ id: 'zone-quest', style: { height: short ? 28 : 34 }, widget: { type: 'text', text: zoneClear ? `Relay restored · ${expeditionLoot[courseId]} earned` : 'Gather five crystals and reach the relay for 100 XP and a relic.', size: short ? 12 : 13, color: ui.theme.muted, wrap: true } }),
+          boxNode({ id: 'guild-quest', style: { height: short ? 28 : 34 }, widget: { type: 'text', text: guildClear ? 'Guild contract complete · +60 XP' : 'Guild contract · Reach the relay with another wayfarer.', size: short ? 12 : 13, color: ui.theme.muted, wrap: true } }),
+          boxNode({ id: 'relics', style: { height: 20 }, widget: { type: 'text', text: character.cleared.map(id => expeditionLoot[id]).join(' · ') || 'No relics yet', size: 12, color: ui.theme.accent, mono: true } })
         ] : []),
-        boxNode({ id: 'roster-heading', style: { height: 20 }, widget: { type: 'text', text: (mode === 'expedition' ? 'Nearby wayfarers' : 'Room standings').toUpperCase(), size: 11, weight: 800, color: ui.theme.accent, mono: true } }),
+        boxNode({ id: 'roster-heading', style: { height: 18 }, widget: { type: 'text', text: (mode === 'expedition' ? 'Nearby wayfarers' : 'Room standings').toUpperCase(), size: 11, weight: 800, color: ui.theme.accent, mono: true } }),
         ...standingsLines.slice(0, 6).map((line, i) =>
-          boxNode({ id: 'standing-' + i, style: { height: 22 }, widget: { type: 'text', text: `${i + 1}. ${line}`, size: 13, mono: true } })
+          boxNode({ id: 'standing-' + i, style: { height: short ? 20 : 22 }, widget: { type: 'text', text: `${i + 1}. ${line}`, size: 13, mono: true } })
         )
       ]),
 
@@ -550,16 +624,24 @@ async function start() {
       column({
         id: 'finish-card',
         hidden: !finished,
-        style: { anchor: 'center', width: Math.min(w - 32, 410), padding: 24, gap: 10 },
+        style: {
+          anchor: 'center',
+          width: Math.min(w - (compact || short ? 20 : 32), 410),
+          inset: short ? 8 : 16,
+          padding: short ? [14, 18] : 24,
+          gap: short ? 8 : 10,
+          overflow: 'scroll',
+          respectSafeArea: true
+        },
         widget: { type: 'panel' }
       }, [
         boxNode({ id: 'finish-kicker', style: { height: 18 }, widget: { type: 'text', text: 'RELAY RESTORED', size: 12, weight: 800, color: ui.theme.accent, mono: true, align: 'center' } }),
-        boxNode({ id: 'finish-time', style: { height: 34 }, widget: { type: 'text', text: finishTimeText, size: 22, weight: 800, align: 'center' } }),
+        boxNode({ id: 'finish-time', style: { height: short ? 28 : 34 }, widget: { type: 'text', text: finishTimeText, size: short ? 20 : 22, weight: 800, align: 'center' } }),
         boxNode({ id: 'finish-medal', style: { height: 24 }, widget: { type: 'text', text: mode === 'expedition' && character ? (guildClear ? 'Guild contract complete' : 'Stay at the relay for a second wayfarer to finish.') : finishMedalText, size: 14, color: ui.theme.muted, align: 'center' } }),
         spacerNode(0),
         row({ id: 'finish-actions', style: { gap: 8 } }, [
-          boxNode({ id: 'again', style: { grow: 1, height: 42 }, widget: { type: 'button', label: 'Play again', onPress: restartRun } }),
-          boxNode({ id: 'next', style: { grow: 1, height: 42 }, widget: { type: 'button', label: nextLabel, primary: true, onPress: advanceNext } })
+          boxNode({ id: 'again', style: { grow: 1, height: 44 }, widget: { type: 'button', label: 'Play again', onPress: restartRun } }),
+          boxNode({ id: 'next', style: { grow: 1, height: 44 }, widget: { type: 'button', label: nextLabel, primary: true, onPress: advanceNext } })
         ])
       ]),
 
@@ -568,12 +650,21 @@ async function start() {
       column({
         id: 'ending-card',
         hidden: screen !== 'ending',
-        style: { anchor: 'center', width: Math.min(w - 32, 430), padding: 26, gap: 12, align: 'center' },
+        style: {
+          anchor: 'center',
+          width: Math.min(w - (compact || short ? 20 : 32), 430),
+          inset: short ? 8 : 16,
+          padding: short ? [14, 18] : 26,
+          gap: short ? 8 : 12,
+          align: 'center',
+          overflow: 'scroll',
+          respectSafeArea: true
+        },
         widget: { type: 'panel' }
       }, [
-        ...(portraitReady ? [boxNode({ id: 'ending-portrait', style: { width: 48, height: 60 }, widget: { type: 'icon', image: portrait, pixelated: true } })] : []),
-        boxNode({ id: 'ending-title', style: { height: 36, width: Math.min(w - 84, 360) }, widget: { type: 'text', text: 'Signal restored', size: 28, weight: 900, align: 'center' } }),
-        boxNode({ id: 'ending-desc', style: { height: 40, width: Math.min(w - 84, 360) }, widget: { type: 'text', text: 'All six relays are lit. The valley can see its way home.', size: 14, color: ui.theme.muted, align: 'center', wrap: true } }),
+        ...(portraitReady ? [boxNode({ id: 'ending-portrait', style: { width: short ? 36 : 48, height: short ? 44 : 60 }, widget: { type: 'icon', image: portrait, pixelated: true } })] : []),
+        boxNode({ id: 'ending-title', style: { height: short ? 30 : 36, width: Math.min(w - 84, 360) }, widget: { type: 'text', text: 'Signal restored', size: short ? 24 : 28, weight: 900, align: 'center' } }),
+        boxNode({ id: 'ending-desc', style: { height: short ? 32 : 40, width: Math.min(w - 84, 360) }, widget: { type: 'text', text: 'All six relays are lit. The valley can see its way home.', size: short ? 13 : 14, color: ui.theme.muted, align: 'center', wrap: true } }),
         boxNode({ id: 'ending-stats', style: { height: 22, width: Math.min(w - 84, 380) }, widget: { type: 'text', text: endingStats, size: 12, color: ui.theme.accent, mono: true, align: 'center' } }),
         boxNode({ id: 'ending-menu', style: { width: 180, height: 44 }, widget: { type: 'button', label: 'Main menu', primary: true, onPress: showTitle } })
       ]),
@@ -585,7 +676,7 @@ async function start() {
     ])
   }
 
-  const syncUi = (force = false) => ui.sync(w => buildUiTree(w), { force })
+  const syncUi = (force = false) => ui.sync(buildUiTree, { force })
   ui.exposeGlobal({
     renderNow: phase => syncUi(phase === 'after'),
     getState: () => {
@@ -619,6 +710,37 @@ async function start() {
   })
 
   syncUi(true)
+  const viewportAbort = new AbortController()
+  const viewportTimers = new Set<ReturnType<typeof setTimeout>>()
+  const markViewportChanged = () => {
+    renderer.canvas.getBoundingClientRect()
+    ui.invalidate()
+    syncUi(true)
+  }
+  const onOrientationViewportChange = () => {
+    markViewportChanged()
+    for (const delayMs of [120, 350, 600]) {
+      const id = setTimeout(() => {
+        viewportTimers.delete(id)
+        markViewportChanged()
+      }, delayMs)
+      viewportTimers.add(id)
+    }
+  }
+  window.addEventListener('resize', markViewportChanged, { signal: viewportAbort.signal })
+  window.addEventListener('orientationchange', onOrientationViewportChange, { signal: viewportAbort.signal })
+  window.visualViewport?.addEventListener('resize', markViewportChanged, { signal: viewportAbort.signal })
+  const stageResizeObserver = typeof ResizeObserver === 'function'
+    ? new ResizeObserver(() => { markViewportChanged() })
+    : null
+  stageResizeObserver?.observe(renderer.canvas)
+  page.onDispose(() => {
+    viewportAbort.abort()
+    for (const id of viewportTimers) clearTimeout(id)
+    viewportTimers.clear()
+    stageResizeObserver?.disconnect()
+  })
+
   const stop = fixedLoop({
     update(dt) {
       if (screen === 'play' && !room) stepPlayer(player, controls.read(), dt, courses[courseId])

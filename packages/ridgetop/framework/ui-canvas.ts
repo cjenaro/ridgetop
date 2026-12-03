@@ -457,10 +457,100 @@ function isDisabled(widget?: CanvasWidget): boolean {
   return Boolean(widget && isInteractive(widget) && widget.disabled)
 }
 
+export interface ResolvedSafeInsets {
+  readonly top: number
+  readonly right: number
+  readonly bottom: number
+  readonly left: number
+}
+
+function normalizeSafeInset(value: number | undefined): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0
+}
+
+function parseCssInsetPx(raw: string | null | undefined): number {
+  if (!raw) return 0
+  const parsed = Number.parseFloat(raw)
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0
+}
+
+function mergeSafeInsets(base?: SafeInsets, live?: SafeInsets): ResolvedSafeInsets {
+  return {
+    top: Math.max(normalizeSafeInset(base?.top), normalizeSafeInset(live?.top)),
+    right: Math.max(normalizeSafeInset(base?.right), normalizeSafeInset(live?.right)),
+    bottom: Math.max(normalizeSafeInset(base?.bottom), normalizeSafeInset(live?.bottom)),
+    left: Math.max(normalizeSafeInset(base?.left), normalizeSafeInset(live?.left))
+  }
+}
+
+let cachedSafeAreaProbe: HTMLElement | null = null
+
+function getSafeAreaProbe(): HTMLElement | null {
+  const doc = globalThis.document
+  if (!doc || typeof doc.createElement !== 'function') return null
+  const host = doc.body ?? doc.documentElement
+  if (!host || typeof host.appendChild !== 'function') return null
+  if (cachedSafeAreaProbe && cachedSafeAreaProbe.ownerDocument === doc) {
+    if (!cachedSafeAreaProbe.isConnected) host.appendChild(cachedSafeAreaProbe)
+    return cachedSafeAreaProbe
+  }
+  const probe = doc.createElement('div')
+  probe.setAttribute('aria-hidden', 'true')
+  probe.setAttribute('data-ridgetop-safe-area-probe', 'true')
+  probe.style.cssText =
+    'position:fixed;top:0;left:0;width:0;height:0;border:0;margin:0;visibility:hidden;pointer-events:none;overflow:hidden;' +
+    'padding-top:var(--sat, env(safe-area-inset-top, 0px));' +
+    'padding-right:var(--sar, env(safe-area-inset-right, 0px));' +
+    'padding-bottom:var(--sab, env(safe-area-inset-bottom, 0px));' +
+    'padding-left:var(--sal, env(safe-area-inset-left, 0px));'
+  host.appendChild(probe)
+  cachedSafeAreaProbe = probe
+  return probe
+}
+
+/**
+ * Read live device/browser safe-area insets in CSS pixels.
+ * Uses a hidden probe element's computed padding from `var(--sat, env(safe-area-inset-top, 0px))`
+ * so values resolve reliably on Android Chrome/WebView and iOS Safari while honoring `:root`
+ * `--sat`/`--sar`/`--sab`/`--sal` overrides. Safely returns zeros (or `minInsets`) in Node/SSR.
+ */
+export function readSafeAreaInsets(minInsets?: SafeInsets): ResolvedSafeInsets {
+  let live: SafeInsets | undefined
+  const doc = globalThis.document
+  const getStyle = globalThis.getComputedStyle
+  if (doc && typeof getStyle === 'function') {
+    try {
+      const probe = getSafeAreaProbe()
+      if (probe) {
+        const cs = getStyle(probe)
+        live = {
+          top: parseCssInsetPx(cs.paddingTop),
+          right: parseCssInsetPx(cs.paddingRight),
+          bottom: parseCssInsetPx(cs.paddingBottom),
+          left: parseCssInsetPx(cs.paddingLeft)
+        }
+      } else if (doc.documentElement) {
+        const cs = getStyle(doc.documentElement)
+        live = {
+          top: parseCssInsetPx(cs.getPropertyValue('--sat')),
+          right: parseCssInsetPx(cs.getPropertyValue('--sar')),
+          bottom: parseCssInsetPx(cs.getPropertyValue('--sab')),
+          left: parseCssInsetPx(cs.getPropertyValue('--sal'))
+        }
+      }
+    } catch {
+      live = undefined
+    }
+  }
+  return mergeSafeInsets(minInsets, live)
+}
+
 /** Cross-platform Canvas 2D UI runtime (multi-touch, pointer, keyboard, gamepad, HUD underlay, and headless agent API — zero HTML/CSS menus). */
 export function createCanvasUi(canvas: HTMLCanvasElement, options: {
   theme?: UiTheme
   safeArea?: SafeInsets
+  /** Auto-sync live device/browser safe-area insets on init, resize, and orientationchange (merged as max with `safeArea`). Default: true. */
+  autoSafeArea?: boolean
   keyboardEnabled?(): boolean
   onBack?(): void
   underlay?: CanvasUiUnderlay
@@ -471,6 +561,12 @@ export function createCanvasUi(canvas: HTMLCanvasElement, options: {
   const theme = options.theme ?? createUiTheme()
   const controller = new AbortController()
   const signal = { signal: controller.signal }
+  const autoSafeArea = options.autoSafeArea !== false
+  let liveSafeArea: ResolvedSafeInsets = autoSafeArea
+    ? readSafeAreaInsets()
+    : { top: 0, right: 0, bottom: 0, left: 0 }
+  const orientationTimers = new Set<ReturnType<typeof setTimeout>>()
+  let resizeObserver: ResizeObserver | null = null
 
   let rects = new Map<string, LayoutRect>()
   let hitRects = new Map<string, LayoutRect>()
@@ -520,6 +616,66 @@ export function createCanvasUi(canvas: HTMLCanvasElement, options: {
   let padConfirm = false
   let padBack = false
   const globalCleanups = new Set<() => void>()
+
+  function resolvedSafeArea(): ResolvedSafeInsets {
+    return autoSafeArea
+      ? mergeSafeInsets(options.safeArea, liveSafeArea)
+      : mergeSafeInsets(options.safeArea)
+  }
+
+  function refreshSafeArea(): ResolvedSafeInsets {
+    if (autoSafeArea) {
+      const next = readSafeAreaInsets()
+      if (
+        next.top !== liveSafeArea.top ||
+        next.right !== liveSafeArea.right ||
+        next.bottom !== liveSafeArea.bottom ||
+        next.left !== liveSafeArea.left
+      ) {
+        liveSafeArea = next
+        dirty = true
+      }
+    }
+    return resolvedSafeArea()
+  }
+
+  function onViewportChange() {
+    if (disposed) return
+    canvas.getBoundingClientRect?.()
+    refreshSafeArea()
+    dirty = true
+  }
+
+  function onOrientationChange() {
+    onViewportChange()
+    const schedule = globalThis.setTimeout
+    if (typeof schedule !== 'function') return
+    for (const delayMs of [120, 350, 600]) {
+      const id = schedule(() => {
+        onViewportChange()
+      }, delayMs)
+      orientationTimers.add(id)
+    }
+  }
+
+  const win = globalThis.window
+  if (win && typeof win.addEventListener === 'function') {
+    win.addEventListener('resize', onViewportChange, signal)
+    win.addEventListener('orientationchange', onOrientationChange, signal)
+    const vv = win.visualViewport
+    if (vv && typeof vv.addEventListener === 'function') {
+      vv.addEventListener('resize', onViewportChange, signal)
+    }
+  }
+  const ResizeObs = globalThis.ResizeObserver
+  if (typeof ResizeObs === 'function') {
+    try {
+      resizeObserver = new ResizeObs(() => { onViewportChange() })
+      resizeObserver.observe(canvas)
+    } catch {
+      resizeObserver = null
+    }
+  }
 
   interface NodeTransitionEntry {
     readonly id: string
@@ -1618,6 +1774,9 @@ export function createCanvasUi(canvas: HTMLCanvasElement, options: {
     const w = Math.max(1, viewport?.width ?? canvas.clientWidth)
     const h = Math.max(1, viewport?.height ?? canvas.clientHeight)
     const ratio = resolvePixelRatio(viewport?.pixelRatio)
+    if (autoSafeArea && (!hasRendered || w !== viewportW || h !== viewportH)) {
+      refreshSafeArea()
+    }
     viewportW = w
     viewportH = h
     lastRatio = ratio
@@ -1628,7 +1787,7 @@ export function createCanvasUi(canvas: HTMLCanvasElement, options: {
     if (canvas.height !== ph) canvas.height = ph
     nodes = []
     collectNodes(tree, nodes)
-    rects = resolveLayout(tree, { width: w, height: h }, options.safeArea)
+    rects = resolveLayout(tree, { width: w, height: h }, resolvedSafeArea())
     hitRects = new Map<string, LayoutRect>()
     scrollRegions = []
     scrollRegionById = new Map<string, ScrollRegion>()
@@ -1716,6 +1875,9 @@ export function createCanvasUi(canvas: HTMLCanvasElement, options: {
       w !== viewportW || h !== viewportH || ratio !== lastRatio ||
       canvas.width !== pw || canvas.height !== ph
     if (!needsRender) return false
+    if (autoSafeArea && (!hasRendered || w !== viewportW || h !== viewportH)) {
+      refreshSafeArea()
+    }
     render(buildTree(w, h), {
       width: w,
       height: h,
@@ -1796,6 +1958,8 @@ export function createCanvasUi(canvas: HTMLCanvasElement, options: {
     setScroll,
     clearHolds,
     get rects(): ReadonlyMap<string, LayoutRect> { return rects },
+    get safeArea(): ResolvedSafeInsets { return resolvedSafeArea() },
+    refreshSafeArea,
     get dirty() { return dirty },
     get animating() { return hasActiveTransitions },
     focus(id: string | null) { focusedId = id; dirty = true },
@@ -1813,6 +1977,13 @@ export function createCanvasUi(canvas: HTMLCanvasElement, options: {
       canvas.style.cursor = ''
       clearHolds()
       controller.abort()
+      const cancelTimer = globalThis.clearTimeout
+      for (const id of orientationTimers) cancelTimer?.(id)
+      orientationTimers.clear()
+      if (resizeObserver) {
+        resizeObserver.disconnect()
+        resizeObserver = null
+      }
       if (padFrame !== undefined) {
         globalThis.cancelAnimationFrame?.(padFrame)
         padFrame = undefined

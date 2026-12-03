@@ -44,7 +44,8 @@ export type ScreenSession = CrownshardSession
     const regionMeta = WORLD_REGIONS[selected.region]
 
     const outerPad = isCompact ? 8 : 12
-    const topH = shortH ? 38 : 44
+    const isPhoneTouch = vp.isPhone || vp.isTouchPrimary
+    const topH = isPhoneTouch ? 44 : shortH ? 38 : 44
 
     const compactMap = mobile || shortH
     const nodeW = compactMap ? 78 : 118
@@ -183,24 +184,25 @@ export type ScreenSession = CrownshardSession
     const topRightInset = Math.max(outerPad, testingRightInset)
     const tightTopBar = narrowPhone && testingRightInset > 0
     const compactTopBar = mobile || shortH || (w - topRightInset) < 780
-    const focusBtnW = narrowPhone ? 36 : compactTopBar ? 38 : 42
-    const zoomBtnW = shortH ? 34 : 28
-    const zoomPadH = shortH ? 4 : 6
-    const zoomCtrlW = narrowPhone ? 88 : compactTopBar ? (zoomBtnW * 2 + 5 + zoomPadH * 2) : 138
-    const codexBtnW = codexUnlocked ? (tightTopBar ? 62 : narrowPhone ? 78 : compactTopBar ? 92 : 108) : 0
+    const focusBtnW = isPhoneTouch ? 44 : narrowPhone ? 36 : compactTopBar ? 38 : 42
+    const zoomBtnW = isPhoneTouch ? 44 : shortH ? 34 : 28
+    const zoomBtnH = isPhoneTouch ? 44 : shortH ? 32 : 30
+    const zoomPadH = isPhoneTouch ? 3 : shortH ? 4 : 6
+    const zoomCtrlW = narrowPhone ? (zoomBtnW * 2 + 4 + zoomPadH * 2) : compactTopBar ? (zoomBtnW * 2 + 4 + zoomPadH * 2) : 138
+    const codexBtnW = codexUnlocked ? (tightTopBar ? 62 : narrowPhone ? (endlessReady ? 64 : 74) : compactTopBar ? 84 : 108) : 0
     const campBtnW = campUnlocked
       ? (tightTopBar
           ? 60
           : narrowPhone
-            ? 78
+            ? (endlessReady ? 60 : 74)
             : compactTopBar
-              ? (w - topRightInset >= 760 ? 148 : 92)
+              ? (w - topRightInset >= 760 ? 148 : 84)
               : 150)
       : 0
     const endlessBtnW = endlessReady
-      ? (tightTopBar ? 48 : narrowPhone ? 60 : compactTopBar ? 74 : 124)
+      ? (tightTopBar ? 48 : narrowPhone ? 52 : compactTopBar ? 74 : 124)
       : 0
-    const topActionGap = tightTopBar ? 4 : narrowPhone ? 5 : compactTopBar ? 6 : 8
+    const topActionGap = tightTopBar ? 4 : narrowPhone ? 4 : compactTopBar ? 6 : 8
     const wmTopActionsW = (narrowPhone ? 0 : zoomCtrlW + topActionGap)
       + focusBtnW
       + (endlessReady ? endlessBtnW + topActionGap : 0)
@@ -249,7 +251,7 @@ export type ScreenSession = CrownshardSession
       ])
     }
 
-    // World Map Discovery Tip (ridgetop-5hr.2 / 5hr.3)
+    // World Map Guided Tutorial (dims whole screen & spotlights landmarks, inspector, or Camp/Codex)
     const wmTip = checkDiscoveryTipForWorldMap(camp, {
       selectedStageId: selected.id,
       selectedCleared,
@@ -479,9 +481,9 @@ export type ScreenSession = CrownshardSession
         style: {
           anchor: 'top-right',
           width: zoomCtrlW,
-          height: 44,
+          height: zoomBtnH + 6,
           inset: [outerPad, topH + outerPad + 10],
-          padding: [3, 4],
+          padding: [3, zoomPadH],
           gap: 4,
           align: 'center',
           respectSafeArea: true
@@ -494,7 +496,7 @@ export type ScreenSession = CrownshardSession
       }, [
         boxNode({
           id: 'wm-zoom-out',
-          style: { width: 38, height: 38 },
+          style: { width: zoomBtnW, height: zoomBtnH },
           widget: {
             type: 'button', label: 'Zoom Out',
             onPress: () => { zoomDioramaCamera(s.worldMap3DCam, 1 / 1.18); s.uiDirty = true },
@@ -503,7 +505,7 @@ export type ScreenSession = CrownshardSession
         }),
         boxNode({
           id: 'wm-zoom-in',
-          style: { width: 38, height: 38 },
+          style: { width: zoomBtnW, height: zoomBtnH },
           widget: {
             type: 'button', label: 'Zoom In',
             onPress: () => { zoomDioramaCamera(s.worldMap3DCam, 1.18); s.uiDirty = true },
@@ -518,7 +520,7 @@ export type ScreenSession = CrownshardSession
         style: {
           anchor: 'top-right',
           width: wmTopActionsW,
-          height: topH,
+          height: isPhoneTouch && !narrowPhone ? zoomBtnH + 4 : topH,
           inset: [topRightInset, outerPad],
           gap: topActionGap,
           align: 'center',
@@ -527,7 +529,7 @@ export type ScreenSession = CrownshardSession
       }, [
         ...(narrowPhone ? [] : [row({
           id: 'wm-zoom-bar',
-          style: { width: zoomCtrlW, height: topH, padding: shortH ? [3, 4] : [5, 6], gap: 5, align: 'center' },
+          style: { width: zoomCtrlW, height: isPhoneTouch ? zoomBtnH + 4 : topH, padding: isPhoneTouch ? [2, zoomPadH] : shortH ? [3, 4] : [5, 6], gap: isPhoneTouch ? 4 : 5, align: 'center' },
           widget: {
             type: 'panel',
             blocksPointer: true,
@@ -536,7 +538,7 @@ export type ScreenSession = CrownshardSession
         }, [
           boxNode({
             id: 'wm-zoom-out',
-            style: { width: shortH ? 34 : 28, height: shortH ? 32 : 30 },
+            style: { width: zoomBtnW, height: zoomBtnH },
             widget: {
               type: 'button', label: 'Zoom Out',
               onPress: () => { zoomDioramaCamera(s.worldMap3DCam, 1 / 1.18); s.uiDirty = true },
@@ -554,7 +556,7 @@ export type ScreenSession = CrownshardSession
           })]),
           boxNode({
             id: 'wm-zoom-in',
-            style: { width: shortH ? 34 : 28, height: shortH ? 32 : 30 },
+            style: { width: zoomBtnW, height: zoomBtnH },
             widget: {
               type: 'button', label: 'Zoom In',
               onPress: () => { zoomDioramaCamera(s.worldMap3DCam, 1.18); s.uiDirty = true },

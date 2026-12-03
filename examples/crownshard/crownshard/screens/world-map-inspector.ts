@@ -179,6 +179,7 @@ export function buildWorldMapInspector(p: WorldMapInspectorParams) {
       s.worldInspectorTab = 'overview'
     }
 
+    const isPhoneTouch = vp.isPhone || vp.isTouchPrimary
     const narrowPhone = w < 520
     const inspW = mobile ? Math.min(w - 16, 460) : shortH && w < 740 ? 296 : 348
     const extraPanels = (showChallengeControls ? 1 : 0) + (showOakhavenExchange ? 1 : 0)
@@ -186,9 +187,9 @@ export function buildWorldMapInspector(p: WorldMapInspectorParams) {
     const mobileTopBannersBottom = outerPad + topH + 10
       + Math.max(
         (s.resumableBattle ? (isCompact ? 48 : 54) : 0) + (nextReadyMilestone ? (isCompact ? 40 : 44) : 0),
-        narrowPhone ? 44 : 0
+        narrowPhone ? (isPhoneTouch ? 50 : 44) : 0
       )
-    const inspTopInset = topH + outerPad + (shortH ? 8 : 10)
+    const inspTopInset = topH + outerPad + (shortH ? 6 : 10)
     const maxInspH = mobile
       ? Math.max(220, h - mobileTopBannersBottom - 16)
       : Math.max(220, h - inspTopInset - outerPad)
@@ -198,20 +199,27 @@ export function buildWorldMapInspector(p: WorldMapInspectorParams) {
 
     const inspPadV = isCompact ? 16 : 22
     const inspGap = isCompact ? 5 : extraPanels > 0 ? 6 : 7
-    const headH = shortH ? 36 : isCompact ? 40 : 52
+    const closeBtnSize = isPhoneTouch ? 44 : 32
+    const headH = isPhoneTouch ? 44 : shortH ? 36 : isCompact ? 40 : 52
     const metaH = shortH ? 38 : isCompact ? 42 : 48
     const foesH = hideFoesForRoom ? 0 : (showChallengeControls ? 60 : 68)
     const masteryListH = shortH ? 36 : isCompact ? 38 : 62
-    const masteryBtnH = isCompact ? 24 : 26
+    const masteryBtnH = isPhoneTouch ? 44 : isCompact ? 24 : 26
     const masteryH = showMasteryPanel
       ? (selectedChestClaimable ? masteryListH + 4 + masteryBtnH : masteryListH)
       : 0
-    const abyssBarH = selectedIsAbyss && abyssFloorSpec ? (shortH ? 30 : isCompact ? 32 : 36) : 0
-    const challengeH = showChallengeControls ? (isCompact ? 114 : 124) : 0
+    const abyssBarH = selectedIsAbyss && abyssFloorSpec ? (isPhoneTouch ? 44 : shortH ? 30 : isCompact ? 32 : 36) : 0
+    const tierRowH = isPhoneTouch ? 44 : isCompact ? 28 : 34
+    const mutRowH = isPhoneTouch ? 44 : isCompact ? 24 : 25
+    const challengeH = showChallengeControls
+      ? (isPhoneTouch
+          ? (mutatorsAllowed ? 164 : 68)
+          : isCompact ? 114 : 124)
+      : 0
     const exchangeH = showOakhavenExchange ? (isCompact ? 62 : 70) : 0
     const rewardsMinH = shortH ? 52 : isCompact ? 58 : 76
     const hintH = hideHintForRoom ? 0 : 20
-    const deployH = shortH ? 34 : isCompact ? 36 : 42
+    const deployH = isPhoneTouch ? 44 : shortH ? 34 : isCompact ? 36 : 42
 
     const stackedHeights = [
       headH,
@@ -239,15 +247,15 @@ export function buildWorldMapInspector(p: WorldMapInspectorParams) {
           : s.worldInspectorTab
     s.activeWorldInspectorTab = useInspectorTabs ? effectiveInspTab : 'all'
 
-    const inspTabsH = useInspectorTabs ? (isCompact ? 26 : 30) : 0
+    const inspTabsH = useInspectorTabs ? (isPhoneTouch ? 44 : isCompact ? 26 : 30) : 0
     const activeChallengeCount = (activeChallenge.tier !== 'normal' ? 1 : 0) + activeChallenge.mutators.length
     const availableDealsCount = oakhavenOffers.filter(o => !o.purchasedThisCycle).length
 
     const inspH = useInspectorTabs
       ? (mobile
-          ? Math.min(maxInspH, Math.max(316, Math.min(356, Math.round(h * 0.50))))
+          ? Math.min(maxInspH, Math.max(isPhoneTouch ? 384 : 316, Math.min(isPhoneTouch ? 436 : 356, Math.round(h * (isPhoneTouch ? 0.58 : 0.50)))))
           : shortH
-            ? Math.min(maxInspH, 336)
+            ? Math.min(maxInspH, 348)
             : Math.min(maxInspH, 440))
       : mobile
         ? Math.min(maxInspH, Math.max(stackedMinH + 16, Math.round(h * (selectedIsAbyss ? 0.50 : 0.45))))
@@ -576,7 +584,7 @@ export function buildWorldMapInspector(p: WorldMapInspectorParams) {
         }),
         boxNode({
           id: 'wm-insp-close',
-          style: { width: vp.isTouchPrimary ? 40 : 32, height: vp.isTouchPrimary ? 40 : 32 },
+          style: { width: closeBtnSize, height: closeBtnSize },
           widget: {
             type: 'button',
             label: 'Close',
@@ -792,7 +800,9 @@ export function buildWorldMapInspector(p: WorldMapInspectorParams) {
       // Cleared-Stage Heroic / Mythic Difficulty Tier & Tactical Mutator Selector
       ...(showChallengeBody ? [column({
         id: 'wm-st-challenge',
-        style: { height: challengeH, padding: isCompact ? [5, 7] : [6, 8], gap: isCompact ? 4 : 5 },
+        style: shortH && useInspectorTabs && effectiveInspTab === 'challenge'
+          ? { grow: 1, padding: [5, 7], gap: 4, overflow: 'scroll' }
+          : { height: challengeH, padding: isCompact ? [5, 7] : [6, 8], gap: isCompact ? 4 : 5 },
         widget: {
           type: 'panel',
           blocksPointer: true,
@@ -812,9 +822,9 @@ export function buildWorldMapInspector(p: WorldMapInspectorParams) {
         }
       }, [
         spacerNode(isCompact ? 9 : 11),
-        row({ id: 'wm-tier-row', style: { height: isCompact ? 28 : 34, gap: 5 } }, allowedTiers.map(tierId => boxNode({
+        row({ id: 'wm-tier-row', style: { height: tierRowH, gap: 5 } }, allowedTiers.map(tierId => boxNode({
           id: `wm-tier-${tierId}`,
-          style: { grow: 1, height: isCompact ? 28 : 34 },
+          style: { grow: 1, height: tierRowH },
           widget: {
             type: 'button',
             label: `${STAGE_TIER_SPECS[tierId].label} Difficulty`,
@@ -830,9 +840,9 @@ export function buildWorldMapInspector(p: WorldMapInspectorParams) {
           }
         }))),
         ...(mutatorsAllowed ? [
-          row({ id: 'wm-mut-row-1', style: { height: isCompact ? 24 : 25, gap: 4 } }, STAGE_MUTATOR_IDS.slice(0, 3).map(mutId => boxNode({
+          row({ id: 'wm-mut-row-1', style: { height: mutRowH, gap: 4 } }, STAGE_MUTATOR_IDS.slice(0, 3).map(mutId => boxNode({
             id: `wm-mut-${mutId}`,
-            style: { grow: 1, height: isCompact ? 24 : 25 },
+            style: { grow: 1, height: mutRowH },
             widget: {
               type: 'button',
               label: STAGE_MUTATOR_SPECS[mutId].label,
@@ -847,9 +857,9 @@ export function buildWorldMapInspector(p: WorldMapInspectorParams) {
               )
             }
           }))),
-          row({ id: 'wm-mut-row-2', style: { height: isCompact ? 24 : 25, gap: 4 } }, STAGE_MUTATOR_IDS.slice(3).map(mutId => boxNode({
+          row({ id: 'wm-mut-row-2', style: { height: mutRowH, gap: 4 } }, STAGE_MUTATOR_IDS.slice(3).map(mutId => boxNode({
             id: `wm-mut-${mutId}`,
-            style: { grow: 1, height: isCompact ? 24 : 25 },
+            style: { grow: 1, height: mutRowH },
             widget: {
               type: 'button',
               label: STAGE_MUTATOR_SPECS[mutId].label,
@@ -868,7 +878,7 @@ export function buildWorldMapInspector(p: WorldMapInspectorParams) {
       ])] : []),
 
       // Live Challenge Power + Bonus Replay Spoils preview inside Challenge sub-tab
-      ...(useInspectorTabs && effectiveInspTab === 'challenge' ? [boxNode({
+      ...(useInspectorTabs && effectiveInspTab === 'challenge' && !(shortH && maxInspH < 340) ? [boxNode({
         id: 'wm-st-challenge-rewards',
         style: { grow: 1, minHeight: 50 },
         widget: {
@@ -1395,7 +1405,7 @@ export function buildWorldMapInspector(p: WorldMapInspectorParams) {
         isMerchant
           ? boxNode({
               id: 'wm-event-close',
-              style: { height: isCompact ? 30 : 34 },
+              style: { height: isPhoneTouch ? 44 : isCompact ? 30 : 34 },
               widget: {
                 type: 'button',
                 label: 'Back to Stage',
@@ -1408,10 +1418,10 @@ export function buildWorldMapInspector(p: WorldMapInspectorParams) {
                 )
               }
             })
-          : row({ id: 'wm-event-cta-row', style: { height: isCompact ? 36 : 42, gap: 6 } }, [
+          : row({ id: 'wm-event-cta-row', style: { height: deployH, gap: 6 } }, [
               boxNode({
                 id: 'wm-event-close',
-                style: { width: isCompact ? 68 : 80, height: isCompact ? 36 : 42 },
+                style: { width: isCompact ? 68 : 80, height: deployH },
                 widget: {
                   type: 'button',
                   label: 'Stage',
@@ -1426,7 +1436,7 @@ export function buildWorldMapInspector(p: WorldMapInspectorParams) {
               }),
               boxNode({
                 id: 'cs-world-deploy-event',
-                style: { grow: 1, height: isCompact ? 36 : 42 },
+                style: { grow: 1, height: deployH },
                 widget: {
                   type: 'button',
                   label: 'Deploy to Event',

@@ -131,7 +131,7 @@ async function start() {
     keyboardEnabled: () => isMenuOpen(),
     onBack: () => setMenuOpen(false)
   })
-  const syncUi = (force = false) => ui.sync(w => buildUiTree(w), {
+  const syncUi = (force = false) => ui.sync((w, h) => buildUiTree(w, h), {
     width: board.clientWidth,
     height: board.clientHeight,
     force
@@ -242,33 +242,55 @@ async function start() {
     atlas.draw(columnIndex, 0, point, options)
   }
 
-  function buildUiTree(w: number) {
+  function buildUiTree(w: number, h: number) {
+    const narrow = w < 540
     const compact = w < 620
+    const short = h <= 450
     const statusText = errorBanner || (won ? game.victory : remaining.size ? game.objective : game.returnToGoal)
     const collected = `${pickups.length - remaining.size} / ${pickups.length}`
     const modalOpen = isMenuOpen()
 
+    const scoreCard = row({ id: 'score-card', style: { height: 44, padding: [4, narrow ? 10 : 12, 4, 6], gap: narrow ? 6 : 8, align: 'center' }, widget: { type: 'panel' } }, [
+      boxNode({ id: 'pickup-icon', style: { width: 32, height: 32 }, widget: { type: 'icon', image: icon } }),
+      boxNode({ id: 'pickup-count', style: { width: narrow ? 48 : 54, height: 24 }, widget: { type: 'text', text: collected, size: 15, weight: 800, mono: true } })
+    ])
+    const titleCard = column({
+      id: 'title-card',
+      style: { ...(narrow ? {} : { grow: 1 }), height: narrow ? 36 : 44, padding: [4, 12], justify: 'center' },
+      widget: { type: 'panel' }
+    }, [
+      boxNode({
+        id: 'game-title',
+        style: { height: 20 },
+        widget: { type: 'text', text: compact && !narrow ? game.title : `${game.title} — ${statusText}`, size: narrow ? 13 : 14, weight: 700 }
+      })
+    ])
+    const viewToggle = boxNode({
+      id: 'hud-view-toggle',
+      style: { ...(narrow ? { grow: 1 } : { width: compact || w < 720 ? 88 : 128 }), height: 44 },
+      widget: { type: 'toggle', label: compact || w < 720 ? '2D' : '2D Sprites', checked: spriteView, disabled: modalOpen, onToggle: toggleViewMode }
+    })
+    const menuBtn = boxNode({
+      id: 'menu-btn',
+      style: { width: narrow ? 74 : 78, height: 44 },
+      widget: { type: 'button', label: 'Menu', disabled: modalOpen, onPress: () => setMenuOpen(!menuOpen) }
+    })
+
+    const hudBar = narrow
+      ? column({ id: 'hud-bar', style: { anchor: 'top', width: Math.min(w - 16, 960), inset: 8, gap: 6, respectSafeArea: true } }, [
+          row({ id: 'hud-top-row', style: { gap: 8, align: 'center' } }, [scoreCard, viewToggle, menuBtn]),
+          titleCard
+        ])
+      : row({ id: 'hud-bar', style: { anchor: 'top', width: Math.min(w - 24, 960), inset: short ? 8 : 12, gap: compact ? 8 : 10, align: 'center', respectSafeArea: true } }, [
+          scoreCard,
+          titleCard,
+          viewToggle,
+          menuBtn
+        ])
+
     return overlay({ id: 'root', style: { anchor: 'fill' } }, [
-      // Top HUD bar (title, objective, score badge, view toggle, menu)
-      row({ id: 'hud-bar', style: { anchor: 'top', width: Math.min(w - 24, 960), inset: 12, gap: 10, align: 'center', respectSafeArea: true } }, [
-        row({ id: 'score-card', style: { height: 44, padding: [4, 12, 4, 6], gap: 8, align: 'center' }, widget: { type: 'panel' } }, [
-          boxNode({ id: 'pickup-icon', style: { width: 32, height: 32 }, widget: { type: 'icon', image: icon } }),
-          boxNode({ id: 'pickup-count', style: { width: 54, height: 24 }, widget: { type: 'text', text: collected, size: 15, weight: 800, mono: true } })
-        ]),
-        column({ id: 'title-card', style: { grow: 1, height: 44, padding: [4, 12], justify: 'center' }, widget: { type: 'panel' } }, [
-          boxNode({ id: 'game-title', style: { height: 20 }, widget: { type: 'text', text: compact ? game.title : `${game.title} — ${statusText}`, size: 14, weight: 700 } })
-        ]),
-        boxNode({
-          id: 'hud-view-toggle',
-          style: { width: compact ? 88 : 128, height: 44 },
-          widget: { type: 'toggle', label: compact ? '2D' : '2D Sprites', checked: spriteView, disabled: modalOpen, onToggle: toggleViewMode }
-        }),
-        boxNode({
-          id: 'menu-btn',
-          style: { width: 78, height: 44 },
-          widget: { type: 'button', label: 'Menu', disabled: modalOpen, onPress: () => setMenuOpen(!menuOpen) }
-        })
-      ]),
+      // Top HUD bar (stacks title card into second row on narrow portrait phones)
+      hudBar,
 
       // Touch / pointer D-pad (hidden when menu modal is open)
       column({ id: 'dpad', hidden: modalOpen, style: { anchor: 'bottom-right', inset: 14, gap: 6, align: 'center', respectSafeArea: true } }, [
@@ -285,45 +307,53 @@ async function start() {
       column({
         id: 'modal-card',
         hidden: !modalOpen,
-        style: { anchor: 'center', width: Math.min(w - 32, 340), padding: 20, gap: 10 },
+        style: {
+          anchor: 'center',
+          width: Math.min(w - 24, 340),
+          inset: 8,
+          padding: short ? 14 : 20,
+          gap: short ? 8 : 10,
+          respectSafeArea: true,
+          overflow: 'scroll'
+        },
         widget: { type: 'panel' }
       }, [
-        boxNode({ id: 'modal-heading', style: { height: 32 }, widget: { type: 'text', text: won ? game.victory : game.title, size: 22, weight: 800, align: 'center' } }),
+        boxNode({ id: 'modal-heading', style: { height: short ? 28 : 32 }, widget: { type: 'text', text: won ? game.victory : game.title, size: short ? 20 : 22, weight: 800, align: 'center' } }),
         boxNode({ id: 'modal-sub', style: { height: 22 }, widget: { type: 'text', text: won ? `Collected ${collected}` : statusText, size: 13, color: ui.theme.muted, align: 'center' } }),
-        spacerNode(0),
+        ...(short ? [] : [spacerNode(0)]),
         boxNode({
           id: 'resume-btn',
           hidden: won,
-          style: { height: 42 },
+          style: { height: 44 },
           widget: { type: 'button', label: 'Resume', primary: true, onPress: () => setMenuOpen(false) }
         }),
         ...(won ? [
           boxNode({
             id: 'restart-btn',
-            style: { height: 42 },
+            style: { height: 44 },
             widget: { type: 'button', label: 'Play Again', primary: true, onPress: () => { setMenuOpen(false); restart() } }
           }),
           boxNode({
             id: 'modal-view-toggle',
-            style: { height: 40 },
+            style: { height: 44 },
             widget: { type: 'toggle', label: '2D Sprites', checked: spriteView, onToggle: toggleViewMode }
           })
         ] : [
           boxNode({
             id: 'modal-view-toggle',
-            style: { height: 40 },
+            style: { height: 44 },
             widget: { type: 'toggle', label: '2D Sprites', checked: spriteView, onToggle: toggleViewMode }
           }),
           boxNode({
             id: 'restart-btn',
-            style: { height: 42 },
+            style: { height: 44 },
             widget: { type: 'button', label: 'Restart', primary: false, onPress: () => { setMenuOpen(false); restart() } }
           })
         ]),
         boxNode({
           id: 'quit-btn',
           hidden: !platform.canQuit,
-          style: { height: 40 },
+          style: { height: 44 },
           widget: { type: 'button', label: 'Quit', onPress: () => { void platform.quit() } }
         })
       ])

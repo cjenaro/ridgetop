@@ -1,5 +1,5 @@
 import { bindActionControls, createGamePage, createLowPolyRenderer, fixedLoop } from 'ridgetop'
-import { boxNode, column, createCanvasUi, createUiTheme, overlay, row } from 'ridgetop/ui'
+import { boxNode, column, createCanvasUi, createUiTheme, overlay, row, spacerNode } from 'ridgetop/ui'
 import { createRaceAudio } from './audio.ts'
 import { createRace, recover, standings, stepRace } from './race.ts'
 import { createRaceScene } from './scene.ts'
@@ -20,6 +20,34 @@ function time(seconds: number) {
   const cs = Math.floor(seconds * 100)
   const tail = String(cs % 6000).padStart(4, '0')
   return Math.floor(cs / 6000) + ':' + tail.slice(0, 2) + '.' + tail.slice(2)
+}
+
+function readSafeInsets(source: unknown) {
+  if (source && typeof source === 'object' && 'safeArea' in source) {
+    const s = (source as { safeArea?: { top?: number; right?: number; bottom?: number; left?: number } }).safeArea
+    if (s) {
+      return {
+        top: Math.max(12, s.top ?? 0),
+        right: Math.max(12, s.right ?? 0),
+        bottom: Math.max(12, s.bottom ?? 0),
+        left: Math.max(12, s.left ?? 0)
+      }
+    }
+  }
+  if (typeof document === 'undefined' || !document.documentElement) {
+    return { top: 12, right: 12, bottom: 12, left: 12 }
+  }
+  const style = getComputedStyle(document.documentElement)
+  const parse = (prop: string) => {
+    const v = parseFloat(style.getPropertyValue(prop))
+    return Number.isFinite(v) && v > 0 ? v : 0
+  }
+  return {
+    top: Math.max(12, parse('--sat')),
+    right: Math.max(12, parse('--sar')),
+    bottom: Math.max(12, parse('--sab')),
+    left: Math.max(12, parse('--sal'))
+  }
 }
 
 async function start() {
@@ -174,6 +202,10 @@ async function start() {
 
   function buildUiTree(w: number, h: number) {
     const compact = w < 620
+    const narrow = w < 460
+    const short = h < 480
+    const touch = page.touch.matches
+    const stackRightDeck = w < 460
     const circuit = circuits[selected]
     const status = leadingEvent(progress)
     const racing = screen === 'racing'
@@ -185,7 +217,7 @@ async function start() {
     const results = screen === 'results'
     const qualified = Boolean(results && result?.qualified)
     const showOverlay = home || events || paused || results
-    const showTouch = racing && page.touch.matches
+    const showTouch = racing && touch
     const g = garage.view()
 
     const overlayKicker = home ? (status < 0 ? 'CHAMPIONSHIP WON' : 'CHAMPIONSHIP')
@@ -199,30 +231,64 @@ async function start() {
         ? `${resultLabel[result.place]} place · ${time(result.seconds)} · +${result.payout} credits. ` +
           (qualified ? (selected < circuits.length - 1 ? `${circuits[selected + 1].name} unlocked.` : 'Championship won.') : `Finish ${resultLabel[circuit.qualify]} or better to qualify.`)
         : ''
+    const guideText = touch
+      ? 'Steer: ← / →  ·  Drive: Go / Brake / Drift  ·  Pulse / Snare'
+      : short
+        ? 'W/S Gas/Brake · A/D Steer · Space Drift · J/K Weapons · R Recover · Esc Pause'
+        : 'W/S Gas & Brake  ·  A/D Steer  ·  Space Drift\nJ Pulse  ·  K Snare  ·  R Recover  ·  Esc Pause'
+    const eventButton = (ev: (typeof circuits)[number], index: number, grid: boolean) => {
+      const rec = progress.records[ev.id]
+      const open = unlocked(progress, index)
+      const sub = `${ev.laps} laps · Top ${ev.qualify}` + (rec ? ` · Best ${resultLabel[rec.place]} (${time(rec.seconds)})` : '')
+      return boxNode({
+        id: 'event-' + ev.id,
+        style: grid ? { grow: 1, height: 48 } : { height: 50 },
+        widget: {
+          type: 'button',
+          label: open ? `${ev.name} — Race` : `${ev.name} (Locked)`,
+          subtitle: sub,
+          disabled: !open,
+          onPress: () => startRace(index)
+        }
+      })
+    }
+    const eventNodes = !events ? [] : short && w >= 520
+      ? [0, 2].map(pair => row({ id: 'event-row-' + pair, style: { gap: 8 } },
+          circuits.slice(pair, pair + 2).map((ev, offset) => eventButton(ev, pair + offset, true))
+        ))
+      : circuits.map((ev, index) => eventButton(ev, index, false))
 
     return overlay({ id: 'root', style: { anchor: 'fill' } }, [
       // In-race top-right controls
-      row({ id: 'race-actions', hidden: !racing, style: { anchor: 'top-right', inset: 14, gap: 8, respectSafeArea: true } }, [
-        boxNode({ id: 'race-recover', style: { width: 88, height: 40 }, widget: { type: 'button', label: 'Recover', onPress: () => { if (!countdown) recover(race.drivers[0], race.circuit) } } }),
-        boxNode({ id: 'race-pause', style: { width: 78, height: 40 }, widget: { type: 'button', label: 'Pause', onPress: togglePause } })
+      row({ id: 'race-actions', hidden: !racing, style: { anchor: 'top-right', inset: narrow || short ? 8 : 14, gap: narrow ? 6 : 8, respectSafeArea: true } }, [
+        boxNode({ id: 'race-recover', style: { width: narrow ? 74 : 88, height: 44 }, widget: { type: 'button', label: 'Recover', onPress: () => { if (!countdown) recover(race.drivers[0], race.circuit) } } }),
+        boxNode({ id: 'race-pause', style: { width: narrow ? 66 : 78, height: 44 }, widget: { type: 'button', label: 'Pause', onPress: togglePause } })
       ]),
 
       // Multi-touch driving controls (only on touch devices during racing)
-      column({ id: 'touch-left-deck', hidden: !showTouch, style: { anchor: 'bottom-left', inset: 12, gap: 8, respectSafeArea: true } }, [
-        row({ id: 'touch-weapons', style: { gap: 8 } }, [
-          boxNode({ id: 'touch-pulse', style: { width: 66, height: 46 }, widget: { type: 'button', label: 'Pulse', onHold: (on: boolean) => controls.setHold('pulse', on) } }),
-          boxNode({ id: 'touch-snare', style: { width: 66, height: 46 }, widget: { type: 'button', label: 'Snare', onHold: (on: boolean) => controls.setHold('snare', on) } })
+      column({ id: 'touch-left-deck', hidden: !showTouch, style: { anchor: 'bottom-left', inset: narrow || short ? 8 : 12, gap: narrow || short ? 6 : 8, respectSafeArea: true } }, [
+        row({ id: 'touch-weapons', style: { gap: narrow || short ? 6 : 8 } }, [
+          boxNode({ id: 'touch-pulse', style: { width: narrow ? 64 : 66, height: short ? 44 : 46 }, widget: { type: 'button', label: 'Pulse', onHold: (on: boolean) => controls.setHold('pulse', on) } }),
+          boxNode({ id: 'touch-snare', style: { width: narrow ? 64 : 66, height: short ? 44 : 46 }, widget: { type: 'button', label: 'Snare', onHold: (on: boolean) => controls.setHold('snare', on) } })
         ]),
-        row({ id: 'touch-steer', style: { gap: 8 } }, [
-          boxNode({ id: 'touch-left', style: { width: 66, height: 54 }, widget: { type: 'button', label: '←', onHold: (on: boolean) => controls.setHold('left', on) } }),
-          boxNode({ id: 'touch-right', style: { width: 66, height: 54 }, widget: { type: 'button', label: '→', onHold: (on: boolean) => controls.setHold('right', on) } })
+        row({ id: 'touch-steer', style: { gap: narrow || short ? 6 : 8 } }, [
+          boxNode({ id: 'touch-left', style: { width: narrow ? 64 : 66, height: short ? 48 : 54 }, widget: { type: 'button', label: '←', onHold: (on: boolean) => controls.setHold('left', on) } }),
+          boxNode({ id: 'touch-right', style: { width: narrow ? 64 : 66, height: short ? 48 : 54 }, widget: { type: 'button', label: '→', onHold: (on: boolean) => controls.setHold('right', on) } })
         ])
       ]),
-      row({ id: 'touch-right-deck', hidden: !showTouch, style: { anchor: 'bottom-right', inset: 12, gap: 8, respectSafeArea: true } }, [
-        boxNode({ id: 'touch-drift', style: { width: 62, height: 54 }, widget: { type: 'button', label: 'Drift', onHold: (on: boolean) => controls.setHold('drift', on) } }),
-        boxNode({ id: 'touch-brake', style: { width: 62, height: 54 }, widget: { type: 'button', label: 'Brake', onHold: (on: boolean) => controls.setHold('brake', on) } }),
-        boxNode({ id: 'touch-throttle', style: { width: 66, height: 54 }, widget: { type: 'button', label: 'Go', primary: true, onHold: (on: boolean) => controls.setHold('throttle', on) } })
-      ]),
+      stackRightDeck
+        ? column({ id: 'touch-right-deck', hidden: !showTouch, style: { anchor: 'bottom-right', inset: 8, gap: 6, align: 'end', respectSafeArea: true } }, [
+            boxNode({ id: 'touch-drift', style: { width: 134, height: 46 }, widget: { type: 'button', label: 'Drift', onHold: (on: boolean) => controls.setHold('drift', on) } }),
+            row({ id: 'touch-drive', style: { gap: 6 } }, [
+              boxNode({ id: 'touch-brake', style: { width: 64, height: 54 }, widget: { type: 'button', label: 'Brake', onHold: (on: boolean) => controls.setHold('brake', on) } }),
+              boxNode({ id: 'touch-throttle', style: { width: 64, height: 54 }, widget: { type: 'button', label: 'Go', primary: true, onHold: (on: boolean) => controls.setHold('throttle', on) } })
+            ])
+          ])
+        : row({ id: 'touch-right-deck', hidden: !showTouch, style: { anchor: 'bottom-right', inset: short ? 8 : 12, gap: short ? 6 : 8, respectSafeArea: true } }, [
+            boxNode({ id: 'touch-drift', style: { width: 62, height: short ? 48 : 54 }, widget: { type: 'button', label: 'Drift', onHold: (on: boolean) => controls.setHold('drift', on) } }),
+            boxNode({ id: 'touch-brake', style: { width: 62, height: short ? 48 : 54 }, widget: { type: 'button', label: 'Brake', onHold: (on: boolean) => controls.setHold('brake', on) } }),
+            boxNode({ id: 'touch-throttle', style: { width: 66, height: short ? 48 : 54 }, widget: { type: 'button', label: 'Go', primary: true, onHold: (on: boolean) => controls.setHold('throttle', on) } })
+          ]),
 
       // Home / Events / Paused / Results overlay
       boxNode({ id: 'overlay-scrim', hidden: !showOverlay, style: { anchor: 'fill' }, widget: { type: 'panel', scrim: true, fill: home ? '#140f1224' : '#120e0ec4' } }),
@@ -230,36 +296,22 @@ async function start() {
         id: 'race-overlay-card',
         hidden: !showOverlay,
         style: {
-          anchor: home && !compact ? 'top-left' : 'center',
-          width: Math.min(w - 32, events ? 520 : 440),
-          inset: home && !compact ? 44 : 16,
-          padding: 24,
-          gap: 10,
+          anchor: home && !compact && !short ? 'top-left' : 'center',
+          width: Math.min(w - (compact || short ? 20 : 32), events ? (short ? 540 : 520) : (short ? 500 : 440)),
+          inset: home && !compact && !short ? 44 : (short ? 8 : 16),
+          padding: short ? [12, 16] : compact ? 18 : 24,
+          gap: short ? 6 : 10,
+          overflow: 'scroll',
           respectSafeArea: true
         },
         widget: { type: 'panel' }
       }, [
-        boxNode({ id: 'race-overlay-kicker', style: { height: 18 }, widget: { type: 'text', text: overlayKicker, size: 12, weight: 800, color: ui.theme.accent, mono: true } }),
-        boxNode({ id: 'race-overlay-title', style: { height: 46 }, widget: { type: 'text', text: overlayTitleText().toUpperCase(), size: compact ? 30 : 38, weight: 900 } }),
-        boxNode({ id: 'race-overlay-description', style: { height: 44 }, widget: { type: 'text', text: overlayDesc, size: 13, color: ui.theme.muted, wrap: true } }),
-        boxNode({ id: 'race-purse', hidden: !(home || results), style: { height: 20 }, widget: { type: 'text', text: `${progress.credits} CREDITS`, size: 13, weight: 800, color: '#8df5d5', mono: true } }),
+        boxNode({ id: 'race-overlay-kicker', style: { height: short ? 14 : 18 }, widget: { type: 'text', text: overlayKicker, size: short ? 11 : 12, weight: 800, color: ui.theme.accent, mono: true } }),
+        boxNode({ id: 'race-overlay-title', style: { height: short ? 30 : 46 }, widget: { type: 'text', text: overlayTitleText().toUpperCase(), size: short ? 24 : compact ? 30 : 38, weight: 900 } }),
+        boxNode({ id: 'race-overlay-description', style: { height: short ? (events ? 18 : 28) : 44 }, widget: { type: 'text', text: overlayDesc, size: short ? 12 : 13, color: ui.theme.muted, wrap: true } }),
+        boxNode({ id: 'race-purse', hidden: !(home || results), style: { height: short ? 16 : 20 }, widget: { type: 'text', text: `${progress.credits} CREDITS`, size: short ? 12 : 13, weight: 800, color: '#8df5d5', mono: true } }),
 
-        ...(events ? circuits.map((ev, index) => {
-          const rec = progress.records[ev.id]
-          const open = unlocked(progress, index)
-          const sub = `${ev.laps} laps · Top ${ev.qualify}` + (rec ? ` · Best ${resultLabel[rec.place]} (${time(rec.seconds)})` : '')
-          return boxNode({
-            id: 'event-' + ev.id,
-            style: { height: 50 },
-            widget: {
-              type: 'button',
-              label: open ? `${ev.name} — Race` : `${ev.name} (Locked)`,
-              subtitle: sub,
-              disabled: !open,
-              onPress: () => startRace(index)
-            }
-          })
-        }) : []),
+        ...eventNodes,
 
         boxNode({
           id: 'race-next',
@@ -279,15 +331,15 @@ async function start() {
           }
         }),
         row({ id: 'race-nav-row', style: { gap: 8 } }, [
-          boxNode({ id: 'race-events', hidden: !(home || results), style: { grow: 1, height: 40 }, widget: { type: 'button', label: 'Events', onPress: () => setScreen('events') } }),
-          boxNode({ id: 'race-garage', hidden: !(home || events || results), style: { grow: 1, height: 40 }, widget: { type: 'button', label: 'Garage', onPress: openGarage } }),
-          boxNode({ id: 'race-restart', hidden: !paused, style: { grow: 1, height: 40 }, widget: { type: 'button', label: 'Restart race', onPress: () => startRace() } }),
-          boxNode({ id: 'race-home', hidden: !(!home && !racing), style: { grow: 1, height: 40 }, widget: { type: 'button', label: 'Main menu', onPress: goHome } })
+          boxNode({ id: 'race-events', hidden: !(home || results), style: { grow: 1, height: 44 }, widget: { type: 'button', label: 'Events', onPress: () => setScreen('events') } }),
+          boxNode({ id: 'race-garage', hidden: !(home || events || results), style: { grow: 1, height: 44 }, widget: { type: 'button', label: 'Garage', onPress: openGarage } }),
+          boxNode({ id: 'race-restart', hidden: !paused, style: { grow: 1, height: 44 }, widget: { type: 'button', label: 'Restart race', onPress: () => startRace() } }),
+          boxNode({ id: 'race-home', hidden: !(!home && !racing), style: { grow: 1, height: 44 }, widget: { type: 'button', label: 'Main menu', onPress: goHome } })
         ]),
         row({ id: 'race-home-footer', hidden: !home, style: { gap: 8 } }, [
-          boxNode({ id: 'race-saves', style: { grow: 1, height: 38 }, widget: { type: 'button', label: 'Save backup', onPress: () => setScreen('saves') } }),
-          boxNode({ id: 'race-beacon', hidden: !isHosted, style: { grow: 1, height: 38 }, widget: { type: 'button', label: 'Play Beacon Run', onPress: () => { location.href = '/' } } }),
-          boxNode({ id: 'race-quit', hidden: !page.platform.canQuit, style: { width: 88, height: 38 }, widget: { type: 'button', label: 'Quit', onPress: () => { void page.platform.quit() } } })
+          boxNode({ id: 'race-saves', style: { grow: 1, height: 44 }, widget: { type: 'button', label: 'Save backup', onPress: () => setScreen('saves') } }),
+          boxNode({ id: 'race-beacon', hidden: !isHosted, style: { grow: 1, height: 44 }, widget: { type: 'button', label: 'Play Beacon Run', onPress: () => { location.href = '/' } } }),
+          boxNode({ id: 'race-quit', hidden: !page.platform.canQuit, style: { width: 88, height: 44 }, widget: { type: 'button', label: 'Quit', onPress: () => { void page.platform.quit() } } })
         ]),
         boxNode({
           id: 'race-save-warning',
@@ -298,8 +350,8 @@ async function start() {
         boxNode({
           id: 'race-guide',
           hidden: !(home || paused),
-          style: { height: 34 },
-          widget: { type: 'text', text: 'W/S Gas & Brake  ·  A/D Steer  ·  Space Drift\nJ Pulse  ·  K Snare  ·  R Recover  ·  Esc Pause', size: 11, color: ui.theme.muted, mono: true, wrap: true }
+          style: { height: short ? 16 : 34 },
+          widget: { type: 'text', text: guideText, size: 11, color: ui.theme.muted, mono: true, wrap: true }
         })
       ]),
 
@@ -308,67 +360,72 @@ async function start() {
       column({
         id: 'saves-card',
         hidden: !inSaves,
-        style: { anchor: 'center', width: Math.min(w - 32, 430), padding: 24, gap: 10 },
+        style: { anchor: 'center', width: Math.min(w - (compact || short ? 20 : 32), 430), inset: short ? 8 : 16, padding: short ? [14, 16] : 24, gap: short ? 8 : 10, overflow: 'scroll', respectSafeArea: true },
         widget: { type: 'panel' }
       }, [
         boxNode({ id: 'saves-kicker', style: { height: 18 }, widget: { type: 'text', text: 'PORTABLE CHAMPIONSHIP', size: 11, weight: 800, color: ui.theme.accent, mono: true } }),
-        boxNode({ id: 'saves-title', style: { height: 34 }, widget: { type: 'text', text: 'Save backup', size: 26, weight: 800 } }),
+        boxNode({ id: 'saves-title', style: { height: short ? 28 : 34 }, widget: { type: 'text', text: 'Save backup', size: short ? 22 : 26, weight: 800 } }),
         row({ id: 'saves-buttons', style: { gap: 8 } }, [
-          boxNode({ id: 'race-save-export', style: { grow: 1, height: 42 }, widget: { type: 'button', label: 'Download backup', onPress: () => saves.exportBackup() } }),
-          boxNode({ id: 'race-save-import', style: { grow: 1, height: 42 }, widget: { type: 'button', label: 'Choose backup…', onPress: () => saves.chooseFile() } })
+          boxNode({ id: 'race-save-export', style: { grow: 1, height: 44 }, widget: { type: 'button', label: 'Download backup', onPress: () => saves.exportBackup() } }),
+          boxNode({ id: 'race-save-import', style: { grow: 1, height: 44 }, widget: { type: 'button', label: 'Choose backup…', onPress: () => saves.chooseFile() } })
         ]),
         boxNode({ id: 'race-save-status', hidden: !saves.status, style: { height: 38 }, widget: { type: 'text', text: saves.status, size: 13, color: '#8df5d5', wrap: true } }),
         boxNode({ id: 'race-save-restore', hidden: !saves.hasCandidate, style: { height: 44 }, widget: { type: 'button', label: 'Replace current progress', primary: true, onPress: () => saves.applyRestore() } }),
-        boxNode({ id: 'saves-back', style: { height: 40 }, widget: { type: 'button', label: 'Back', onPress: goHome } })
+        boxNode({ id: 'saves-back', style: { height: 44 }, widget: { type: 'button', label: 'Back', onPress: goHome } })
       ]),
 
       // Live 3D Garage overlay (3D rally car renders directly on #race-stage behind!)
       row({
         id: 'garage-header',
         hidden: !inGarage,
-        style: { anchor: 'top', width: Math.min(w - 24, 960), height: 54, inset: 14, padding: [6, 14], gap: 12, align: 'center', respectSafeArea: true },
+        style: { anchor: 'top', width: Math.min(w - (compact ? 16 : 24), 960), height: short ? 54 : 56, inset: compact || short ? 8 : 14, padding: compact ? [6, 10] : [6, 14], gap: compact ? 8 : 12, align: 'center', respectSafeArea: true },
         widget: { type: 'panel' }
       }, [
-        boxNode({ id: 'garage-heading', style: { grow: 1, height: 28 }, widget: { type: 'text', text: 'SIGNAL DRIFT · GARAGE', size: 18, weight: 900 } }),
-        boxNode({ id: 'garage-credits', style: { width: 130, height: 24 }, widget: { type: 'text', text: `${g.creditsText} CR`, size: 16, weight: 800, color: '#8df5d5', mono: true, align: 'right' } }),
-        boxNode({ id: 'garage-back', style: { width: 82, height: 38 }, widget: { type: 'button', label: 'Back', onPress: leaveGarage } })
+        boxNode({ id: 'garage-heading', style: { grow: 1, height: 26 }, widget: { type: 'text', text: compact ? 'GARAGE' : 'SIGNAL DRIFT · GARAGE', size: compact ? 16 : 18, weight: 900 } }),
+        boxNode({ id: 'garage-credits', style: { width: compact ? 86 : 130, height: 24 }, widget: { type: 'text', text: `${g.creditsText} CR`, size: compact ? 14 : 16, weight: 800, color: '#8df5d5', mono: true, align: 'right' } }),
+        boxNode({ id: 'garage-back', style: { width: compact ? 74 : 82, height: 44 }, widget: { type: 'button', label: 'Back', onPress: leaveGarage } })
       ]),
-      column({
-        id: 'garage-parts',
+      row({
+        id: 'garage-dock',
         hidden: !inGarage,
-        style: { anchor: compact ? 'bottom-left' : 'bottom-left', width: compact ? Math.floor((w - 30) / 2) : 250, inset: 14, gap: 8, respectSafeArea: true }
-      }, g.tiles.map(tile => boxNode({
-        id: 'upgrade-' + tile.id,
-        style: { height: h < 540 ? 48 : 56 },
-        widget: {
-          type: 'button',
-          label: tile.name,
-          subtitle: tile.costLabel,
-          icon: tile.icon,
-          selected: tile.selected,
-          pips: { filled: tile.fitted, total: tile.total },
-          onPress: () => { garage.select(tile.id); ui.invalidate() }
-        }
-      }))),
-      column({
-        id: 'garage-inspector',
-        hidden: !inGarage,
-        style: { anchor: 'bottom-right', width: compact ? Math.floor((w - 30) / 2) : 320, inset: 14, padding: 16, gap: 8, respectSafeArea: true },
-        widget: { type: 'panel' }
+        style: { anchor: 'bottom', width: Math.min(w - (compact || short ? 16 : 28), 960), inset: compact || short ? 8 : 14, gap: compact || short ? 8 : 14, align: 'end', respectSafeArea: true }
       }, [
-        boxNode({ id: 'garage-tier', style: { height: 18 }, widget: { type: 'text', text: g.tierText.toUpperCase(), size: 11, weight: 800, color: ui.theme.accent, mono: true } }),
-        boxNode({ id: 'garage-part-name', style: { height: 28 }, widget: { type: 'text', text: g.partName, size: 22, weight: 800 } }),
-        ...g.statLines.map((line, i) => boxNode({
-          id: 'garage-stat-' + i,
-          style: { height: 20 },
-          widget: { type: 'text', text: line, size: 12, color: ui.theme.text, mono: true }
-        })),
-        boxNode({
-          id: 'garage-install',
-          style: { height: 42 },
-          widget: { type: 'button', label: g.installLabel, primary: g.canInstall, disabled: !g.canInstall, onPress: () => { garage.install(); ui.invalidate() } }
-        }),
-        boxNode({ id: 'garage-feedback', hidden: !g.feedback, style: { height: 28 }, widget: { type: 'text', text: g.feedback, size: 11, color: '#8df5d5', wrap: true } })
+        column({
+          id: 'garage-parts',
+          style: { ...(compact ? { grow: 1 } : { width: short ? 210 : 250 }), gap: short ? 4 : 8 }
+        }, g.tiles.map(tile => boxNode({
+          id: 'upgrade-' + tile.id,
+          style: { height: short ? 44 : compact ? 50 : 56 },
+          widget: {
+            type: 'button',
+            label: tile.name,
+            subtitle: tile.costLabel,
+            icon: tile.icon,
+            selected: tile.selected,
+            pips: { filled: tile.fitted, total: tile.total },
+            onPress: () => { garage.select(tile.id); ui.invalidate() }
+          }
+        }))),
+        ...(!compact ? [spacerNode(0)] : []),
+        column({
+          id: 'garage-inspector',
+          style: { ...(compact ? { grow: 1.15 } : { width: short ? 270 : 320 }), padding: compact || short ? 10 : 16, gap: short ? 4 : 8 },
+          widget: { type: 'panel' }
+        }, [
+          boxNode({ id: 'garage-tier', style: { height: 16 }, widget: { type: 'text', text: g.tierText.toUpperCase(), size: 11, weight: 800, color: ui.theme.accent, mono: true } }),
+          boxNode({ id: 'garage-part-name', style: { height: compact || short ? 24 : 28 }, widget: { type: 'text', text: g.partName, size: compact || short ? 18 : 22, weight: 800 } }),
+          ...g.statLines.map((line, i) => boxNode({
+            id: 'garage-stat-' + i,
+            style: { height: compact || short ? 18 : 20 },
+            widget: { type: 'text', text: line, size: compact || short ? 11 : 12, color: ui.theme.text, mono: true }
+          })),
+          boxNode({
+            id: 'garage-install',
+            style: { height: 44 },
+            widget: { type: 'button', label: g.installLabel, primary: g.canInstall, disabled: !g.canInstall, onPress: () => { garage.install(); ui.invalidate() } }
+          }),
+          boxNode({ id: 'garage-feedback', hidden: !g.feedback, style: { height: 24 }, widget: { type: 'text', text: g.feedback, size: 11, color: '#8df5d5', wrap: true } })
+        ])
       ])
     ])
   }
@@ -455,76 +512,161 @@ async function start() {
         const ammo = 'Pulse ' + player.pulses + '  ·  Snare ' + player.snares
         const racing = screen === 'racing'
         const count = Math.ceil(countdown)
-        const key = racing ? [circuit.id, lap, position, speed, elapsed, surface, shield, ammo, count, page.touch.matches].join('|') : 'overlay'
+        const safe = readSafeInsets(ui)
+        const key = racing ? [circuit.id, lap, position, speed, elapsed, surface, shield, ammo, count, page.touch.matches, safe.top, safe.left, safe.right, safe.bottom].join('|') : 'overlay'
         ui.setUnderlay(racing ? painter => {
-          const inset = Math.max(10, Math.min(24, painter.width * .02))
-          const width = painter.width <= 520 ? 168 : 212
-          const left = inset + 14
-          const right = inset + width - 14
+          const isNarrow = painter.width < 460
+          const isShort = painter.height < 480
+          const pad = isNarrow || isShort ? 8 : Math.max(10, Math.min(24, painter.width * .02))
+          const hudX = safe.left + pad
+          const hudY = safe.top + pad
+          const actionsRect = ui.rects.get('race-actions')
+          const actionsLeft = actionsRect && actionsRect.width > 0
+            ? actionsRect.x
+            : painter.width - safe.right - pad - (isNarrow ? 146 : 174)
           const label = { size: 10, weight: 800, mono: true, fill: '#e8b689' }
           const number = { size: 26, weight: 900, mono: true, fill: '#fff2e2' }
           const panel = { fill: '#221816ef', stroke: '#f0b17588', radius: 8 }
-
-          // Top-left Race Position & Lap Card
-          painter.panel(inset, inset, width, 92, panel)
-          painter.text('POSITION', left, inset + 11, label)
-          painter.text(lap.toUpperCase(), right, inset + 11, { ...label, align: 'right' })
           const placeNum = standings(race).indexOf(player) + 1
-          painter.text(String(placeNum), left, inset + 26, { ...number, fill: placeNum === 1 ? '#ffe07a' : '#f8aa4e' })
-          painter.text(`/ ${race.drivers.length}`, left + 22, inset + 34, { size: 14, weight: 800, mono: true, fill: '#d6beaa' })
-          painter.text(elapsed, right, inset + 34, { size: 13, weight: 800, mono: true, align: 'right', fill: '#fff2e2' })
-          painter.panel(left, inset + 60, width - 28, 1, { fill: '#e2a77344', radius: 0 })
-          painter.text(circuit.name.toUpperCase(), left, inset + 69, { ...label, fill: '#f3c699' })
-
-          // Bottom-left Speedometer, Shield & Weapon Charges Card
-          const bottom = page.touch.matches || painter.width <= 520 ? inset + 100 : painter.height - inset - 124
-          painter.panel(inset, bottom, width, 124, panel)
-          painter.text(speed, left, bottom + 9, { ...number, size: 32, fill: '#fff2e2' })
-          painter.text('KM/H', left + (speed.length > 2 ? 62 : speed.length > 1 ? 44 : 26), bottom + 24, { ...label, fill: '#c9a68b' })
-
           const surfaceColor = player.offroad || player.disabled ? '#ff957c' : player.drift ? '#8df5d5' : '#f3bd88'
           const surfaceFill = player.offroad || player.disabled ? '#4d221ee0' : player.drift ? '#163d3be0' : '#35241de0'
-          const pillW = Math.min(82, surface.length * 7 + 14)
-          painter.panel(right - pillW, bottom + 14, pillW, 20, { fill: surfaceFill, stroke: surfaceColor + '88', radius: 4 })
-          painter.text(surface.toUpperCase(), right - pillW / 2, bottom + 19, { size: 9, weight: 800, mono: true, align: 'center', fill: surfaceColor })
+          let hudBottom = hudY + 92
 
-          painter.panel(left, bottom + 48, width - 28, 1, { fill: '#e2a77344', radius: 0 })
-          painter.text('SHIELD', left, bottom + 56, label)
-          painter.text(shield, right, bottom + 56, { ...label, align: 'right', fill: '#fff2e2' })
-          const barW = width - 28
-          painter.panel(left, bottom + 71, barW, 8, { fill: '#140e0dd9', stroke: '#7a544566', radius: 4 })
-          if (player.shield > 0) {
-            const shieldRatio = Math.max(0, Math.min(1, player.shield / player.maxShield))
-            const shieldFill = shieldRatio < 0.35 ? '#ff7d6b' : '#8df5d5'
-            painter.panel(left + 1.5, bottom + 72.5, Math.max(5, (barW - 3) * shieldRatio), 5, { fill: shieldFill, radius: 3 })
+          if (isShort) {
+            // Landscape phone: place Position and Speedometer side-by-side in the top row
+            const cardH = 82
+            const rowAvail = Math.max(250, actionsLeft - hudX - 8)
+            const posW = Math.min(184, Math.floor((rowAvail - 8) * 0.46))
+            const spdW = Math.min(212, Math.max(136, rowAvail - posW - 8))
+            const posIn = 10
+            const posLeft = hudX + posIn
+            const posRight = hudX + posW - posIn
+
+            painter.panel(hudX, hudY, posW, cardH, panel)
+            painter.text('POS', posLeft, hudY + 8, label)
+            painter.text(lap.toUpperCase(), posRight, hudY + 8, { ...label, align: 'right' })
+            painter.text(String(placeNum), posLeft, hudY + 21, { ...number, size: 24, fill: placeNum === 1 ? '#ffe07a' : '#f8aa4e' })
+            painter.text(`/ ${race.drivers.length}`, posLeft + 20, hudY + 28, { size: 13, weight: 800, mono: true, fill: '#d6beaa' })
+            painter.text(elapsed, posRight, hudY + 28, { size: 12, weight: 800, mono: true, align: 'right', fill: '#fff2e2' })
+            painter.panel(posLeft, hudY + 53, posW - posIn * 2, 1, { fill: '#e2a77344', radius: 0 })
+            painter.text(circuit.name.toUpperCase(), posLeft, hudY + 61, { ...label, fill: '#f3c699', maxWidth: posW - posIn * 2 })
+
+            const spdX = hudX + posW + 8
+            const spdIn = 10
+            const spdLeft = spdX + spdIn
+            const spdRight = spdX + spdW - spdIn
+            const barW = spdW - spdIn * 2
+            painter.panel(spdX, hudY, spdW, cardH, panel)
+            painter.text(speed, spdLeft, hudY + 6, { ...number, size: 24, fill: '#fff2e2' })
+            painter.text('KM/H', spdLeft + (speed.length > 2 ? 48 : speed.length > 1 ? 34 : 20), hudY + 17, { ...label, size: 9, fill: '#c9a68b' })
+            const pillW = Math.min(72, surface.length * 6.5 + 12)
+            painter.panel(spdRight - pillW, hudY + 10, pillW, 18, { fill: surfaceFill, stroke: surfaceColor + '88', radius: 4 })
+            painter.text(surface.toUpperCase(), spdRight - pillW / 2, hudY + 14, { size: 8.5, weight: 800, mono: true, align: 'center', fill: surfaceColor })
+
+            painter.text('SHIELD', spdLeft, hudY + 35, { ...label, size: 9 })
+            painter.text(shield, spdRight, hudY + 35, { ...label, size: 9, align: 'right', fill: '#fff2e2' })
+            painter.panel(spdLeft, hudY + 47, barW, 6, { fill: '#140e0dd9', stroke: '#7a544566', radius: 3 })
+            if (player.shield > 0) {
+              const shieldRatio = Math.max(0, Math.min(1, player.shield / player.maxShield))
+              const shieldFill = shieldRatio < 0.35 ? '#ff7d6b' : '#8df5d5'
+              painter.panel(spdLeft + 1, hudY + 48, Math.max(4, (barW - 2) * shieldRatio), 4, { fill: shieldFill, radius: 2 })
+            }
+
+            const chargeW = Math.floor((barW - 6) / 2)
+            painter.panel(spdLeft, hudY + 57, chargeW, 18, {
+              fill: player.pulses > 0 ? '#3b281ce6' : '#1b1412b8',
+              stroke: player.pulses > 0 ? '#f8aa4e99' : '#68473c66',
+              radius: 4
+            })
+            painter.text(`PULSE ${player.pulses}`, spdLeft + chargeW / 2, hudY + 62, {
+              size: 9, weight: 800, mono: true, align: 'center', fill: player.pulses > 0 ? '#ffd79b' : '#8f7568'
+            })
+            painter.panel(spdLeft + chargeW + 6, hudY + 57, chargeW, 18, {
+              fill: player.snares > 0 ? '#1b3532e6' : '#1b1412b8',
+              stroke: player.snares > 0 ? '#8df5d599' : '#68473c66',
+              radius: 4
+            })
+            painter.text(`SNARE ${player.snares}`, spdLeft + chargeW + 6 + chargeW / 2, hudY + 62, {
+              size: 9, weight: 800, mono: true, align: 'center', fill: player.snares > 0 ? '#9ef5dd' : '#8f7568'
+            })
+            hudBottom = hudY + cardH
+          } else {
+            const width = isNarrow
+              ? Math.min(168, Math.max(136, actionsLeft - hudX - 8))
+              : (painter.width <= 520 ? 168 : 212)
+            const innerPad = isNarrow ? 10 : 14
+            const left = hudX + innerPad
+            const right = hudX + width - innerPad
+            const posH = isNarrow ? 84 : 92
+
+            // Top-left Race Position & Lap Card
+            painter.panel(hudX, hudY, width, posH, panel)
+            painter.text(isNarrow ? 'POS' : 'POSITION', left, hudY + 10, label)
+            painter.text(lap.toUpperCase(), right, hudY + 10, { ...label, align: 'right' })
+            painter.text(String(placeNum), left, hudY + 24, { ...number, fill: placeNum === 1 ? '#ffe07a' : '#f8aa4e' })
+            painter.text(`/ ${race.drivers.length}`, left + 22, hudY + 32, { size: 14, weight: 800, mono: true, fill: '#d6beaa' })
+            painter.text(elapsed, right, hudY + 32, { size: 12, weight: 800, mono: true, align: 'right', fill: '#fff2e2' })
+            painter.panel(left, hudY + (isNarrow ? 56 : 60), width - innerPad * 2, 1, { fill: '#e2a77344', radius: 0 })
+            painter.text(circuit.name.toUpperCase(), left, hudY + (isNarrow ? 64 : 69), { ...label, fill: '#f3c699', maxWidth: width - innerPad * 2 })
+
+            // Speedometer, Shield & Weapon Charges Card
+            const spdH = isNarrow ? 114 : 124
+            const stackTop = page.touch.matches || painter.width <= 520
+            const bottom = stackTop ? hudY + posH + 8 : painter.height - safe.bottom - pad - spdH
+            painter.panel(hudX, bottom, width, spdH, panel)
+            painter.text(speed, left, bottom + 8, { ...number, size: isNarrow ? 28 : 32, fill: '#fff2e2' })
+            painter.text('KM/H', left + (speed.length > 2 ? (isNarrow ? 54 : 62) : speed.length > 1 ? (isNarrow ? 38 : 44) : 24), bottom + (isNarrow ? 21 : 24), { ...label, fill: '#c9a68b' })
+
+            const pillW = Math.min(isNarrow ? 70 : 82, surface.length * 7 + 12)
+            painter.panel(right - pillW, bottom + 13, pillW, 20, { fill: surfaceFill, stroke: surfaceColor + '88', radius: 4 })
+            painter.text(surface.toUpperCase(), right - pillW / 2, bottom + 18, { size: 9, weight: 800, mono: true, align: 'center', fill: surfaceColor })
+
+            const divY = isNarrow ? 44 : 48
+            painter.panel(left, bottom + divY, width - innerPad * 2, 1, { fill: '#e2a77344', radius: 0 })
+            painter.text('SHIELD', left, bottom + divY + 7, label)
+            painter.text(shield, right, bottom + divY + 7, { ...label, align: 'right', fill: '#fff2e2' })
+            const barW = width - innerPad * 2
+            painter.panel(left, bottom + divY + 21, barW, 8, { fill: '#140e0dd9', stroke: '#7a544566', radius: 4 })
+            if (player.shield > 0) {
+              const shieldRatio = Math.max(0, Math.min(1, player.shield / player.maxShield))
+              const shieldFill = shieldRatio < 0.35 ? '#ff7d6b' : '#8df5d5'
+              painter.panel(left + 1.5, bottom + divY + 22.5, Math.max(5, (barW - 3) * shieldRatio), 5, { fill: shieldFill, radius: 3 })
+            }
+
+            const chargeY = isNarrow ? 82 : 89
+            const chargeW = Math.floor((barW - 8) / 2)
+            painter.panel(left, bottom + chargeY, chargeW, 24, {
+              fill: player.pulses > 0 ? '#3b281ce6' : '#1b1412b8',
+              stroke: player.pulses > 0 ? '#f8aa4e99' : '#68473c66',
+              radius: 5
+            })
+            painter.text(`PULSE ${player.pulses}`, left + chargeW / 2, bottom + chargeY + 7, {
+              size: isNarrow ? 9.5 : 10, weight: 800, mono: true, align: 'center', fill: player.pulses > 0 ? '#ffd79b' : '#8f7568'
+            })
+            painter.panel(left + chargeW + 8, bottom + chargeY, chargeW, 24, {
+              fill: player.snares > 0 ? '#1b3532e6' : '#1b1412b8',
+              stroke: player.snares > 0 ? '#8df5d599' : '#68473c66',
+              radius: 5
+            })
+            painter.text(`SNARE ${player.snares}`, left + chargeW + 8 + chargeW / 2, bottom + chargeY + 7, {
+              size: isNarrow ? 9.5 : 10, weight: 800, mono: true, align: 'center', fill: player.snares > 0 ? '#9ef5dd' : '#8f7568'
+            })
+            hudBottom = stackTop ? bottom + spdH : hudY + posH
           }
 
-          const chargeW = Math.floor((barW - 8) / 2)
-          painter.panel(left, bottom + 89, chargeW, 24, {
-            fill: player.pulses > 0 ? '#3b281ce6' : '#1b1412b8',
-            stroke: player.pulses > 0 ? '#f8aa4e99' : '#68473c66',
-            radius: 5
-          })
-          painter.text(`PULSE ${player.pulses}`, left + chargeW / 2, bottom + 96, {
-            size: 10, weight: 800, mono: true, align: 'center', fill: player.pulses > 0 ? '#ffd79b' : '#8f7568'
-          })
-          painter.panel(left + chargeW + 8, bottom + 89, chargeW, 24, {
-            fill: player.snares > 0 ? '#1b3532e6' : '#1b1412b8',
-            stroke: player.snares > 0 ? '#8df5d599' : '#68473c66',
-            radius: 5
-          })
-          painter.text(`SNARE ${player.snares}`, left + chargeW + 8 + chargeW / 2, bottom + 96, {
-            size: 10, weight: 800, mono: true, align: 'center', fill: player.snares > 0 ? '#9ef5dd' : '#8f7568'
-          })
-
           if (count) {
-            const cw = 112
-            const ch = 84
+            const cw = isShort ? 104 : 112
+            const ch = isShort ? 72 : 84
             const cx = painter.width / 2 - cw / 2
-            const cy = painter.height * .26 - ch / 2
+            const touchRect = ui.rects.get('touch-left-deck')
+            const maxCy = touchRect && touchRect.height > 0 ? touchRect.y - ch - 10 : painter.height - safe.bottom - ch - 16
+            const desiredCy = isShort
+              ? Math.max(hudBottom + 10, painter.height * .42 - ch / 2)
+              : Math.max(hudBottom + 16, painter.height * .36 - ch / 2)
+            const cy = Math.max(hudY, Math.min(maxCy, desiredCy))
             painter.panel(cx, cy, cw, ch, { fill: '#221715f2', stroke: '#f8aa4ee0', radius: 10 })
-            painter.text('GET READY', painter.width / 2, cy + 12, { size: 10, weight: 800, mono: true, align: 'center', fill: '#f8aa4e' })
-            painter.text(String(count), painter.width / 2, cy + 27, { ...number, size: 46, align: 'center', fill: '#fff4e3' })
+            painter.text('GET READY', painter.width / 2, cy + (isShort ? 9 : 12), { size: 10, weight: 800, mono: true, align: 'center', fill: '#f8aa4e' })
+            painter.text(String(count), painter.width / 2, cy + (isShort ? 22 : 27), { ...number, size: isShort ? 40 : 46, align: 'center', fill: '#fff4e3' })
           }
         } : null, key)
       }

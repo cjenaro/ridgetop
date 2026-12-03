@@ -557,7 +557,7 @@ export type ScreenSession = CrownshardSession
       // Floating Top Bar (leaves the center 3D campfire diorama wide open!)
       row({
         id: 'camp-top',
-        style: { anchor: 'top', width: sheetW, height: shortH ? 38 : 48, inset: shortH ? [6, 6] : [12, 10], gap: 8, align: 'center', respectSafeArea: true }
+        style: { anchor: 'top', width: sheetW, height: shortH ? 38 : 48, inset: shortH ? [6, 6] : [12, 10], gap: vp.isPortraitPhone ? 5 : 8, align: 'center', respectSafeArea: true }
       }, [
         boxNode({
           id: 'cp-title',
@@ -595,7 +595,7 @@ export type ScreenSession = CrownshardSession
           const chapterBarGap = isPhone ? 4 : 6
           const showChapterLabel = !isPhone
           const campBattleBtnW = vp.isPortraitPhone ? 68 : isPhone ? 112 : mobile ? 94 : 118
-          const campFightBtnW = vp.isPortraitPhone ? 70 : isPhone ? 78 : mobile ? 76 : 84
+          const campFightBtnW = vp.isPortraitPhone ? 82 : isPhone ? 84 : mobile ? 82 : 84
           const chapterBarW = showChapterLabel
             ? 344
             : campBattleBtnW + campFightBtnW + chapterBarGap + chapterBarPadH * 2
@@ -996,9 +996,9 @@ export type ScreenSession = CrownshardSession
         ]),
         ...(collapsed ? [] : [bodyNode])
       ]),
-      // Camp Discovery Tip (ridgetop-5hr.2 / 5hr.3) — floats cleanly above bottom sheet without blocking primary CTAs
+      // Camp UI Menu Guided Tutorial (dims screen & spotlights tabs, roster, armory, deck, forge, or packs)
       ...(() => {
-        if (collapsed || s.packAnim || activeFanfare || (s.campTab === 'armory' && Boolean(activeArmoryDiff))) return []
+        if (collapsed || s.packAnim || activeFanfare) return []
         const campTip = checkDiscoveryTipForCamp(camp, {
           activeTab: toCampTabId(s.campTab),
           has3StarHero: camp.heroes.some(hero => hero.stars >= 3),

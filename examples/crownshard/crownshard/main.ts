@@ -298,6 +298,35 @@ async function start() {
   installInputListeners(s)
   installDebugBridge(s)
 
+  const viewportTimers = new Set<ReturnType<typeof setTimeout>>()
+  const markViewportChanged = () => {
+    s.ui.invalidate()
+    s.uiDirty = true
+    s.hudRev++
+  }
+  const onOrientationViewportChange = () => {
+    markViewportChanged()
+    for (const delayMs of [120, 350]) {
+      const id = setTimeout(() => {
+        viewportTimers.delete(id)
+        markViewportChanged()
+      }, delayMs)
+      viewportTimers.add(id)
+    }
+  }
+  window.addEventListener('resize', markViewportChanged, sig)
+  window.addEventListener('orientationchange', onOrientationViewportChange, sig)
+  window.visualViewport?.addEventListener('resize', markViewportChanged, sig)
+  const stageResizeObserver = typeof ResizeObserver === 'function'
+    ? new ResizeObserver(() => { markViewportChanged() })
+    : null
+  stageResizeObserver?.observe(s.renderer.canvas)
+  page.onDispose(() => {
+    for (const id of viewportTimers) clearTimeout(id)
+    viewportTimers.clear()
+    stageResizeObserver?.disconnect()
+  })
+
   const renderUiNow = () => syncUi(s, true)
 
   const stop = fixedLoop({

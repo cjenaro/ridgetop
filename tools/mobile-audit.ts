@@ -2,20 +2,108 @@ import assert from 'node:assert/strict'
 import type { BrowserPage, ChromiumPage, UiRect } from './browser-driver.ts'
 import { assertGameViewport, isRecord, uiRect, until } from './browser-driver.ts'
 
+export interface SafeAreaInsetsSpec {
+  readonly top: number
+  readonly right: number
+  readonly bottom: number
+  readonly left: number
+}
+
 export interface MobileViewportSpec {
   readonly id: string
   readonly name: string
   readonly width: number
   readonly height: number
   readonly captureScreenshots: boolean
+  readonly dpr?: number
+  readonly platform?: 'ios' | 'android'
+  readonly safeArea?: SafeAreaInsetsSpec
 }
 
+/** WCAG / Apple HIG / Android minimum touch target size in logical CSS pixels. */
+export const ANDROID_MIN_TOUCH_SIZE = 44
+/** Material Design strict Android touch target size in logical CSS pixels. */
+export const ANDROID_STRICT_TOUCH_SIZE = 48
+
+export const ANDROID_MOBILE_VIEWPORTS: readonly MobileViewportSpec[] = [
+  {
+    id: '360x640',
+    name: 'Compact Android Portrait',
+    width: 360,
+    height: 640,
+    dpr: 2,
+    platform: 'android',
+    safeArea: { top: 24, right: 0, bottom: 16, left: 0 },
+    captureScreenshots: true
+  },
+  {
+    id: '360x780',
+    name: 'Samsung Galaxy S23/S24 Portrait',
+    width: 360,
+    height: 780,
+    dpr: 3,
+    platform: 'android',
+    safeArea: { top: 32, right: 0, bottom: 24, left: 0 },
+    captureScreenshots: true
+  },
+  {
+    id: '780x360',
+    name: 'Samsung Galaxy S23/S24 Landscape',
+    width: 780,
+    height: 360,
+    dpr: 3,
+    platform: 'android',
+    safeArea: { top: 0, right: 24, bottom: 16, left: 32 },
+    captureScreenshots: true
+  },
+  {
+    id: '412x915',
+    name: 'Pixel 7/8 Portrait',
+    width: 412,
+    height: 915,
+    dpr: 2.625,
+    platform: 'android',
+    safeArea: { top: 36, right: 0, bottom: 24, left: 0 },
+    captureScreenshots: true
+  },
+  {
+    id: '915x412',
+    name: 'Pixel 7/8 Landscape',
+    width: 915,
+    height: 412,
+    dpr: 2.625,
+    platform: 'android',
+    safeArea: { top: 0, right: 24, bottom: 16, left: 36 },
+    captureScreenshots: false
+  },
+  {
+    id: '448x998',
+    name: 'Galaxy S24 Ultra / Pixel 8 Pro Portrait',
+    width: 448,
+    height: 998,
+    dpr: 3,
+    platform: 'android',
+    safeArea: { top: 36, right: 0, bottom: 24, left: 0 },
+    captureScreenshots: false
+  },
+  {
+    id: '998x448',
+    name: 'Galaxy S24 Ultra / Pixel 8 Pro Landscape',
+    width: 998,
+    height: 448,
+    dpr: 3,
+    platform: 'android',
+    safeArea: { top: 0, right: 24, bottom: 16, left: 36 },
+    captureScreenshots: false
+  }
+]
+
 export const MOBILE_VIEWPORTS: readonly MobileViewportSpec[] = [
-  { id: '375x667', name: 'iPhone SE Portrait', width: 375, height: 667, captureScreenshots: true },
-  { id: '390x844', name: 'iPhone 14/15 Portrait', width: 390, height: 844, captureScreenshots: true },
-  { id: '844x390', name: 'Phone Landscape', width: 844, height: 390, captureScreenshots: true },
-  { id: '667x375', name: 'Compact Phone Landscape', width: 667, height: 375, captureScreenshots: false },
-  { id: '915x412', name: 'Large Phone Landscape', width: 915, height: 412, captureScreenshots: false }
+  { id: '375x667', name: 'iPhone SE Portrait', width: 375, height: 667, dpr: 2, platform: 'ios', captureScreenshots: true },
+  { id: '390x844', name: 'iPhone 14/15 Portrait', width: 390, height: 844, dpr: 3, platform: 'ios', captureScreenshots: true },
+  { id: '844x390', name: 'Phone Landscape', width: 844, height: 390, dpr: 3, platform: 'ios', captureScreenshots: true },
+  { id: '667x375', name: 'Compact Phone Landscape', width: 667, height: 375, dpr: 2, platform: 'ios', captureScreenshots: false },
+  ...ANDROID_MOBILE_VIEWPORTS
 ]
 
 export type InteractiveWidgetKind = 'button' | 'toggle' | 'select' | 'slider'
@@ -30,7 +118,7 @@ export interface UiWidgetSnapshot {
 }
 
 export interface MobileLayoutViolation {
-  readonly kind: 'offscreen' | 'undersized' | 'overlap'
+  readonly kind: 'offscreen' | 'undersized' | 'overlap' | 'safe-area'
   readonly widgetId: string
   readonly otherWidgetId?: string
   readonly message: string
@@ -42,10 +130,20 @@ export interface MobileLayoutAuditOptions {
   readonly viewportWidth: number
   readonly viewportHeight: number
   readonly label: string
+  /**
+   * Touch target enforcement preset:
+   * - `undefined` (default): 44x44px (WCAG / HIG / Android minimum)
+   * - `true`: 48x48px (Material Design Android strict mode)
+   * - `false`: 24x22px (legacy relaxed threshold)
+   */
+  readonly strictTouchTargets?: boolean
   readonly minTouchWidth?: number
   readonly minTouchHeight?: number
   readonly maxOverlapRatio?: number
   readonly edgeTolerancePx?: number
+  /** Optional simulated/expected safe-area insets; when provided, flags interactive widgets intruding into cutouts/nav bars. */
+  readonly safeArea?: SafeAreaInsetsSpec
+  readonly safeAreaTolerancePx?: number
   readonly ignoreIds?: readonly string[]
   readonly ignoreOverlapPairs?: ReadonlyArray<readonly [string, string]>
   /** Prefixes of 3D world-space projected pins (e.g. zoomable diorama map markers) excluded from HUD overlap/edge checks. */
@@ -138,20 +236,77 @@ function isIgnoredPair(
   return pairs.some(([p1, p2]) => (p1 === a && p2 === b) || (p1 === b && p2 === a))
 }
 
+/** Inject simulated CSS safe-area insets (`--sat`, `--sar`, `--sab`, `--sal`) and trigger a layout resize pass. */
+export async function injectSafeAreaInsets(
+  page: BrowserPage,
+  safeArea: SafeAreaInsetsSpec
+): Promise<void> {
+  await page.evaluate(`(() => {
+    const root = document.documentElement
+    if (!root) return
+    root.style.setProperty('--sat', '${safeArea.top}px')
+    root.style.setProperty('--sar', '${safeArea.right}px')
+    root.style.setProperty('--sab', '${safeArea.bottom}px')
+    root.style.setProperty('--sal', '${safeArea.left}px')
+    window.dispatchEvent(new Event('resize'))
+  })()`)
+  await waitAnimationFrames(page, 2)
+}
+
+/** Configure a Chromium page for a mobile viewport spec (dimensions, DPR, touch, coarse pointer, and optional safe-area insets). */
+export async function configureMobileViewport(
+  page: ChromiumPage,
+  viewport: MobileViewportSpec,
+  options: { readonly injectSafeArea?: boolean } = {}
+): Promise<void> {
+  await page.call('Emulation.setDeviceMetricsOverride', {
+    width: viewport.width,
+    height: viewport.height,
+    deviceScaleFactor: viewport.dpr ?? 2,
+    mobile: true
+  })
+  await page.setTouchEnabled(true, 5)
+  await page.call('Emulation.setEmulatedMedia', {
+    features: [
+      { name: 'pointer', value: 'coarse' },
+      { name: 'any-pointer', value: 'coarse' },
+      { name: 'hover', value: 'none' }
+    ]
+  }).catch(() => {
+    // Ignore on Chromium versions without pointer media emulation.
+  })
+  if (options.injectSafeArea && viewport.safeArea) {
+    await injectSafeAreaInsets(page, viewport.safeArea)
+  }
+}
+
 export async function auditMobileLayout(
   page: BrowserPage,
   options: MobileLayoutAuditOptions
 ): Promise<MobileLayoutAuditReport> {
+  const defaultTouchW = options.strictTouchTargets === true
+    ? ANDROID_STRICT_TOUCH_SIZE
+    : options.strictTouchTargets === false
+      ? 24
+      : ANDROID_MIN_TOUCH_SIZE
+  const defaultTouchH = options.strictTouchTargets === true
+    ? ANDROID_STRICT_TOUCH_SIZE
+    : options.strictTouchTargets === false
+      ? 22
+      : ANDROID_MIN_TOUCH_SIZE
+
   const {
     stage,
     uiLayer,
     viewportWidth,
     viewportHeight,
     label,
-    minTouchWidth = 24,
-    minTouchHeight = 22,
+    minTouchWidth = defaultTouchW,
+    minTouchHeight = defaultTouchH,
     maxOverlapRatio = 0.15,
     edgeTolerancePx = 1,
+    safeArea,
+    safeAreaTolerancePx = 1,
     ignoreIds = [],
     ignoreOverlapPairs,
     ignoreWorldProjectedPrefixes = []
@@ -199,6 +354,37 @@ export async function auditMobileLayout(
         widgetId: w.id,
         message: `Widget "${w.id}" (${w.label}) below min touch size (${minTouchWidth}x${minTouchHeight}): ${formatRect(r)}`
       })
+    }
+
+    if (safeArea) {
+      if (safeArea.top > 0 && r.y < safeArea.top - safeAreaTolerancePx) {
+        violations.push({
+          kind: 'safe-area',
+          widgetId: w.id,
+          message: `Widget "${w.id}" (${w.label}) intrudes into top safe-area (${safeArea.top}px): ${formatRect(r)}`
+        })
+      }
+      if (safeArea.bottom > 0 && r.y + r.height > viewportHeight - safeArea.bottom + safeAreaTolerancePx) {
+        violations.push({
+          kind: 'safe-area',
+          widgetId: w.id,
+          message: `Widget "${w.id}" (${w.label}) intrudes into bottom safe-area (${safeArea.bottom}px): ${formatRect(r)}`
+        })
+      }
+      if (safeArea.left > 0 && r.x < safeArea.left - safeAreaTolerancePx) {
+        violations.push({
+          kind: 'safe-area',
+          widgetId: w.id,
+          message: `Widget "${w.id}" (${w.label}) intrudes into left safe-area (${safeArea.left}px): ${formatRect(r)}`
+        })
+      }
+      if (safeArea.right > 0 && r.x + r.width > viewportWidth - safeArea.right + safeAreaTolerancePx) {
+        violations.push({
+          kind: 'safe-area',
+          widgetId: w.id,
+          message: `Widget "${w.id}" (${w.label}) intrudes into right safe-area (${safeArea.right}px): ${formatRect(r)}`
+        })
+      }
     }
   }
 

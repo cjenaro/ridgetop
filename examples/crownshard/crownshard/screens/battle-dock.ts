@@ -298,7 +298,7 @@ export function buildBattleDockSection(p: BattleDockSectionParams) {
     // Top-right toolbar (Cinematic Auto-Focus: compact 2–4 button bar + spring Tools popover)
     const isEnemyPhase = battle.phase === 'enemy'
     if (isEnemyPhase && s.battleToolsOpen) s.battleToolsOpen = false
-    const tbIconS = isPhone ? 34 : 30
+    const tbIconS = isPhone ? 44 : 30
     const tinyPhone = mobilePortrait && w <= 395
     const camYawActual = s.scene.getCameraYawActual()
     const camHeading = cameraCardinalHeading(camYawActual)
@@ -311,7 +311,7 @@ export function buildBattleDockSection(p: BattleDockSectionParams) {
     const toolbarItems: LayoutNode[] = [
       ...(showUndoBtn ? [
         boxNode({
-          id: 'cs-undo-move', style: { width: tinyPhone ? 34 : isPhone ? 46 : 62, height: tbIconS },
+          id: 'cs-undo-move', style: { width: tinyPhone ? 44 : isPhone ? 52 : 62, height: tbIconS },
           widget: {
             type: 'button',
             label: uiCopy(vp.isTouchPrimary, 'Undo Move (Z / Backspace)', 'Undo Move'),
@@ -327,7 +327,7 @@ export function buildBattleDockSection(p: BattleDockSectionParams) {
       ] : []),
       ...(advToolsUnlocked ? [
         boxNode({
-          id: 'cs-speed-toggle', style: { width: tinyPhone ? 34 : isPhone ? 42 : 48, height: tbIconS },
+          id: 'cs-speed-toggle', style: { width: tinyPhone ? 44 : isPhone ? 48 : 48, height: tbIconS },
           widget: {
             type: 'button',
             label: uiCopy(vp.isTouchPrimary, `Battle Speed ${speedLabel} (X)`, `Battle Speed ${speedLabel}`),
@@ -380,12 +380,12 @@ export function buildBattleDockSection(p: BattleDockSectionParams) {
     const toolbarW = toolbarItems.reduce((sum, n) => sum + (typeof n.style?.width === 'number' ? n.style.width : tbIconS), 0)
       + Math.max(0, toolbarItems.length - 1) * tbGap
       + tbPadX * 2
-    const topBarH = 42
+    const topBarH = isPhone ? 52 : 42
 
     // Spring-animated Battle Tools Popover (holds secondary controls off the main viewport)
     const battleToolsPopoverNodes: LayoutNode[] = []
     if (s.battleToolsOpen && !isEnemyPhase) {
-      const popBtnH = isPhone ? 34 : 30
+      const popBtnH = isPhone ? 44 : 30
       const popW = isPhone ? 196 : 216
       const popRows: LayoutNode[] = []
       if (advToolsUnlocked) {
@@ -1041,10 +1041,11 @@ export function buildBattleDockSection(p: BattleDockSectionParams) {
       ]
 
       if (isLocked) {
+        const confirmRowH = isPhone ? 44 : 34
         fcChildren.push(
-          row({ id: 'fc-confirm-row', style: { height: 34, gap: 6 } }, [
+          row({ id: 'fc-confirm-row', style: { height: confirmRowH, gap: 6 } }, [
             boxNode({
-              id: 'cs-cancel-attack', style: { width: 82, height: 34 },
+              id: 'cs-cancel-attack', style: { width: 82, height: confirmRowH },
               widget: {
                 type: 'button',
                 label: 'Cancel',
@@ -1057,7 +1058,7 @@ export function buildBattleDockSection(p: BattleDockSectionParams) {
               }
             }),
             boxNode({
-              id: 'cs-confirm-attack', style: { grow: 1, height: 34 },
+              id: 'cs-confirm-attack', style: { grow: 1, height: confirmRowH },
               widget: {
                 type: 'button',
                 label: confirmLabel,

@@ -70,7 +70,7 @@ function clampSafeInset(raw: number | undefined, minMargin: number): number {
  *
  * Breakpoints are calibrated for:
  * - Portrait phones: iPhone SE (375x667), iPhone 14/15/16 (390x844, 393x852), Pro Max (430x932)
- * - Landscape phones: 667x375, 844x390, 852x393, 932x430 (height < 500 && width < 960)
+ * - Landscape phones: 667x375, 844x390, 852x393, 932x430, 998x448 (height < 500 && width < 1050)
  * - Tablets: iPad portrait/landscape (768x1024, 1024x768) and small windows (width < 1100 || height < 720)
  * - Desktop: >= 1100x720
  */
@@ -84,7 +84,7 @@ export function computeViewportProfile(
   const orientation: 'portrait' | 'landscape' = safeH > safeW ? 'portrait' : 'landscape'
 
   const isPortraitPhone = (safeW < 660 && safeH >= safeW) || safeW < 600
-  const isLandscapePhone = !isPortraitPhone && safeH < 500 && safeW < 960
+  const isLandscapePhone = !isPortraitPhone && safeH < 500 && safeW < 1050
   const isTablet = !isPortraitPhone && !isLandscapePhone && (safeW < 1100 || safeH < 720)
   const deviceClass: DeviceClass = isPortraitPhone
     ? 'portraitPhone'
