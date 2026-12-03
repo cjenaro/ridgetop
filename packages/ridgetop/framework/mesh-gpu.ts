@@ -6,7 +6,7 @@ import {
 } from './renderer.ts'
 import type { BatchUploadState } from './renderer.ts'
 import type { ProceduralShader } from './shaders.ts'
-import type { BlendMode, InstanceBatch, LightingInput, Mesh, MeshBackend } from './types.ts'
+import type { BlendMode, InstanceBatch, LightingInput, Matrix, Mesh, MeshBackend, RenderStats } from './types.ts'
 
 const shader = `
 struct Camera {
@@ -31,14 +31,26 @@ struct Camera {
 
 struct Output {
   @builtin(position) position: vec4f,
-  @location(0) color: vec4f,
-  @location(1) fogT: f32,
+  @location(0) albedoAlpha: vec4f,
+  @location(1) worldNormal: vec3f,
   @location(2) worldPos: vec3f,
-  @location(3) @interpolate(flat) shadowRecv: f32
+  @location(3) fogT: f32,
+  @location(4) @interpolate(flat) unlit: f32
 }
 
+var<private> POISSON_DISK: array<vec2f, 8> = array<vec2f, 8>(
+  vec2f( 0.45,  0.22),
+  vec2f(-0.22,  0.45),
+  vec2f(-0.45, -0.22),
+  vec2f( 0.22, -0.45),
+  vec2f( 0.92, -0.25),
+  vec2f( 0.25,  0.92),
+  vec2f(-0.92,  0.25),
+  vec2f(-0.25, -0.92)
+);
+
 fn rotate(q: vec4f, v: vec3f) -> vec3f {
-  let t = 2 * cross(q.xyz, v);
+  let t = 2.0 * cross(q.xyz, v);
   return v + q.w * t + cross(q.xyz, t);
 }
 
@@ -57,7 +69,57 @@ fn rotate(q: vec4f, v: vec3f) -> vec3f {
                   @location(4) tint: vec4f, @location(5) rotation: vec4f) -> Output {
   let world = origin.xyz + rotate(rotation, position * scale.xyz);
   let rotated = normalize(rotate(rotation, normal / scale.xyz));
-  let rawNdotL = dot(rotated, camera.sunDir.xyz);
+  let albedo = tint.rgb * vtxColor;
+  let clip = camera.matrix * vec4f(world, 1.0);
+  let fogT = select(0.0, clamp((clip.w - camera.fog.w) * camera.fogExtra.x, 0.0, 1.0), camera.fogExtra.x > 0.0);
+  return Output(clip, vec4f(albedo, origin.w), rotated, world, fogT, tint.a);
+}
+
+fn softShoulderChannel(c: f32, t: f32) -> f32 {
+  if (c <= t) { return c; }
+  let x = c - t;
+  let head = 1.0 - t;
+  return t + head * (x / (x + head));
+}
+
+fn applyFilmic(rgb: vec3f) -> vec3f {
+  let t = camera.fogExtra.w;
+  if (t > 0.0 && t < 1.0) {
+    return vec3f(
+      softShoulderChannel(rgb.r, t),
+      softShoulderChannel(rgb.g, t),
+      softShoulderChannel(rgb.b, t)
+    );
+  }
+  return min(vec3f(1.0), rgb);
+}
+
+fn sampleShadow(worldPos: vec3f, worldNormal: vec3f, ndotl: f32, fragCoord: vec2f) -> f32 {
+  let shadowRes = max(64.0, camera.shadowParams.w);
+  let extent = max(1.0, camera.shadowCenter.w);
+  let texelWorldSize = (2.0 * extent) / shadowRes;
+  let slope = 1.0 - clamp(ndotl, 0.0, 1.0);
+  let biasedPos = worldPos + worldNormal * (camera.shadowColor.w * texelWorldSize * slope);
+  let sc = camera.lightMatrix * vec4f(biasedPos, 1.0);
+  let uv = vec2f(sc.x * 0.5 + 0.5, 0.5 - sc.y * 0.5);
+  let depth = clamp(sc.z - camera.shadowParams.y, 0.0, 1.0);
+  let radius = 1.75 / shadowRes;
+  let angle = fract(52.9829189 * fract(dot(fragCoord, vec2f(0.06711056, 0.00583715)))) * 6.2831853;
+  let cs = cos(angle);
+  let sn = sin(angle);
+  var litFactor = textureSampleCompare(shadowMap, shadowSampler, clamp(uv, vec2f(0.001), vec2f(0.999)), depth) * 0.20;
+  for (var i = 0u; i < 8u; i = i + 1u) {
+    let d = POISSON_DISK[i];
+    let off = vec2f(d.x * cs - d.y * sn, d.x * sn + d.y * cs) * radius;
+    litFactor = litFactor + textureSampleCompare(shadowMap, shadowSampler, clamp(uv + off, vec2f(0.001), vec2f(0.999)), depth) * 0.10;
+  }
+  let edge = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
+  let fade = smoothstep(0.0, 0.06, edge);
+  let inBounds = edge > 0.0 && sc.z > 0.0 && sc.z < 1.0;
+  return select(0.0, (1.0 - litFactor) * fade, inBounds);
+}
+
+fn shadeSurface(albedo: vec3f, n: vec3f, rawNdotL: f32, worldPos: vec3f, unlit: f32, shadowFactor: f32) -> vec3f {
   var diff = max(0.0, rawNdotL);
   if (camera.groundToon.w >= 2.0) {
     let steps = camera.groundToon.w;
@@ -65,67 +127,81 @@ fn rotate(q: vec4f, v: vec3f) -> vec3f {
   }
   var lit: vec3f;
   if (camera.skyHemi.w > 0.5) {
-    let hemi = mix(camera.groundToon.rgb, camera.skyHemi.rgb, rotated.y * 0.5 + 0.5);
-    lit = hemi * (camera.sunDir.w * 1.25) + camera.sunColor.rgb * ((1.0 - camera.sunDir.w * 0.85) * diff);
+    let hemi = mix(camera.groundToon.rgb, camera.skyHemi.rgb, n.y * 0.5 + 0.5);
+    let bounce = max(0.0, -rawNdotL) * 0.12;
+    lit = hemi * (camera.sunDir.w * 1.25)
+      + camera.groundToon.rgb * (bounce * camera.sunDir.w)
+      + camera.sunColor.rgb * ((1.0 - camera.sunDir.w * 0.85) * diff);
   } else {
     let sunShade = camera.sunDir.w + (1.0 - camera.sunDir.w) * diff;
     lit = camera.sunColor.rgb * sunShade;
   }
+  let viewAxis = vec3f(camera.matrix[0][2], camera.matrix[1][2], camera.matrix[2][2]);
+  let viewLenSq = dot(viewAxis, viewAxis);
+  let viewDir = select(vec3f(0.0, 0.0, 1.0), -viewAxis * inverseSqrt(viewLenSq), viewLenSq > 1e-12);
   if (camera.rimLight.w > 0.0) {
-    let viewAxis = normalize(vec3f(camera.matrix[0][2], camera.matrix[1][2], camera.matrix[2][2]));
-    let fres = 1.0 - abs(dot(rotated, viewAxis));
-    let upMask = 0.45 + 0.55 * max(0.0, rotated.y);
+    let fres = 1.0 - abs(dot(n, viewDir));
+    let upMask = 0.45 + 0.55 * max(0.0, n.y);
     lit = lit + camera.rimLight.rgb * (camera.rimLight.w * fres * fres * upMask);
   }
   let count = u32(camera.sunColor.w + 0.5);
   for (var i = 0u; i < 4u; i = i + 1u) {
     if (i >= count) { break; }
-    let toLight = camera.pointPos[i].xyz - world;
+    let toLight = camera.pointPos[i].xyz - worldPos;
     let distSq = dot(toLight, toLight);
     let atten = max(0.0, 1.0 - distSq * camera.pointPos[i].w);
     if (atten > 0.0) {
       let ldir = toLight * inverseSqrt(max(distSq, 1e-5));
-      let ndotl = max(0.25, dot(rotated, ldir));
+      let ndotl = max(0.25, dot(n, ldir));
       lit = lit + camera.pointCol[i].rgb * (camera.pointCol[i].w * atten * atten * ndotl);
     }
   }
-  let albedo = tint.rgb * vtxColor;
-  let shaded = min(vec3f(1.0), albedo * mix(lit, vec3f(1.0), tint.a));
-  let clip = camera.matrix * vec4f(world, 1.0);
-  let fogT = select(0.0, clamp((clip.w - camera.fog.w) * camera.fogExtra.x, 0.0, 1.0), camera.fogExtra.x > 0.0);
-  let recv = select(0.0, max(0.0, 1.0 - tint.a) * smoothstep(0.02, 0.22, rawNdotL), camera.shadowParams.x > 0.5);
-  return Output(clip, vec4f(shaded, origin.w), fogT, world, recv);
-}
-
-fn sampleShadow(worldPos: vec3f) -> f32 {
-  let sc = camera.lightMatrix * vec4f(worldPos, 1.0);
-  let uv = vec2f(sc.x * 0.5 + 0.5, 0.5 - sc.y * 0.5);
-  let depth = clamp(sc.z - camera.shadowParams.y, 0.0, 1.0);
-  let texel = 1.25 / ${SHADOW_MAP_SIZE}.0;
-  let s0 = textureSampleCompare(shadowMap, shadowSampler, clamp(uv + vec2f(-texel, -texel), vec2f(0.001), vec2f(0.999)), depth);
-  let s1 = textureSampleCompare(shadowMap, shadowSampler, clamp(uv + vec2f( texel, -texel), vec2f(0.001), vec2f(0.999)), depth);
-  let s2 = textureSampleCompare(shadowMap, shadowSampler, clamp(uv + vec2f(-texel,  texel), vec2f(0.001), vec2f(0.999)), depth);
-  let s3 = textureSampleCompare(shadowMap, shadowSampler, clamp(uv + vec2f( texel,  texel), vec2f(0.001), vec2f(0.999)), depth);
-  let litFactor = (s0 + s1 + s2 + s3) * 0.25;
-  let edge = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
-  let fade = smoothstep(0.0, 0.06, edge);
-  let inBounds = edge > 0.0 && sc.z > 0.0 && sc.z < 1.0;
-  return select(0.0, (1.0 - litFactor) * fade, inBounds);
+  var specRgb = vec3f(0.0);
+  if (camera.fogExtra.y > 0.0 && camera.groundToon.w < 2.0 && unlit < 0.5 && rawNdotL > 0.0) {
+    let halfSum = camera.sunDir.xyz + viewDir;
+    let halfLenSq = dot(halfSum, halfSum);
+    if (halfLenSq > 1e-6) {
+      let halfVec = halfSum * inverseSqrt(halfLenSq);
+      let ndoth = max(dot(n, halfVec), 0.0);
+      let spec = pow(ndoth, max(2.0, camera.fogExtra.z)) * camera.fogExtra.y * shadowFactor;
+      specRgb = camera.sunColor.rgb * spec;
+    }
+  }
+  let litRgb = applyFilmic(albedo * lit + specRgb);
+  return mix(litRgb, min(vec3f(1.0), albedo), unlit);
 }
 
 @fragment fn fragmentOpaque(input: Output) -> @location(0) vec4f {
-  let sh = sampleShadow(input.worldPos) * input.shadowRecv * camera.shadowParams.z;
-  let baseRgb = mix(input.color.rgb, input.color.rgb * camera.shadowColor.rgb, sh);
+  let nLenSq = dot(input.worldNormal, input.worldNormal);
+  let n = select(vec3f(0.0, 1.0, 0.0), input.worldNormal * inverseSqrt(nLenSq), nLenSq > 1e-12);
+  let rawNdotL = dot(n, camera.sunDir.xyz);
+  var shadowOcc = 0.0;
+  if (camera.shadowParams.x > 0.5) {
+    shadowOcc = sampleShadow(input.worldPos, n, rawNdotL, input.position.xy);
+  }
+  let shadowRecv = select(0.0, max(0.0, 1.0 - input.unlit) * smoothstep(0.02, 0.22, rawNdotL), camera.shadowParams.x > 0.5);
+  let sh = shadowOcc * shadowRecv * camera.shadowParams.z;
+  let shadowFactor = 1.0 - shadowOcc * shadowRecv;
+  let shaded = shadeSurface(input.albedoAlpha.rgb, n, rawNdotL, input.worldPos, input.unlit, shadowFactor);
+  let baseRgb = mix(shaded, shaded * camera.shadowColor.rgb, sh);
   let rgb = mix(baseRgb, camera.fog.rgb, input.fogT);
   return vec4f(rgb, 1.0);
 }
 @fragment fn fragmentAlpha(input: Output) -> @location(0) vec4f {
-  let rgb = mix(input.color.rgb, camera.fog.rgb, input.fogT);
-  return vec4f(rgb, input.color.a);
+  let nLenSq = dot(input.worldNormal, input.worldNormal);
+  let n = select(vec3f(0.0, 1.0, 0.0), input.worldNormal * inverseSqrt(nLenSq), nLenSq > 1e-12);
+  let rawNdotL = dot(n, camera.sunDir.xyz);
+  let shaded = shadeSurface(input.albedoAlpha.rgb, n, rawNdotL, input.worldPos, input.unlit, 1.0);
+  let rgb = mix(shaded, camera.fog.rgb, input.fogT);
+  return vec4f(rgb, input.albedoAlpha.a);
 }
 @fragment fn fragmentAdditive(input: Output) -> @location(0) vec4f {
-  let rgb = input.color.rgb * (1.0 - input.fogT * 0.65);
-  return vec4f(rgb, input.color.a);
+  let nLenSq = dot(input.worldNormal, input.worldNormal);
+  let n = select(vec3f(0.0, 1.0, 0.0), input.worldNormal * inverseSqrt(nLenSq), nLenSq > 1e-12);
+  let rawNdotL = dot(n, camera.sunDir.xyz);
+  let shaded = shadeSurface(input.albedoAlpha.rgb, n, rawNdotL, input.worldPos, input.unlit, 1.0);
+  let rgb = shaded * (1.0 - input.fogT * 0.65);
+  return vec4f(rgb, input.albedoAlpha.a);
 }
 `
 
@@ -158,6 +234,7 @@ export async function gpuMeshes(
   const device = await adapter.requestDevice()
   try {
     const format = navigator.gpu.getPreferredCanvasFormat()
+    const sampleCount = isSoftware ? 1 : 4
     const module = device.createShaderModule({ code: shader })
     const vertexBuffers: GPUVertexBufferLayout[] = [
       { arrayStride: 36, attributes: [
@@ -208,6 +285,7 @@ export async function gpuMeshes(
         vertex: { module, entryPoint: 'vertex', buffers: vertexBuffers },
         fragment: { module, entryPoint, targets: [{ format, ...(blend ? { blend } : {}) }] },
         primitive: { topology: 'triangle-list', cullMode: 'back' },
+        ...(sampleCount > 1 ? { multisample: { count: sampleCount } } : {}),
         depthStencil: {
           format: 'depth24plus',
           depthWriteEnabled,
@@ -255,6 +333,11 @@ export async function gpuMeshes(
     let shadowsEnabled = hasShadowSupport && lighting.shadowsEnabled
     device.queue.writeBuffer(camera, 64, gpuLightingUniforms(lighting, hasShadowSupport, shadowDisabledScratch))
 
+    const targetShadowSize = () => Math.min(
+      device.limits.maxTextureDimension2D,
+      Math.max(64, Math.round(lighting.shadowResolution || SHADOW_MAP_SIZE))
+    )
+
     let shadowTex: GPUTexture | undefined
     let shadowView: GPUTextureView | undefined
     let shadowSampler: GPUSampler | undefined
@@ -278,7 +361,13 @@ export async function gpuMeshes(
       })
       shadowView = shadowTex.createView()
       shadowSizeActive = size
-      shadowSampler ??= device.createSampler({ compare: 'less', magFilter: 'linear', minFilter: 'linear' })
+      shadowSampler ??= device.createSampler({
+        compare: 'less',
+        magFilter: 'linear',
+        minFilter: 'linear',
+        addressModeU: 'clamp-to-edge',
+        addressModeV: 'clamp-to-edge'
+      })
       bindGroup = device.createBindGroup({
         layout: bindLayout ?? opaquePipe.getBindGroupLayout(0),
         entries: [
@@ -294,7 +383,7 @@ export async function gpuMeshes(
         })
       }
     }
-    rebuildBindGroups(shadowsEnabled ? SHADOW_MAP_SIZE : 1)
+    rebuildBindGroups(shadowsEnabled ? targetShadowSize() : 1)
 
     const rawContext = canvas.getContext('webgpu')
     if (!rawContext) throw new Error('Could not acquire WebGPU canvas context')
@@ -307,6 +396,8 @@ export async function gpuMeshes(
     const instanceSorter = createAlphaSorter(32)
     let depth: GPUTexture | undefined
     let depthView: GPUTextureView | undefined
+    let msaaTex: GPUTexture | undefined
+    let msaaView: GPUTextureView | undefined
     const cameraTracker = createCameraTracker()
     const shadowTracker = createShadowCasterTracker()
 
@@ -314,14 +405,77 @@ export async function gpuMeshes(
       let buffer = meshes.get(mesh)
       if (!buffer) {
         const packed = packMeshVertices(mesh)
+        const byteSize = Math.max(4, Math.ceil(packed.byteLength / 4) * 4)
         buffer = device.createBuffer({
-          size: packed.byteLength, usage: GPUBufferUsage.VERTEX, mappedAtCreation: true
+          size: byteSize, usage: GPUBufferUsage.VERTEX, mappedAtCreation: true
         })
-        new Float32Array(buffer.getMappedRange()).set(packed)
+        if (packed.byteLength > 0) {
+          new Float32Array(buffer.getMappedRange(), 0, packed.length).set(packed)
+        }
         buffer.unmap()
         meshes.set(mesh, buffer)
       }
       return buffer
+    }
+
+    function ensureInstanceBuffer(
+      batch: InstanceBatch,
+      blend: BlendMode,
+      matrix: Matrix,
+      stats: RenderStats
+    ): (BatchUploadState & { buffer: GPUBuffer }) | null {
+      const size = batch.count * INSTANCE_SIZE * 4
+      if (size === 0) return null
+      if (size > device.limits.maxBufferSize) {
+        throw new RangeError('Instance batch exceeds WebGPU maxBufferSize')
+      }
+      let entry = buffers.get(batch)
+      if (!entry || entry.buffer.size < size) {
+        const prevSize = entry ? entry.buffer.size : 0
+        entry?.buffer.destroy()
+        const maxBuf = Math.floor(device.limits.maxBufferSize / 4) * 4
+        const target = Math.max(batch.data.byteLength, size, prevSize * 2)
+        const capacity = Math.min(maxBuf, Math.max(4, Math.ceil(target / 4) * 4))
+        entry = {
+          buffer: device.createBuffer({ size: capacity, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST }),
+          revision: -1
+        }
+        buffers.set(batch, entry)
+      }
+      const uploadData = resolveBatchUpload(entry, batch, blend, matrix, cameraTracker.revision, instanceSorter)
+      if (uploadData) {
+        device.queue.writeBuffer(entry.buffer, 0, uploadData, 0, batch.count * INSTANCE_SIZE)
+        stats.uploadBytes += size
+      }
+      return entry
+    }
+
+    // Hoisted active-pass state for zero-allocation drawBatch callback
+    let activePass: GPURenderPassEncoder | null = null
+    let activeMatrix: Matrix | null = null
+    let activeStats: RenderStats | null = null
+    let lastMesh: Mesh | undefined
+    let lastBlend: BlendMode | undefined
+    let lastInstanceBuf: GPUBuffer | undefined
+
+    function drawBatch(batch: InstanceBatch): void {
+      if (!activePass || !activeMatrix || !activeStats || !batch.count || !batch.mesh.vertexCount) return
+      const blend: BlendMode = batch.blend ?? 'opaque'
+      if (blend !== lastBlend) {
+        activePass.setPipeline(pipelines[blend])
+        lastBlend = blend
+      }
+      const entry = ensureInstanceBuffer(batch, blend, activeMatrix, activeStats)
+      if (!entry) return
+      if (lastMesh !== batch.mesh) {
+        activePass.setVertexBuffer(0, vertexBuffer(batch.mesh))
+        lastMesh = batch.mesh
+      }
+      if (lastInstanceBuf !== entry.buffer) {
+        activePass.setVertexBuffer(1, entry.buffer)
+        lastInstanceBuf = entry.buffer
+      }
+      activePass.draw(batch.mesh.vertexCount, batch.count)
     }
 
     // Procedural backdrop & post-process state (allocated lazily; zero overhead when unused)
@@ -329,6 +483,10 @@ export async function gpuMeshes(
       pipeline: GPURenderPipeline | null
       uniformBuffer: GPUBuffer
       bindGroup: GPUBindGroup | null
+      sceneBgView0?: GPUTextureView
+      sceneBg0?: GPUBindGroup
+      sceneBgView1?: GPUTextureView
+      sceneBg1?: GPUBindGroup
       samplesScene: boolean
       failed?: boolean
       pending?: boolean
@@ -350,6 +508,21 @@ export async function gpuMeshes(
       }
       return { bindLayout: postSceneBindLayout, pipelineLayout: postScenePipelineLayout }
     }
+    let blitBindLayout: GPUBindGroupLayout | null = null
+    let blitPipelineLayout: GPUPipelineLayout | null = null
+    function ensureBlitLayout(): { bindLayout: GPUBindGroupLayout; pipelineLayout: GPUPipelineLayout } | null {
+      if (!hasExplicitLayout) return null
+      if (!blitBindLayout || !blitPipelineLayout) {
+        blitBindLayout = device.createBindGroupLayout({
+          entries: [
+            { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+            { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } }
+          ]
+        })
+        blitPipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [blitBindLayout] })
+      }
+      return { bindLayout: blitBindLayout, pipelineLayout: blitPipelineLayout }
+    }
     let gpuDisposed = false
     let backdropShader: ProceduralShader | null = null
     let postShaders: readonly ProceduralShader[] = []
@@ -367,9 +540,28 @@ export async function gpuMeshes(
     let backdropLastDrawMs = -1e9
     let backdropLastRevision = -1
     let backdropLastShaderId = -1
+    let blitShaderModule: GPUShaderModule | null = null
     let blitPipelineDepth: GPURenderPipeline | null = null
     let blitPipelineNoDepth: GPURenderPipeline | null = null
+    let backdropBlitBgView: GPUTextureView | undefined
+    let backdropBlitBg: GPUBindGroup | null = null
+    let fallbackBlitBgView0: GPUTextureView | undefined
+    let fallbackBlitBg0: GPUBindGroup | null = null
+    let fallbackBlitBgView1: GPUTextureView | undefined
+    let fallbackBlitBg1: GPUBindGroup | null = null
     const shaderStartMs = typeof performance !== 'undefined' ? performance.now() : Date.now()
+
+    // Lazily initialized render-pass descriptors & submit scratch array (zero per-frame allocations)
+    let shadowDepthAttachment: GPURenderPassDepthStencilAttachment | null = null
+    let shadowPassDesc: GPURenderPassDescriptor | null = null
+    let backdropColorAttachment: GPURenderPassColorAttachment | null = null
+    let backdropPassDesc: GPURenderPassDescriptor | null = null
+    let mainColorAttachment: GPURenderPassColorAttachment | null = null
+    let mainDepthAttachment: GPURenderPassDepthStencilAttachment | null = null
+    let mainPassDesc: GPURenderPassDescriptor | null = null
+    let postColorAttachment: GPURenderPassColorAttachment | null = null
+    let postPassDesc: GPURenderPassDescriptor | null = null
+    const submitList: GPUCommandBuffer[] = []
 
     const BLIT_WGSL = `
 struct BlitOut {
@@ -390,7 +582,12 @@ struct BlitOut {
 
     function ensureLinearSampler(): GPUSampler | null {
       if (!linearSampler && typeof device.createSampler === 'function') {
-        linearSampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' })
+        linearSampler = device.createSampler({
+          magFilter: 'linear',
+          minFilter: 'linear',
+          addressModeU: 'clamp-to-edge',
+          addressModeV: 'clamp-to-edge'
+        })
       }
       return linearSampler
     }
@@ -400,12 +597,14 @@ struct BlitOut {
       if (cached) return cached
       if (typeof device.createRenderPipeline !== 'function') return null
       try {
-        const mod = device.createShaderModule({ code: BLIT_WGSL })
+        blitShaderModule ??= device.createShaderModule({ code: BLIT_WGSL })
+        const blitLayout = ensureBlitLayout()
         const pipe = device.createRenderPipeline({
-          layout: 'auto',
-          vertex: { module: mod, entryPoint: 'vsMain' },
-          fragment: { module: mod, entryPoint: 'fsMain', targets: [{ format }] },
+          layout: blitLayout ? blitLayout.pipelineLayout : 'auto',
+          vertex: { module: blitShaderModule, entryPoint: 'vsMain' },
+          fragment: { module: blitShaderModule, entryPoint: 'fsMain', targets: [{ format }] },
           primitive: { topology: 'triangle-list' },
+          ...(withDepth && sampleCount > 1 ? { multisample: { count: sampleCount } } : {}),
           ...(withDepth ? { depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'always' } } : {})
         })
         if (withDepth) blitPipelineDepth = pipe
@@ -435,6 +634,7 @@ struct BlitOut {
           vertex: { module: mod, entryPoint: 'vsMain' },
           fragment: { module: mod, entryPoint: 'fsMain', targets: [{ format }] },
           primitive: { topology: 'triangle-list' },
+          ...(withDepth && sampleCount > 1 ? { multisample: { count: sampleCount } } : {}),
           ...(withDepth ? { depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'always' } } : {})
         }
         if (typeof device.createRenderPipeline === 'function') {
@@ -473,6 +673,19 @@ struct BlitOut {
       }
     }
 
+    function invalidatePostBindGroups(): void {
+      for (const entry of shaderEntries.values()) {
+        entry.sceneBgView0 = undefined
+        entry.sceneBg0 = undefined
+        entry.sceneBgView1 = undefined
+        entry.sceneBg1 = undefined
+      }
+      fallbackBlitBgView0 = undefined
+      fallbackBlitBg0 = null
+      fallbackBlitBgView1 = undefined
+      fallbackBlitBg1 = null
+    }
+
     function ensurePostTargets(w: number, h: number, needSecond: boolean): void {
       const usage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING
       if (!postTex0 || postW !== w || postH !== h) {
@@ -484,11 +697,59 @@ struct BlitOut {
         postView1 = undefined
         postW = w
         postH = h
+        invalidatePostBindGroups()
       }
       if (needSecond && !postTex1) {
         postTex1 = device.createTexture({ size: [w, h], format, usage })
         postView1 = postTex1.createView()
+        invalidatePostBindGroups()
       }
+    }
+
+    function getPostSceneBindGroup(
+      entry: GpuShaderEntry,
+      pipe: GPURenderPipeline,
+      srcView: GPUTextureView,
+      samp: GPUSampler
+    ): GPUBindGroup {
+      if (entry.sceneBgView0 === srcView && entry.sceneBg0) return entry.sceneBg0
+      if (entry.sceneBgView1 === srcView && entry.sceneBg1) return entry.sceneBg1
+      const bg = device.createBindGroup({
+        layout: ensurePostSceneLayout()?.bindLayout ?? pipe.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: entry.uniformBuffer } },
+          { binding: 1, resource: srcView },
+          { binding: 2, resource: samp }
+        ]
+      })
+      if (!entry.sceneBg0) {
+        entry.sceneBgView0 = srcView
+        entry.sceneBg0 = bg
+      } else {
+        entry.sceneBgView1 = srcView
+        entry.sceneBg1 = bg
+      }
+      return bg
+    }
+
+    function getFallbackBlitBindGroup(pipe: GPURenderPipeline, srcView: GPUTextureView, samp: GPUSampler): GPUBindGroup {
+      if (fallbackBlitBgView0 === srcView && fallbackBlitBg0) return fallbackBlitBg0
+      if (fallbackBlitBgView1 === srcView && fallbackBlitBg1) return fallbackBlitBg1
+      const bg = device.createBindGroup({
+        layout: ensureBlitLayout()?.bindLayout ?? pipe.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: srcView },
+          { binding: 1, resource: samp }
+        ]
+      })
+      if (!fallbackBlitBg0) {
+        fallbackBlitBgView0 = srcView
+        fallbackBlitBg0 = bg
+      } else {
+        fallbackBlitBgView1 = srcView
+        fallbackBlitBg1 = bg
+      }
+      return bg
     }
 
     return {
@@ -505,42 +766,39 @@ struct BlitOut {
         postShaders = shaders
       },
       draw(matrix, clear, visible, stats, shadowCasters, alphaBatchesSorted) {
+        if (canvas.width <= 0 || canvas.height <= 0) return
         if (cameraTracker.update(matrix)) {
           device.queue.writeBuffer(camera, 0, matrix)
         }
         if (!depth || !depthView || depth.width !== canvas.width || depth.height !== canvas.height) {
           depth?.destroy()
+          msaaTex?.destroy()
           depth = device.createTexture({
-            size: [canvas.width, canvas.height], format: 'depth24plus',
+            size: [canvas.width, canvas.height],
+            format: 'depth24plus',
+            ...(sampleCount > 1 ? { sampleCount } : {}),
             usage: GPUTextureUsage.RENDER_ATTACHMENT
           })
           depthView = depth.createView()
+          if (sampleCount > 1) {
+            msaaTex = device.createTexture({
+              size: [canvas.width, canvas.height],
+              format,
+              sampleCount,
+              usage: GPUTextureUsage.RENDER_ATTACHMENT
+            })
+            msaaView = msaaTex.createView()
+          } else {
+            msaaTex = undefined
+            msaaView = undefined
+          }
         }
-        if (shadowsEnabled && hasShadowSupport && shadowSizeActive < SHADOW_MAP_SIZE) {
-          rebuildBindGroups(SHADOW_MAP_SIZE)
-        }
-
-        const ensureInstanceBuffer = (batch: InstanceBatch, blend: BlendMode) => {
-          let entry = buffers.get(batch)
-          const size = batch.count * INSTANCE_SIZE * 4
-          if (size > device.limits.maxBufferSize) {
-            throw new RangeError('Instance batch exceeds WebGPU maxBufferSize')
+        if (shadowsEnabled && hasShadowSupport) {
+          const wantSize = targetShadowSize()
+          if (shadowSizeActive !== wantSize) {
+            rebuildBindGroups(wantSize)
+            shadowTracker.markDirty()
           }
-          if (!entry || entry.buffer.size < size) {
-            entry?.buffer.destroy()
-            const capacity = Math.min(device.limits.maxBufferSize, Math.max(batch.data.byteLength, size))
-            entry = {
-              buffer: device.createBuffer({ size: capacity, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST }),
-              revision: -1
-            }
-            buffers.set(batch, entry)
-          }
-          const uploadData = resolveBatchUpload(entry, batch, blend, matrix, cameraTracker.revision, instanceSorter)
-          if (uploadData) {
-            device.queue.writeBuffer(entry.buffer, 0, uploadData, 0, batch.count * INSTANCE_SIZE)
-            stats.uploadBytes += size
-          }
-          return entry
         }
 
         const encoder = device.createCommandEncoder()
@@ -549,24 +807,38 @@ struct BlitOut {
         if (shadowsEnabled && shadowPipe && shadowView && shadowBindGroup) {
           const casters = shadowCasters ?? visible
           if (shadowTracker.needsUpdate(casters)) {
-            const spass = encoder.beginRenderPass({
-              colorAttachments: [],
-              depthStencilAttachment: {
-                view: shadowView, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store'
+            if (!shadowDepthAttachment || !shadowPassDesc) {
+              shadowDepthAttachment = {
+                view: shadowView,
+                depthClearValue: 1,
+                depthLoadOp: 'clear',
+                depthStoreOp: 'store'
               }
-            })
+              shadowPassDesc = {
+                colorAttachments: [],
+                depthStencilAttachment: shadowDepthAttachment
+              }
+            } else {
+              shadowDepthAttachment.view = shadowView
+            }
+            const spass = encoder.beginRenderPass(shadowPassDesc)
             spass.setPipeline(shadowPipe)
             spass.setBindGroup(0, shadowBindGroup)
             let sLastMesh: Mesh | undefined
+            let sLastInstanceBuf: GPUBuffer | undefined
             for (let i = 0; i < casters.length; i++) {
               const batch = casters[i]
-              if ((batch.blend ?? 'opaque') !== 'opaque' || !batch.count) continue
-              const entry = ensureInstanceBuffer(batch, 'opaque')
+              if ((batch.blend ?? 'opaque') !== 'opaque' || !batch.count || !batch.mesh.vertexCount) continue
+              const entry = ensureInstanceBuffer(batch, 'opaque', matrix, stats)
+              if (!entry) continue
               if (sLastMesh !== batch.mesh) {
                 spass.setVertexBuffer(0, vertexBuffer(batch.mesh))
                 sLastMesh = batch.mesh
               }
-              spass.setVertexBuffer(1, entry.buffer)
+              if (sLastInstanceBuf !== entry.buffer) {
+                spass.setVertexBuffer(1, entry.buffer)
+                sLastInstanceBuf = entry.buffer
+              }
               spass.draw(batch.mesh.vertexCount, batch.count)
             }
             spass.end()
@@ -602,6 +874,8 @@ struct BlitOut {
               backdropView = backdropTex.createView()
               backdropW = bw
               backdropH = bh
+              backdropBlitBgView = undefined
+              backdropBlitBg = null
             }
             const intervalMs = backdropShader.fps === 0
               ? Infinity
@@ -613,9 +887,14 @@ struct BlitOut {
             if (shouldRender && backdropView) {
               const packed = backdropShader.packUniforms(bw, bh, timeSec, lighting.sunDir)
               device.queue.writeBuffer(entry.uniformBuffer, 0, packed)
-              const bpass = encoder.beginRenderPass({
-                colorAttachments: [{ view: backdropView, clearValue: clear, loadOp: 'clear', storeOp: 'store' }]
-              })
+              if (!backdropColorAttachment || !backdropPassDesc) {
+                backdropColorAttachment = { view: backdropView, clearValue: clear, loadOp: 'clear', storeOp: 'store' }
+                backdropPassDesc = { colorAttachments: [backdropColorAttachment] }
+              } else {
+                backdropColorAttachment.view = backdropView
+                backdropColorAttachment.clearValue = clear
+              }
+              const bpass = encoder.beginRenderPass(backdropPassDesc)
               bpass.setPipeline(entry.pipeline)
               bpass.setBindGroup(0, entry.bindGroup)
               bpass.draw(3, 1)
@@ -633,28 +912,52 @@ struct BlitOut {
         const screenView = context.getCurrentTexture().createView()
         const mainColorView = usePost && postView0 ? postView0 : screenView
         const effectiveClear = backdropShader?.fallbackColor ?? clear
+        const useMsaa = sampleCount > 1 && Boolean(msaaView)
+        const targetColorView = useMsaa && msaaView ? msaaView : mainColorView
 
-        const pass = encoder.beginRenderPass({
-          colorAttachments: [{
-            view: mainColorView, clearValue: effectiveClear, loadOp: 'clear', storeOp: 'store'
-          }],
-          depthStencilAttachment: {
-            view: depthView, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'discard'
+        if (!mainColorAttachment || !mainDepthAttachment || !mainPassDesc) {
+          mainColorAttachment = {
+            view: targetColorView,
+            resolveTarget: useMsaa ? mainColorView : undefined,
+            clearValue: effectiveClear,
+            loadOp: 'clear',
+            storeOp: useMsaa ? 'discard' : 'store'
           }
-        })
+          mainDepthAttachment = {
+            view: depthView,
+            depthClearValue: 1,
+            depthLoadOp: 'clear',
+            depthStoreOp: 'discard'
+          }
+          mainPassDesc = {
+            colorAttachments: [mainColorAttachment],
+            depthStencilAttachment: mainDepthAttachment
+          }
+        } else {
+          mainColorAttachment.view = targetColorView
+          mainColorAttachment.resolveTarget = useMsaa ? mainColorView : undefined
+          mainColorAttachment.storeOp = useMsaa ? 'discard' : 'store'
+          mainColorAttachment.clearValue = effectiveClear
+          mainDepthAttachment.view = depthView
+        }
+
+        const pass = encoder.beginRenderPass(mainPassDesc)
 
         // Draw procedural backdrop inside the main pass before 3D geometry
         if (backdropShader && !backdropShader.disposed) {
           if (scaledBackdropReady && backdropView && blitPipelineDepth && linearSampler) {
-            const blitBg = device.createBindGroup({
-              layout: blitPipelineDepth.getBindGroupLayout(0),
-              entries: [
-                { binding: 0, resource: backdropView },
-                { binding: 1, resource: linearSampler }
-              ]
-            })
+            if (backdropBlitBgView !== backdropView || !backdropBlitBg) {
+              backdropBlitBg = device.createBindGroup({
+                layout: ensureBlitLayout()?.bindLayout ?? blitPipelineDepth.getBindGroupLayout(0),
+                entries: [
+                  { binding: 0, resource: backdropView },
+                  { binding: 1, resource: linearSampler }
+                ]
+              })
+              backdropBlitBgView = backdropView
+            }
             pass.setPipeline(blitPipelineDepth)
-            pass.setBindGroup(0, blitBg)
+            pass.setBindGroup(0, backdropBlitBg)
             pass.draw(3, 1)
           } else if (backdropShader.resolutionScale === 1 && backdropShader.fps === undefined) {
             const entry = ensureGpuShaderEntry(backdropShader, true)
@@ -671,23 +974,19 @@ struct BlitOut {
         }
 
         pass.setBindGroup(0, bindGroup)
-        let lastMesh: Mesh | undefined
-        let lastBlend: BlendMode | undefined
-        const drawBatch = (batch: InstanceBatch) => {
-          const blend: BlendMode = batch.blend ?? 'opaque'
-          if (blend !== lastBlend) {
-            pass.setPipeline(pipelines[blend])
-            lastBlend = blend
-          }
-          const entry = ensureInstanceBuffer(batch, blend)
-          if (lastMesh !== batch.mesh) {
-            pass.setVertexBuffer(0, vertexBuffer(batch.mesh))
-            lastMesh = batch.mesh
-          }
-          pass.setVertexBuffer(1, entry.buffer)
-          pass.draw(batch.mesh.vertexCount, batch.count)
-        }
+        activePass = pass
+        activeMatrix = matrix
+        activeStats = stats
+        lastMesh = undefined
+        lastBlend = undefined
+        lastInstanceBuf = undefined
         forEachOrderedBatch(matrix, visible, alphaBatchesSorted === true, getBatchSorter, drawBatch)
+        activePass = null
+        activeMatrix = null
+        activeStats = null
+        lastMesh = undefined
+        lastBlend = undefined
+        lastInstanceBuf = undefined
         pass.end()
 
         // Post-processing passes
@@ -700,23 +999,19 @@ struct BlitOut {
             const dstView = isLast ? screenView : pingView
             const entry = !ps.disposed ? ensureGpuShaderEntry(ps, false) : null
             const pbg = entry && entry.pipeline
-              ? (entry.samplesScene
-                  ? device.createBindGroup({
-                      layout: ensurePostSceneLayout()?.bindLayout ?? entry.pipeline.getBindGroupLayout(0),
-                      entries: [
-                        { binding: 0, resource: { buffer: entry.uniformBuffer } },
-                        { binding: 1, resource: srcView },
-                        { binding: 2, resource: linearSampler }
-                      ]
-                    })
-                  : entry.bindGroup)
+              ? (entry.samplesScene ? getPostSceneBindGroup(entry, entry.pipeline, srcView, linearSampler) : entry.bindGroup)
               : null
             if (entry && entry.pipeline && pbg) {
               const packed = ps.packUniforms(canvas.width, canvas.height, timeSec, lighting.sunDir)
               device.queue.writeBuffer(entry.uniformBuffer, 0, packed)
-              const ppass = encoder.beginRenderPass({
-                colorAttachments: [{ view: dstView, clearValue: clear, loadOp: 'clear', storeOp: 'store' }]
-              })
+              if (!postColorAttachment || !postPassDesc) {
+                postColorAttachment = { view: dstView, clearValue: clear, loadOp: 'clear', storeOp: 'store' }
+                postPassDesc = { colorAttachments: [postColorAttachment] }
+              } else {
+                postColorAttachment.view = dstView
+                postColorAttachment.clearValue = clear
+              }
+              const ppass = encoder.beginRenderPass(postPassDesc)
               ppass.setPipeline(entry.pipeline)
               ppass.setBindGroup(0, pbg)
               ppass.draw(3, 1)
@@ -728,16 +1023,15 @@ struct BlitOut {
               // Fallback passthrough blit so a failed/disposed/pending post shader never leaves the screen blank
               const fallbackBlit = ensureBlitPipeline(false)
               if (fallbackBlit) {
-                const fbg = device.createBindGroup({
-                  layout: fallbackBlit.getBindGroupLayout(0),
-                  entries: [
-                    { binding: 0, resource: srcView },
-                    { binding: 1, resource: linearSampler }
-                  ]
-                })
-                const fpass = encoder.beginRenderPass({
-                  colorAttachments: [{ view: dstView, clearValue: clear, loadOp: 'clear', storeOp: 'store' }]
-                })
+                const fbg = getFallbackBlitBindGroup(fallbackBlit, srcView, linearSampler)
+                if (!postColorAttachment || !postPassDesc) {
+                  postColorAttachment = { view: dstView, clearValue: clear, loadOp: 'clear', storeOp: 'store' }
+                  postPassDesc = { colorAttachments: [postColorAttachment] }
+                } else {
+                  postColorAttachment.view = dstView
+                  postColorAttachment.clearValue = clear
+                }
+                const fpass = encoder.beginRenderPass(postPassDesc)
                 fpass.setPipeline(fallbackBlit)
                 fpass.setBindGroup(0, fbg)
                 fpass.draw(3, 1)
@@ -748,7 +1042,9 @@ struct BlitOut {
           }
         }
 
-        device.queue.submit([encoder.finish()])
+        submitList[0] = encoder.finish()
+        device.queue.submit(submitList)
+        submitList.length = 0
       },
       setLighting(next) {
         lighting = normalizeLighting(next)
@@ -775,11 +1071,13 @@ struct BlitOut {
         for (const entry of buffers.values()) entry.buffer.destroy()
         for (const buf of meshes.values()) buf.destroy()
         for (const entry of shaderEntries.values()) entry.uniformBuffer.destroy()
+        invalidatePostBindGroups()
         shaderEntries.clear()
         buffers.clear()
         meshes.clear()
         camera.destroy()
         depth?.destroy()
+        msaaTex?.destroy()
         shadowTex?.destroy()
         postTex0?.destroy()
         postTex1?.destroy()
@@ -788,12 +1086,29 @@ struct BlitOut {
         shadowView = undefined
         depth = undefined
         depthView = undefined
+        msaaTex = undefined
+        msaaView = undefined
         postTex0 = undefined
         postView0 = undefined
         postTex1 = undefined
         postView1 = undefined
         backdropTex = undefined
         backdropView = undefined
+        backdropBlitBgView = undefined
+        backdropBlitBg = null
+        blitShaderModule = null
+        blitPipelineDepth = null
+        blitPipelineNoDepth = null
+        shadowDepthAttachment = null
+        shadowPassDesc = null
+        backdropColorAttachment = null
+        backdropPassDesc = null
+        mainColorAttachment = null
+        mainDepthAttachment = null
+        mainPassDesc = null
+        postColorAttachment = null
+        postPassDesc = null
+        submitList.length = 0
         context.unconfigure()
         device.destroy()
       }
