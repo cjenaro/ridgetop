@@ -37,11 +37,31 @@
             <select name="workload">
               <option value="static">Static batches</option>
               <option value="dynamic">Animated batches</option>
+              <option value="shadows">Directional shadows (2048px PCF, animated)</option>
+              <option value="shadows-static">Directional shadows (2048px PCF, static)</option>
+              <option value="state-churn">Multi-batch state churn (48 batches, 8 meshes)</option>
               <option value="backdrop">Static + Procedural Backdrop (50% res)</option>
               <option value="post">Static + Backdrop + Post-Process</option>
             </select>
           </label>
           <button id="run">Run benchmark</button>
+        </div>
+        <div class="benchmark-controls">
+          <label>Pacing
+            <select name="pacing">
+              <option value="raf" selected>VSync (requestAnimationFrame)</option>
+              <option value="unthrottled">Unthrottled (MessageChannel)</option>
+            </select>
+          </label>
+          <label>Stress
+            <select name="stress">
+              <option value="1" selected>1× pass / frame</option>
+              <option value="2">2× passes / frame</option>
+              <option value="4">4× passes / frame</option>
+              <option value="8">8× passes / frame</option>
+              <option value="16">16× passes / frame</option>
+            </select>
+          </label>
         </div>
       </form>
       <div class="telemetry-bar">
