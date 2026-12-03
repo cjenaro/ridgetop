@@ -561,8 +561,8 @@ export function panDioramaCamera(
   const rz = -dyPx * worldScaleZ
   const c = Math.cos(cam.yaw)
   const s = Math.sin(cam.yaw)
-  cam.goalTx += rx * c - rz * s
-  cam.goalTz += rx * s + rz * c
+  cam.goalTx += rx * c + rz * s
+  cam.goalTz += -rx * s + rz * c
   cam.tx = cam.goalTx
   cam.tz = cam.goalTz
   clampDioramaTarget(cam)

@@ -217,6 +217,15 @@ test('WorldMap3DCamera supports pan, zoom clamping, orbit, focus convergence, re
   const beforeTx = cam.tx
   panDioramaCamera(cam, -120, -60, 1280, 720)
   assert.ok(cam.tx > beforeTx, 'Dragging left should pan camera target east (+X)')
+  // Rotated panning follows camera-relative screen axes
+  resetDioramaCamera(cam, true)
+  cam.yaw = 0.5
+  cam.goalYaw = 0.5
+  const rotBeforeTx = cam.tx
+  const rotBeforeTz = cam.tz
+  panDioramaCamera(cam, 120, 0, 1280, 720)
+  assert.ok(cam.tx < rotBeforeTx, 'Dragging right at +yaw should shift camera target left (-X)')
+  assert.ok(cam.tz > rotBeforeTz, 'Dragging right at +yaw should shift camera target along -screenRight (+Z)')
   panDioramaCamera(cam, -50000, -50000, 1280, 720)
   assert.ok(Math.abs(cam.tx) <= DIORAMA_W * 0.45 && Math.abs(cam.tz) <= DIORAMA_D * 0.45)
 

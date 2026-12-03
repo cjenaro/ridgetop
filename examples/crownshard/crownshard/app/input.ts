@@ -214,7 +214,7 @@ export function installInputListeners(s: CrownshardSession): void {
               const dx = nextPinch.midX - s.worldMapPinch.midX
               const dy = nextPinch.midY - s.worldMapPinch.midY
               if (Math.hypot(dx, dy) > 0.5) {
-                panDioramaCamera(s.worldMap3DCam, dx, dy, w, h)
+                rotateDioramaCamera(s.worldMap3DCam, -dx * 0.006, dy * 0.0045)
               }
               s.uiDirty = true
             }
@@ -231,7 +231,7 @@ export function installInputListeners(s: CrownshardSession): void {
           const dy = y - s.worldMapDrag.lastY
           if (Math.hypot(dx, dy) > 2) s.worldMapDrag.dragged = true
           if (s.worldMapDrag.mode === 'orbit') {
-            rotateDioramaCamera(s.worldMap3DCam, dx * 0.005, dy * 0.004)
+            rotateDioramaCamera(s.worldMap3DCam, -dx * 0.005, dy * 0.004)
           } else {
             panDioramaCamera(s.worldMap3DCam, dx, dy, w, h)
           }
@@ -263,7 +263,9 @@ export function installInputListeners(s: CrownshardSession): void {
             const dx = nextPinch.midX - s.pinchState.midX
             const dy = nextPinch.midY - s.pinchState.midY
             if (Math.hypot(dx, dy) > 0.5) {
-              s.scene.panCamera(-dx * 0.022, -dy * 0.022)
+              s.scene.rotateCamera(-dx * 0.0065)
+              s.scene.tiltCamera(dy * 0.0055)
+              s.uiDirty = true
             }
             s.hudRev++
           }
@@ -282,8 +284,15 @@ export function installInputListeners(s: CrownshardSession): void {
           s.scene.setHoveredCell(null)
         }
         if (s.boardDrag.dragged) {
-          s.scene.rotateCamera((x - s.boardDrag.lastX) * 0.0055)
-          s.scene.tiltCamera((y - s.boardDrag.lastY) * 0.0055)
+          const dx = x - s.boardDrag.lastX
+          const dy = y - s.boardDrag.lastY
+          if (s.boardDrag.pointerType === 'touch') {
+            const panScale = 0.022 * s.scene.getCameraZoom()
+            s.scene.panCamera(-dx * panScale, -dy * panScale)
+          } else {
+            s.scene.rotateCamera(-dx * 0.0055)
+            s.scene.tiltCamera(dy * 0.0055)
+          }
           s.boardDrag.lastX = x
           s.boardDrag.lastY = y
           s.uiDirty = true
@@ -433,7 +442,7 @@ export function installInputListeners(s: CrownshardSession): void {
       }
       if (event.button !== 0 && event.pointerType === 'mouse') return
   
-      // Touch supports 2-finger pinch-to-zoom/pan, 1-finger drag-to-orbit/tilt, and tap-to-preview
+      // Touch supports 1-finger drag-to-pan, 2-finger rotate/tilt/pinch-zoom, and tap-to-preview
       if (event.pointerType === 'touch') {
         s.activeTouches.set(event.pointerId, { x, y })
         try { s.uiCanvas.setPointerCapture?.(event.pointerId) } catch { /* synthetic pointer */ }
