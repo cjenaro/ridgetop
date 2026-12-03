@@ -1205,7 +1205,7 @@ function emitGlsl(composedSource: string, program: GlslProgram, reflection: Shad
     if (decl.kind === 'io' && decl.qualifier === 'out' && decl.typeName === 'vec4') hasOutColor = true
   }
 
-  const header: string[] = ['#version 300 es', 'precision highp float;']
+  const header: string[] = ['#version 300 es', 'precision highp float;', 'precision highp int;']
   if (!declaredUniforms.has('uResolution')) header.push('uniform vec2 uResolution;')
   if (!declaredUniforms.has('uTime')) header.push('uniform float uTime;')
   if (!declaredUniforms.has('uSunDir') && reflection.usesSunDir) header.push('uniform vec3 uSunDir;')

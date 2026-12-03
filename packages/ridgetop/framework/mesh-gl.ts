@@ -412,6 +412,7 @@ void main() { pixel = texture(uScene, vUv); }`
   }
 
   function ensureColorTarget(current: GlColorTarget | null, w: number, h: number, withDepth: boolean): GlColorTarget | null {
+    if (w < 1 || h < 1) return null
     if (current && current.width === w && current.height === h && (!withDepth || Boolean(current.depthRb))) {
       return current
     }
@@ -441,9 +442,18 @@ void main() { pixel = texture(uScene, vUv); }`
         gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depthRb)
       }
     }
+    const status = typeof gl.checkFramebufferStatus === 'function'
+      ? gl.checkFramebufferStatus(gl.FRAMEBUFFER)
+      : gl.FRAMEBUFFER_COMPLETE
     gl.bindFramebuffer(gl.FRAMEBUFFER, null)
     // Restore shadow map binding on TEXTURE0 so 3D rendering never hits a framebuffer feedback loop
     gl.bindTexture(gl.TEXTURE_2D, shadowTex)
+    if (status !== gl.FRAMEBUFFER_COMPLETE) {
+      if (depthRb) gl.deleteRenderbuffer(depthRb)
+      gl.deleteFramebuffer(fbo)
+      gl.deleteTexture(tex)
+      return null
+    }
     return { fbo, tex, depthRb, width: w, height: h }
   }
 
@@ -557,6 +567,7 @@ void main() { pixel = texture(uScene, vUv); }`
               // Blit cached/scaled backdrop onto the scene target or default framebuffer
               gl.bindFramebuffer(gl.FRAMEBUFFER, sceneTarget ? sceneTarget.fbo : null)
               gl.viewport(0, 0, canvas.width, canvas.height)
+              gl.depthMask(true)
               gl.clear(gl.DEPTH_BUFFER_BIT)
               if (!backdropBlitProgram) {
                 backdropBlitProgram = compileProgram(gl, FULLSCREEN_GLSL_VERTEX, BLIT_FRAGMENT)
@@ -573,10 +584,8 @@ void main() { pixel = texture(uScene, vUv); }`
               gl.enable(gl.DEPTH_TEST)
               gl.depthMask(true)
               gl.useProgram(program)
-              if (shadowTex) {
-                gl.activeTexture(gl.TEXTURE0)
-                gl.bindTexture(gl.TEXTURE_2D, shadowTex)
-              }
+              gl.activeTexture(gl.TEXTURE0)
+              gl.bindTexture(gl.TEXTURE_2D, shadowTex)
               drewBackdrop = true
             }
           } else {
@@ -623,13 +632,13 @@ void main() { pixel = texture(uScene, vUv); }`
               gl.polygonOffset(-1, -1)
             }
             gl.depthMask(false)
-            gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
+            gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
             gl.uniform1i(blendModeLoc, 1)
           } else {
             gl.enable(gl.BLEND)
             if (hasPolygonOffset) gl.disable(gl.POLYGON_OFFSET_FILL)
             gl.depthMask(false)
-            gl.blendFunc(gl.SRC_ALPHA, gl.ONE)
+            gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE, gl.ZERO, gl.ONE)
             gl.uniform1i(blendModeLoc, 2)
           }
         }
@@ -689,10 +698,8 @@ void main() { pixel = texture(uScene, vUv); }`
         gl.enable(gl.DEPTH_TEST)
         gl.depthMask(true)
         gl.useProgram(program)
-        if (shadowTex) {
-          gl.activeTexture(gl.TEXTURE0)
-          gl.bindTexture(gl.TEXTURE_2D, shadowTex)
-        }
+        gl.activeTexture(gl.TEXTURE0)
+        gl.bindTexture(gl.TEXTURE_2D, shadowTex)
       }
 
       gl.bindVertexArray(null)

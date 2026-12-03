@@ -72,7 +72,8 @@ void main() {
     float boltLocalT = fract(uTime * 0.42);
     float trigger = step(0.78, boltRand.x);
     float flash = exp(-abs(boltLocalT - 0.12) * 32.0) + 0.5 * exp(-abs(boltLocalT - 0.21) * 42.0);
-    float region = exp(-pow(p.x - (boltRand.y - 0.5) * aspect * 1.4, 2.0) * 3.5);
+    float boltDx = p.x - (boltRand.y - 0.5) * aspect * 1.4;
+    float region = exp(-(boltDx * boltDx) * 3.5);
     sky += vec3(0.42, 0.56, 0.78) * trigger * flash * region * cloudMask * 0.65;
   }
 

@@ -94,7 +94,8 @@ void main() {
   // Warm dusk / hearthside horizon bounce synced subtly to campfire flicker
   float horizonBand = exp(-abs(uv.y - (horizon + 0.05)) * 7.5);
   float centerWarmth = exp(-p.x * p.x * 1.45);
-  vec3 duskGlow = vec3(0.76, 0.44, 0.28) * (0.24 + 0.10 * uFirePulse);
+  float horizonPulse = 0.5 + 0.35 * sin(uTime * 5.2) + 0.15 * sin(uTime * 11.7);
+  vec3 duskGlow = vec3(0.76, 0.44, 0.28) * (0.24 + 0.10 * max(uFirePulse, horizonPulse));
   sky += duskGlow * horizonBand * (0.45 + 0.55 * centerWarmth) * (1.0 - 0.45 * uArmoryDim);
 
   // Subtle moonlit/sunlit atmospheric scattering halo in upper left
@@ -234,13 +235,21 @@ export function createCrownshardCampShaders(): CrownshardCampShaders {
     }
   })
 
+  let lastCampShift = 0
+  let lastArmoryDim = 0
+
   return {
     backdrop,
     post,
     update(campShift: number, firePulse: number, armoryDim: number) {
-      backdrop.setUniform('uCampShift', campShift)
-      backdrop.setUniform('uFirePulse', firePulse)
-      backdrop.setUniform('uArmoryDim', armoryDim)
+      if (Math.abs(campShift - lastCampShift) > 1e-4) {
+        backdrop.setUniform('uCampShift', campShift)
+        lastCampShift = campShift
+      }
+      if (Math.abs(armoryDim - lastArmoryDim) > 1e-4) {
+        backdrop.setUniform('uArmoryDim', armoryDim)
+        lastArmoryDim = armoryDim
+      }
       post.setUniform('uCampShift', campShift)
       post.setUniform('uFirePulse', firePulse)
       post.setUniform('uArmoryDim', armoryDim)

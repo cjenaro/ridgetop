@@ -405,8 +405,10 @@ export function bakeShaderPixels(
     gl.bindVertexArray(vao)
 
     const dt = 1 / fps
+    gl.clearColor(0, 0, 0, 0)
     for (let f = 0; f < frames; f++) {
       const t = timeOffset + f * dt
+      gl.clear(gl.COLOR_BUFFER_BIT)
       applyGlShaderUniforms(gl, program, shader, width, height, t, sunDir)
       gl.drawArrays(gl.TRIANGLES, 0, 3)
       gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, frameBuf)
