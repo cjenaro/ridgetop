@@ -2,8 +2,10 @@ import { createSpring } from 'ridgetop'
 import type { HudPainter } from 'ridgetop'
 import { isTestingActive } from 'ridgetop/testing'
 import { CHAPTERS, CHAPTER_BY_ID, EQUIPMENT_BY_ID, HERO_SPECS, RARITY_ORDER } from '../data.ts'
-import { CROWNLESS_DEEP_MAX_FLOOR, abandonBattle, areDiscoveryTipsEnabled, autoEquipBestFit, cancelAutoBattle, checkDiscoveryTipForBattle, clearSave, createInitialState, dismissDiscoveryTip, draftEndlessBlessing, formatEndlessBiomeLabel, getHeroByUid, getNextRecommendedStage, getSelectedCrownlessDeepFloor, getStageMasteryRecord, getWorldMapEventById, getWorldMapStageVisibility, isCrownlessDeepStage, isEndlessUnlocked, isStageUnlocked, resetDiscoveryTips, restoreBattleState, selectEndlessWaveStage, setActionCameraEnabled, setDiscoveryTipsEnabled, setSelectedCrownlessDeepFloor, skipAllDiscoveryTips, startChapterBattle, startEndlessRun, startWorldEventBattle, syncTurnBoundaryTracker, isActionCameraEnabled } from '../simulation.ts'
-import type { CodexTab } from '../simulation.ts'
+import { CROWNLESS_DEEP_MAX_FLOOR, abandonBattle, areDiscoveryTipsEnabled, autoEquipBestFit, cancelAutoBattle, checkDiscoveryTipForBattle, clearSave, createInitialState, dismissDiscoveryTip, draftEndlessBlessing, formatEndlessBiomeLabel, getActiveDiscoveryTip, getHeroByUid, getNextRecommendedStage, getSelectedCrownlessDeepFloor, getStageMasteryRecord, getTutorialSteps, getWorldMapEventById, getWorldMapStageVisibility, isCrownlessDeepStage, isEndlessUnlocked, isStageUnlocked, resetDiscoveryTips, restoreBattleState, selectEndlessWaveStage, setActionCameraEnabled, setDiscoveryTipsEnabled, setSelectedCrownlessDeepFloor, skipAllDiscoveryTips, startChapterBattle, startEndlessRun, startWorldEventBattle, syncTurnBoundaryTracker, isActionCameraEnabled } from '../simulation.ts'
+import type { CodexTab, DiscoveryTipSpec } from '../simulation.ts'
+import { dismissScreenDiscoveryTip, getActiveScreenDiscoveryTip } from '../discovery-tips.ts'
+import type { DiscoveryTipScreen } from '../discovery-tips.ts'
 import type { BattleSaveSnapshot, EndlessBlessingId, OwnedEquipCard } from '../types.ts'
 import { getUnlockedCampTabs, isCampTabUnlocked, shouldLaunchDirectlyIntoBattle1 } from '../progression-unlocks.ts'
 import { applyOtaStatus, reopenOtaBanner } from '../ota-ui.ts'
@@ -160,6 +162,11 @@ export type SceneTransitionKind = 'none' | 'wipe' | 'dissolve'
   }
 
   export function setCampTab(s: CrownshardSession, next: CampTab) {
+    if (s.campTab !== next) {
+      s.tutorialTipId = null
+      s.tutorialStepIndex = 0
+      s.tutorialLayoutRetryKey = ''
+    }
     s.campTab = next
     clearArmoryHover(s, true)
     if (s.screen === 'camp') {
@@ -599,6 +606,9 @@ export type SceneTransitionKind = 'none' | 'wipe' | 'dissolve'
     s.audio.unlock()
     if (fresh) {
       s.resumableBattle = null
+      s.tutorialTipId = null
+      s.tutorialStepIndex = 0
+      s.tutorialLayoutRetryKey = ''
       syncTurnBoundaryTracker(s.turnSaveTracker, null)
       clearSave(s.page.storage)
       s.state = createInitialState((Date.now() & 0xffff) || 1337)
@@ -643,9 +653,81 @@ export type SceneTransitionKind = 'none' | 'wipe' | 'dissolve'
     s.hudRev++
   }
 
+  export function getVisibleTutorialScreen(s: CrownshardSession): DiscoveryTipScreen | null {
+    if (!areDiscoveryTipsEnabled(s.state.campaign)) return null
+    if (s.screen === 'battle') {
+      if (s.focusMode || s.combatLogOpen) return null
+      return getActiveDiscoveryTip(s.state) ? 'battle' : null
+    }
+    if (s.screen === 'world') {
+      if (s.focusMode) return null
+      return getActiveScreenDiscoveryTip(s.state.campaign, 'world_map') ? 'world_map' : null
+    }
+    if (s.screen === 'camp') {
+      if (s.mobileCampCollapsed || s.packAnim || s.fanfare) return null
+      return getActiveScreenDiscoveryTip(s.state.campaign, 'camp') ? 'camp' : null
+    }
+    if (s.screen === 'codex') {
+      return getActiveScreenDiscoveryTip(s.state.campaign, 'codex') ? 'codex' : null
+    }
+    return null
+  }
+
+  export function syncGuidedTutorialStep(s: CrownshardSession, tip: DiscoveryTipSpec): number {
+    const steps = getTutorialSteps(tip)
+    if (s.tutorialTipId !== tip.id) {
+      s.tutorialTipId = tip.id
+      s.tutorialStepIndex = 0
+    } else if (s.tutorialStepIndex >= steps.length) {
+      s.tutorialStepIndex = Math.max(0, steps.length - 1)
+    } else if (s.tutorialStepIndex < 0) {
+      s.tutorialStepIndex = 0
+    }
+    return s.tutorialStepIndex
+  }
+
+  export function advanceGuidedTutorial(s: CrownshardSession, screenKey: DiscoveryTipScreen): boolean {
+    const activeTip = screenKey === 'battle'
+      ? getActiveDiscoveryTip(s.state)
+      : getActiveScreenDiscoveryTip(s.state.campaign, screenKey)
+    if (!activeTip) return false
+    const steps = getTutorialSteps(activeTip)
+    const curIdx = syncGuidedTutorialStep(s, activeTip)
+    if (curIdx + 1 < steps.length) {
+      s.tutorialStepIndex = curIdx + 1
+      s.state.sounds.push({ kind: 'card', pitch: 1.04 })
+      s.uiDirty = true
+      s.hudRev++
+      return true
+    }
+    s.tutorialTipId = null
+    s.tutorialStepIndex = 0
+    if (screenKey === 'battle') {
+      return dismissCurrentDiscoveryTip(s)
+    }
+    const dismissed = dismissScreenDiscoveryTip(s.state.campaign, screenKey)
+    if (!dismissed) return false
+    s.state.sounds.push({ kind: 'card', pitch: 1.08 })
+    saveNow(s)
+    s.uiDirty = true
+    s.hudRev++
+    return true
+  }
+
+  export function retreatGuidedTutorial(s: CrownshardSession): boolean {
+    if (s.tutorialStepIndex <= 0) return false
+    s.tutorialStepIndex -= 1
+    s.state.sounds.push({ kind: 'card', pitch: 0.96 })
+    s.uiDirty = true
+    s.hudRev++
+    return true
+  }
+
   export function dismissCurrentDiscoveryTip(s: CrownshardSession): boolean {
     const dismissed = dismissDiscoveryTip(s.state)
     if (!dismissed) return false
+    s.tutorialTipId = null
+    s.tutorialStepIndex = 0
     s.state.sounds.push({ kind: 'card', pitch: 1.06 })
     saveNow(s)
     s.uiDirty = true
@@ -655,6 +737,8 @@ export type SceneTransitionKind = 'none' | 'wipe' | 'dissolve'
 
   export function skipAllTipsNow(s: CrownshardSession) {
     skipAllDiscoveryTips(s.state)
+    s.tutorialTipId = null
+    s.tutorialStepIndex = 0
     s.state.sounds.push({ kind: 'card', pitch: 0.9 })
     saveNow(s)
     s.uiDirty = true
@@ -665,6 +749,8 @@ export type SceneTransitionKind = 'none' | 'wipe' | 'dissolve'
     s.audio.unlock()
     const nextEnabled = !areDiscoveryTipsEnabled(s.state.campaign)
     setDiscoveryTipsEnabled(s.state, nextEnabled)
+    s.tutorialTipId = null
+    s.tutorialStepIndex = 0
     if (nextEnabled && s.state.battle) {
       checkDiscoveryTipForBattle(s.state)
     }
@@ -688,11 +774,18 @@ export type SceneTransitionKind = 'none' | 'wipe' | 'dissolve'
   export function resetDiscoveryTipsNow(s: CrownshardSession) {
     s.audio.unlock()
     resetDiscoveryTips(s.state)
+    s.tutorialTipId = null
+    s.tutorialStepIndex = 0
+    s.tutorialLayoutRetryKey = ''
     if (s.state.battle) {
       checkDiscoveryTipForBattle(s.state)
     }
     s.state.sounds.push({ kind: 'card', pitch: 1.18 })
     saveNow(s)
+    if (s.screen === 'paused') {
+      setScreen(s, 'battle')
+      return
+    }
     s.uiDirty = true
     s.hudRev++
   }

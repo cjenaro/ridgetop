@@ -12,7 +12,7 @@ import { checkDiscoveryTipForWorldMap, getActiveScreenDiscoveryTip } from '../di
 import { getViewportProfile, showToast, saveNow, openStory, getTestingBarTopRightClearance, formatResumableBattleLabel, resumeSavedBattle, discardResumableBattle, openPendingEndlessDraft, openCodex, openCamp } from '../app/session.ts'
 import type { CrownshardSession } from '../app/session.ts'
 import { getSelectedStage, cancelWorldDeployFlyIn, focusWorldMapOn, focusWorldMapOnPoint, resetWorldMapOverview } from '../app/world-map-controller.ts'
-import { buildExitFocusPill, buildScreenDiscoveryTipNode } from './overlays.ts'
+import { buildExitFocusPill, buildGuidedTutorialOverlay } from './overlays.ts'
 import { buildWorldMapInspector } from './world-map-inspector.ts'
 
 export type ScreenSession = CrownshardSession
@@ -261,24 +261,13 @@ export type ScreenSession = CrownshardSession
       crownlessDeepUnlocked: unlockedSet.has('abyssal_deep'),
       endlessUnlocked: endlessReady
     }) ?? getActiveScreenDiscoveryTip(camp, 'world_map')
-    const wmTipTopY = topH + outerPad + 10
-      + (s.resumableBattle ? (isCompact ? 48 : 54) : 0)
-      + (nextReadyMilestone ? (isCompact ? 40 : 44) : 0)
-    const wmTipW = mobile
-      ? Math.min(w - outerPad * 2 - (narrowPhone ? zoomCtrlW + 8 : 0), 312)
-      : Math.min(326, Math.max(220, w - inspW - outerPad * 3))
     const activeInspH = !s.worldMapInspectorOpen
       ? 0
       : selectedEvent
         ? (mobile ? Math.min(maxInspH, Math.round(h * 0.58)) : Math.min(maxInspH, 444))
         : inspH
-    const wmTipFits = Boolean(wmTip) && (!mobile || wmTipTopY + 124 < h - activeInspH - 16)
-    const wmTipNodes: LayoutNode[] = wmTip && wmTipFits
-      ? [buildScreenDiscoveryTipNode(s, 'world_map', wmTip, vp, {
-          anchor: 'top-left',
-          width: wmTipW,
-          inset: [outerPad, wmTipTopY]
-        })]
+    const wmTipNodes: LayoutNode[] = wmTip
+      ? [buildGuidedTutorialOverlay(s, 'world_map', wmTip, vp, w, h)]
       : []
 
     // Omit map pins occluded behind the floating Stage/Event Inspector so non-button inspector clicks never pass through
@@ -680,8 +669,8 @@ export type ScreenSession = CrownshardSession
         }
       })]),
 
-      ...wmTipNodes,
-      ...(s.worldMapInspectorOpen ? [inspectorPanel] : [])
+      ...(s.worldMapInspectorOpen ? [inspectorPanel] : []),
+      ...wmTipNodes
     ])
   }
 

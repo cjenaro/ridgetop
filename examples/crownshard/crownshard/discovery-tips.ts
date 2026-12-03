@@ -1,17 +1,13 @@
-import { HERO_SPECS } from './data.ts'
 import { getEffectiveHeroSkill } from './sub-specializations.ts'
 import { cellHeightLevel, isUnitDowned, terrainWalkable } from './types.ts'
 import type {
   BattleState,
   BattleUnit,
   CampaignState,
-  CombatForecast,
   DiscoveryTipId,
   GameState,
   GridCoord,
-  PathOpportunityPreview,
-  TileTerrain,
-  TurnOrderActionPreview
+  TileTerrain
 } from './types.ts'
 import { computeZocPerimeterTiles, getOpposingZocSentinelsAt } from './zoc.ts'
 
@@ -26,519 +22,32 @@ import { computeZocPerimeterTiles, getOpposingZocSentinelsAt } from './zoc.ts'
  * - Players can dismiss the active tip or disable all tips (`skipAllDiscoveryTips`).
  */
 
-export type DiscoveryTipScreen = 'battle' | 'world_map' | 'camp' | 'codex'
+import { DISCOVERY_TIPS, DISCOVERY_TIP_BY_ID, DISCOVERY_TIP_IDS } from './discovery-tips-catalog.ts'
+import type {
+  CampDiscoveryTabId,
+  CampDiscoveryTipContext,
+  DiscoveryTipCategory,
+  DiscoveryTipIcon,
+  DiscoveryTipScreen,
+  DiscoveryTipSpec,
+  DiscoveryTipTriggerContext,
+  GuidedTutorialStep,
+  SpotlightTargetKind,
+  WorldMapDiscoveryTipContext
+} from './discovery-tips-catalog.ts'
 
-export type DiscoveryTipIcon =
-  | 'flag'
-  | 'sword'
-  | 'up'
-  | 'crit'
-  | 'sparkle'
-  | 'bolt'
-  | 'shield'
-  | 'cards'
-  | 'star'
-  | 'heart'
-  | 'target'
-
-export type DiscoveryTipCategory =
-  | 'basics'
-  | 'tactics'
-  | 'terrain'
-  | 'combat'
-  | 'mission'
-  | 'world'
-  | 'camp'
-  | 'codex'
-
-export interface DiscoveryTipSpec {
-  readonly id: DiscoveryTipId
-  readonly screen: DiscoveryTipScreen
-  readonly title: string
-  readonly body: string
-  readonly touchBody?: string
-  readonly category: DiscoveryTipCategory
-  readonly icon: DiscoveryTipIcon
-  readonly accentHex: string
-  readonly hotkeyHint?: string
-}
-
-export interface DiscoveryTipTriggerContext {
-  readonly hoveredCell?: GridCoord | null
-  readonly forecast?: CombatForecast | null
-  readonly pathOa?: PathOpportunityPreview | null
-  readonly hoveredTerrain?: TileTerrain | null
-  readonly turnPreview?: TurnOrderActionPreview | null
-}
-
-export interface WorldMapDiscoveryTipContext {
-  readonly selectedStageId?: string | null
-  readonly selectedCleared?: boolean
-  readonly hasWorldEvent?: boolean
-  readonly oakhavenUnlocked?: boolean
-  readonly masteryUnlocked?: boolean
-  readonly challengeUnlocked?: boolean
-  readonly isBossRematch?: boolean
-  readonly crownlessDeepUnlocked?: boolean
-  readonly endlessUnlocked?: boolean
-}
-
-export type CampDiscoveryTabId = 'squad' | 'armory' | 'deck' | 'forge' | 'packs'
-
-export interface CampDiscoveryTipContext {
-  readonly activeTab: CampDiscoveryTabId
-  readonly has3StarHero?: boolean
-  readonly hasSetPiece?: boolean
-  readonly bondsUnlocked?: boolean
-  readonly temperingUnlocked?: boolean
-}
-
-export const DISCOVERY_TIPS: readonly DiscoveryTipSpec[] = [
-  // ── Battle tips (original 11) ─────────────────────────────────────────────
-  {
-    id: 'deploy',
-    screen: 'battle',
-    title: 'Squad Deployment',
-    body: 'Click a hero and any blue tile to reposition or swap. Press F to rotate facing before starting.',
-    touchBody: 'Tap a hero and any blue tile to reposition or swap. Tap Rotate to adjust facing before starting.',
-    category: 'basics',
-    icon: 'flag',
-    accentHex: '#5eeeff',
-    hotkeyHint: 'F Rotate · Space Start'
-  },
-  {
-    id: 'move_attack',
-    screen: 'battle',
-    title: 'Move, Strike & Wait-to-Face',
-    body: 'Click blue tiles to move or foes to Move+Strike. End early with Wait (Space) to save CT and pick facing.',
-    touchBody: 'Tap blue tiles to move or foes to Move+Strike. Tap Wait early to save CT and pick facing.',
-    category: 'basics',
-    icon: 'sword',
-    accentHex: '#ffd24d',
-    hotkeyHint: '1-4 Skills · Space Wait'
-  },
-  {
-    id: 'high_ground',
-    screen: 'battle',
-    title: 'High Ground Advantage',
-    body: 'Elevated ridges boost attack damage up to +35% and extend ranged reach. Claim stairs and hills early.',
-    touchBody: 'Elevated ridges boost attack damage up to +35% and extend ranged reach. Tap stairs and hills to claim them early.',
-    category: 'terrain',
-    icon: 'up',
-    accentHex: '#66e6a3'
-  },
-  {
-    id: 'facing_backstab',
-    screen: 'battle',
-    title: 'Flank & Backstab Arcs',
-    body: 'Strike from the side (+15% Flank) or rear (+30% Backstab) for bonus damage and to bypass melee counters.',
-    touchBody: 'Tap behind or beside foes to strike from Flank (+15%) or Backstab (+30%) arcs and bypass melee counters.',
-    category: 'tactics',
-    icon: 'crit',
-    accentHex: '#ff9a44'
-  },
-  {
-    id: 'shrine',
-    screen: 'battle',
-    title: 'Sanctuary Shrines',
-    body: 'Hold a glowing Sun Shrine to heal +14 HP at turn start, gain +1 DEF cover, and sustain AP for tactic turns.',
-    touchBody: 'Move onto a glowing Sun Shrine to heal +14 HP at turn start, gain +1 DEF cover, and sustain AP.',
-    category: 'terrain',
-    icon: 'sparkle',
-    accentHex: '#7ce8ff'
-  },
-  {
-    id: 'hazards',
-    screen: 'battle',
-    title: 'Interactive Hazards',
-    body: 'Lava Geysers erupt with Burn, Ice adds +1 glide, Cursed Altars trade HP for Empower+AP, Tall Grass shields ranged hits, and Barricades break.',
-    touchBody: 'Tap hazard tiles to inspect: Lava Geysers burn, Ice glides +1, Cursed Altars grant Empower+AP, and Tall Grass shields ranged hits.',
-    category: 'terrain',
-    icon: 'bolt',
-    accentHex: '#ff7052'
-  },
-  {
-    id: 'zoc',
-    screen: 'battle',
-    title: 'Zone of Control',
-    body: 'Leaving a tile beside an enemy melee sentinel triggers a 75% Opportunity Attack. Rogues slip past safely.',
-    touchBody: 'Leaving a tile beside an enemy melee sentinel triggers a 75% Opportunity Attack. Rogues slip past safely.',
-    category: 'tactics',
-    icon: 'shield',
-    accentHex: '#ff8c2b'
-  },
-  {
-    id: 'tactic_cards',
-    screen: 'battle',
-    title: 'Tactic Cards & AP',
-    body: 'Spend blue AP crystals to cast Tactic Cards from your hand without using a hero action. AP refills each round.',
-    touchBody: 'Tap a Tactic Card in your hand and spend blue AP crystals without using a hero action. AP refills each round.',
-    category: 'basics',
-    icon: 'cards',
-    accentHex: '#63d2ff'
-  },
-  {
-    id: 'status_combos',
-    screen: 'battle',
-    title: 'Elemental Status Combos',
-    body: 'Chain elements & statuses: Fire+Slow triggers Shatter, Frost on Wet/Ice Freezes, Fire+Grass spreads Wildfire, Fire+Poison triggers Combust.',
-    touchBody: 'Chain elements & statuses: Fire+Slow triggers Shatter, Frost on Wet/Ice Freezes, Fire+Grass spreads Wildfire, Fire+Poison triggers Combust.',
-    category: 'combat',
-    icon: 'star',
-    accentHex: '#c884ff'
-  },
-  {
-    id: 'ko_revive',
-    screen: 'battle',
-    title: '3-Turn Downed Window',
-    body: 'Fallen heroes stay downed for 3 turns before KO. Use a Cleric revive skill or healing tactic to bring them back!',
-    touchBody: 'Fallen heroes stay downed for 3 turns before KO. Tap a Cleric revive skill or healing tactic to bring them back!',
-    category: 'combat',
-    icon: 'heart',
-    accentHex: '#ff6b8b'
-  },
-  {
-    id: 'objective_special',
-    screen: 'battle',
-    title: 'Special Mission Objective',
-    body: 'Watch the top-left objective badge: Assassinate targets the boss, Defend guards a shrine/turns, and Seize claims goals or chests.',
-    touchBody: 'Check the top-left objective badge: Assassinate targets the boss, Defend guards a shrine or turns, and Seize claims goals or chests.',
-    category: 'mission',
-    icon: 'target',
-    accentHex: '#ffd24d'
-  },
-
-  // ── Battle tips (expanded 9) ──────────────────────────────────────────────
-  {
-    id: 'pincer',
-    screen: 'battle',
-    title: 'Pincer Follow-Up Strikes',
-    body: 'Bracket a foe between two allies on opposite sides to trigger a free Pincer follow-up strike for extra damage.',
-    touchBody: 'Position two allies on opposite sides of a foe to trigger a free Pincer follow-up strike for extra damage.',
-    category: 'tactics',
-    icon: 'sword',
-    accentHex: '#ffb84d'
-  },
-  {
-    id: 'forced_movement',
-    screen: 'battle',
-    title: 'Push, Pull & Slam Collisions',
-    body: 'Shove foes into walls, units, or off ledges for bonus slam & fall damage, or knock them onto hazards.',
-    touchBody: 'Tap a push, pull, or swap skill to shove foes into walls, units, hazards, or off ledges for bonus impact damage.',
-    category: 'tactics',
-    icon: 'bolt',
-    accentHex: '#ff8a4c'
-  },
-  {
-    id: 'destructible_cover',
-    screen: 'battle',
-    title: 'Destructible Cover',
-    body: 'Barricades and Cracked Pillars block paths and ranged fire, but heavy attacks and shoves can shatter them open.',
-    touchBody: 'Tap Barricades or Cracked Pillars with attacks or knockbacks to shatter cover and open new lanes.',
-    category: 'terrain',
-    icon: 'shield',
-    accentHex: '#e0a96d'
-  },
-  {
-    id: 'counter_attack',
-    screen: 'battle',
-    title: 'Melee Counter-Attacks',
-    body: 'Front-facing melee foes retaliate if they survive your strike. Attack from flank/rear, range, or stun them to avoid counters.',
-    touchBody: 'Front-facing melee foes counter if they survive. Tap flank or rear tiles, use range, or stun them to strike safely.',
-    category: 'combat',
-    icon: 'crit',
-    accentHex: '#ff645c'
-  },
-  {
-    id: 'ct_timeline',
-    screen: 'battle',
-    title: 'CT Turn Order & Saving CT',
-    body: 'Speed fills each unit\'s Charge Time bar along the top timeline. Waiting without acting saves CT so your hero acts sooner.',
-    touchBody: 'Speed fills each unit\'s CT bar on the top timeline. Tap Wait without acting to save CT and take your next turn sooner.',
-    category: 'basics',
-    icon: 'sparkle',
-    accentHex: '#5eeeff',
-    hotkeyHint: 'Space Wait'
-  },
-  {
-    id: 'weather',
-    screen: 'battle',
-    title: 'Weather & Time of Day',
-    body: 'Rain boosts frost & slows fire, Blizzards chill movement, and Dusk raises crit odds. Check the weather badge to adapt.',
-    touchBody: 'Rain boosts frost & slows fire, Blizzards chill movement, and Dusk raises crit odds. Tap the weather badge to inspect.',
-    category: 'terrain',
-    icon: 'sparkle',
-    accentHex: '#7ec8ff'
-  },
-  {
-    id: 'boss_telegraph',
-    screen: 'battle',
-    title: 'Boss Telegraph Zones',
-    body: 'Glowing red telegraph tiles warn where a boss will unleash a devastating attack next turn. Move allies clear before impact!',
-    touchBody: 'Glowing red telegraph tiles mark an incoming boss attack. Tap safe tiles to move your heroes clear before impact!',
-    category: 'combat',
-    icon: 'target',
-    accentHex: '#ff4f6d'
-  },
-  {
-    id: 'stage_mechanic',
-    screen: 'battle',
-    title: 'Dynamic Stage Mechanic',
-    body: 'This battlefield has a unique shifting rule—such as rising tides, gale gusts, or timed reinforcements. Plan turns around it!',
-    touchBody: 'This battlefield has a shifting rule—such as rising tides, gale gusts, or timed reinforcements. Plan each turn around it!',
-    category: 'mission',
-    icon: 'star',
-    accentHex: '#b48cff'
-  },
-  {
-    id: 'bond_assist',
-    screen: 'battle',
-    title: 'Hero Bond Assists',
-    body: 'Bonded heroes fighting within 2 tiles boost each other\'s ATK, crit chance, and Pincer follow-ups. Keep partners close!',
-    touchBody: 'Bonded heroes fighting within 2 tiles boost each other\'s ATK, crit chance, and Pincer follow-ups. Keep partners close!',
-    category: 'tactics',
-    icon: 'heart',
-    accentHex: '#ff85c0'
-  },
-  {
-    id: 'bond_tactic',
-    screen: 'battle',
-    title: 'Bonded Tactics & Formations',
-    body: 'Bonded partners trigger role combos from formation (Phalanx Overwatch, Crossfire, Anvil & Hammer, Elemental Relay, Woven in Light). Higher Bond Ranks unlock stronger reactions!',
-    touchBody: 'Bonded partners trigger role combos from formation (Phalanx Overwatch, Crossfire, Anvil & Hammer, Elemental Relay, Woven in Light). Higher Bond Ranks unlock stronger reactions!',
-    category: 'tactics',
-    icon: 'heart',
-    accentHex: '#ff96c5'
-  },
-
-  // ── World Map tips (8) ────────────────────────────────────────────────────
-  {
-    id: 'map_overview',
-    screen: 'world_map',
-    title: 'Campaign World Map',
-    body: 'Click any unlocked landmark to inspect enemies, objectives, and rewards before deploying. Visit Camp anytime to upgrade.',
-    touchBody: 'Tap any unlocked landmark to inspect enemies, objectives, and rewards before deploying. Tap Camp anytime to upgrade.',
-    category: 'world',
-    icon: 'flag',
-    accentHex: '#5eeeff'
-  },
-  {
-    id: 'map_mastery',
-    screen: 'world_map',
-    title: '3-Star Stage Mastery',
-    body: 'Earn up to 3 Mastery Stars per stage (Clear, No KO, Under Turn Par) to unlock bonus chests and milestone rewards.',
-    touchBody: 'Earn up to 3 Mastery Stars per stage (Clear, No KO, Under Turn Par) to unlock bonus chests and milestone rewards.',
-    category: 'world',
-    icon: 'star',
-    accentHex: '#ffd24d'
-  },
-  {
-    id: 'map_oakhaven',
-    screen: 'world_map',
-    title: 'Oakhaven Town & Exchange',
-    body: 'Oakhaven is a safe hub town—trade Gold at the Exchange for Dust, Hero Shards, and Relic bundles that refresh between battles.',
-    touchBody: 'Tap Oakhaven to visit the Exchange and trade Gold for Dust, Hero Shards, and Relic bundles that refresh between battles.',
-    category: 'world',
-    icon: 'sparkle',
-    accentHex: '#66e6a3'
-  },
-  {
-    id: 'map_world_event',
-    screen: 'world_map',
-    title: 'Roaming World Events',
-    body: 'Timed map events appear between cleared roads—intercept Goblin Ambushes, enter Gauntlets, or shop Wandering Merchants before they expire.',
-    touchBody: 'Tap glowing map events before they expire to intercept Goblin Ambushes, enter Gauntlets, or shop Wandering Merchants.',
-    category: 'world',
-    icon: 'bolt',
-    accentHex: '#ff9a44'
-  },
-  {
-    id: 'map_challenge_tiers',
-    screen: 'world_map',
-    title: 'Veteran & Mythic Tiers',
-    body: 'Replay cleared stages on Veteran or Mythic difficulty with optional mutators for multiplied Gold, Dust, and Shard payouts.',
-    touchBody: 'Tap Veteran or Mythic on cleared stages and toggle mutators for multiplied Gold, Dust, and Shard payouts.',
-    category: 'world',
-    icon: 'crit',
-    accentHex: '#c884ff'
-  },
-  {
-    id: 'map_boss_rematch',
-    screen: 'world_map',
-    title: 'Boss-Less Skirmish Rematches',
-    body: 'Cleared boss arenas stay replayable as boss-less garrison skirmishes for 60% replay gold without the defeated boss.',
-    touchBody: 'Tap cleared boss arenas to replay a boss-less garrison skirmish for 60% replay gold.',
-    category: 'world',
-    icon: 'target',
-    accentHex: '#ff5f7e'
-  },
-  {
-    id: 'map_crownless_deep',
-    screen: 'world_map',
-    title: 'The Crownless Deep',
-    body: 'Descend multi-floor Abyssal trials for escalating challenges and rare endgame rewards. Tune your squad between floors.',
-    touchBody: 'Tap the Crownless Deep to descend multi-floor Abyssal trials for escalating challenges and rare endgame rewards.',
-    category: 'world',
-    icon: 'shield',
-    accentHex: '#9d7dff'
-  },
-  {
-    id: 'map_endless',
-    screen: 'world_map',
-    title: 'Endless Spire',
-    body: 'Battle infinite waves and draft stacking Blessings after each clear to push your best Endless Spire streak.',
-    touchBody: 'Tap Endless Spire to battle infinite waves and draft stacking Blessings after each clear to push your best streak.',
-    category: 'world',
-    icon: 'up',
-    accentHex: '#5ce1e6'
-  },
-
-  // ── Camp tips (8) ─────────────────────────────────────────────────────────
-  {
-    id: 'camp_squad_merge',
-    screen: 'camp',
-    title: 'Squad Roster & Star Merges',
-    body: 'Click heroes to set your active squad and merge 3 matching copies per tier (1★ → 2★ → 3★ → 4★) to unlock branching evolutions.',
-    touchBody: 'Tap heroes to set your active squad and merge 3 matching copies per tier (1★ → 2★ → 3★ → 4★) to unlock branching evolutions.',
-    category: 'camp',
-    icon: 'star',
-    accentHex: '#ffd24d'
-  },
-  {
-    id: 'camp_subspec',
-    screen: 'camp',
-    title: 'Branching Class Evolutions',
-    body: '3★ heroes permanently split into one of two branches; merge 3 of the same branch to reach 4★ and unlock a permanent Capstone.',
-    touchBody: 'Tap a 3★ hero to lock its permanent class branch; merge 3 of the same branch to reach 4★ and pick a Capstone.',
-    category: 'camp',
-    icon: 'sparkle',
-    accentHex: '#c884ff'
-  },
-  {
-    id: 'camp_armory_diff',
-    screen: 'camp',
-    title: 'Armory & Stat Diffs',
-    body: 'Hover or select weapons, armor, and relics to compare green/red stat diffs before equipping them to your active hero.',
-    touchBody: 'Tap weapons, armor, and relics to preview green/red stat diffs before equipping them to your active hero.',
-    category: 'camp',
-    icon: 'shield',
-    accentHex: '#66e6a3'
-  },
-  {
-    id: 'camp_temper_sets',
-    screen: 'camp',
-    title: 'Tempering & Gear Sets',
-    body: 'Spend Gold (or fuse a matching duplicate) to Temper equipment up to +5, and equip 2 pieces from the same Gear Set to activate powerful set bonuses.',
-    touchBody: 'Tap Temper to spend Gold (or a duplicate) upgrading gear up to +5, and equip 2 matching Set pieces for powerful set bonuses.',
-    category: 'camp',
-    icon: 'up',
-    accentHex: '#ff9a44'
-  },
-  {
-    id: 'camp_forge',
-    screen: 'camp',
-    title: 'The Forge & Salvaging',
-    body: 'Salvage spare equipment for Dust, then craft targeted weapons, armor, relics, or Hero Shards directly at the Forge.',
-    touchBody: 'Tap spare gear to Salvage for Dust, then craft targeted weapons, armor, relics, or Hero Shards directly at the Forge.',
-    category: 'camp',
-    icon: 'bolt',
-    accentHex: '#ff7052'
-  },
-  {
-    id: 'camp_tactic_deck',
-    screen: 'camp',
-    title: 'Tactic Deck Builder',
-    body: 'Curate which Tactic Cards enter your battle draw pile—keep a lean deck so your strongest spells cycle reliably.',
-    touchBody: 'Tap Tactic Cards to add or remove them from your battle deck—keep a lean deck so your best spells cycle reliably.',
-    category: 'camp',
-    icon: 'cards',
-    accentHex: '#63d2ff'
-  },
-  {
-    id: 'camp_packs_pity',
-    screen: 'camp',
-    title: 'Card Packs & Pity Tracker',
-    body: 'Open Recruit, Vanguard, or Sovereign packs for new heroes, gear, and tactics. Built-in pity guarantees Epic and Legendary pulls.',
-    touchBody: 'Tap Recruit, Vanguard, or Sovereign packs for heroes, gear, and tactics. Built-in pity guarantees Epic and Legendary pulls.',
-    category: 'camp',
-    icon: 'sparkle',
-    accentHex: '#ffd24d'
-  },
-  {
-    id: 'camp_bonds',
-    screen: 'camp',
-    title: 'Hero Bonds',
-    body: 'Deploying the same pair of heroes together builds Bond Ranks (I–III), unlocking combat banter and adjacent assist bonuses.',
-    touchBody: 'Deploying the same pair of heroes together builds Bond Ranks (I–III), unlocking combat banter and adjacent assist bonuses.',
-    category: 'camp',
-    icon: 'heart',
-    accentHex: '#ff85c0'
-  },
-
-  // ── Codex tips (1) ────────────────────────────────────────────────────────
-  {
-    id: 'codex_overview',
-    screen: 'codex',
-    title: 'Tactical Codex & Bestiary',
-    body: 'Browse unlocked rules, terrain effects, elemental combos, and defeated enemy stats anytime—and replay tips from Settings.',
-    touchBody: 'Tap any tab to browse rules, terrain effects, elemental combos, and defeated enemy stats—and replay tips from Settings.',
-    category: 'codex',
-    icon: 'flag',
-    accentHex: '#7ce8ff'
-  }
-]
-
-export const DISCOVERY_TIP_IDS: readonly DiscoveryTipId[] = DISCOVERY_TIPS.map(t => t.id)
-
-const DISCOVERY_TIP_MAP: ReadonlyMap<DiscoveryTipId, DiscoveryTipSpec> = new Map(
-  DISCOVERY_TIPS.map(spec => [spec.id, spec])
-)
-
-function requireDiscoveryTip(id: DiscoveryTipId): DiscoveryTipSpec {
-  const spec = DISCOVERY_TIP_MAP.get(id)
-  if (!spec) throw new Error(`Missing discovery tip spec: ${id}`)
-  return spec
-}
-
-export const DISCOVERY_TIP_BY_ID: Readonly<Record<DiscoveryTipId, DiscoveryTipSpec>> = {
-  deploy: requireDiscoveryTip('deploy'),
-  move_attack: requireDiscoveryTip('move_attack'),
-  high_ground: requireDiscoveryTip('high_ground'),
-  facing_backstab: requireDiscoveryTip('facing_backstab'),
-  shrine: requireDiscoveryTip('shrine'),
-  hazards: requireDiscoveryTip('hazards'),
-  zoc: requireDiscoveryTip('zoc'),
-  tactic_cards: requireDiscoveryTip('tactic_cards'),
-  status_combos: requireDiscoveryTip('status_combos'),
-  ko_revive: requireDiscoveryTip('ko_revive'),
-  objective_special: requireDiscoveryTip('objective_special'),
-  pincer: requireDiscoveryTip('pincer'),
-  forced_movement: requireDiscoveryTip('forced_movement'),
-  destructible_cover: requireDiscoveryTip('destructible_cover'),
-  counter_attack: requireDiscoveryTip('counter_attack'),
-  ct_timeline: requireDiscoveryTip('ct_timeline'),
-  weather: requireDiscoveryTip('weather'),
-  boss_telegraph: requireDiscoveryTip('boss_telegraph'),
-  stage_mechanic: requireDiscoveryTip('stage_mechanic'),
-  bond_assist: requireDiscoveryTip('bond_assist'),
-  bond_tactic: requireDiscoveryTip('bond_tactic'),
-  map_overview: requireDiscoveryTip('map_overview'),
-  map_mastery: requireDiscoveryTip('map_mastery'),
-  map_oakhaven: requireDiscoveryTip('map_oakhaven'),
-  map_world_event: requireDiscoveryTip('map_world_event'),
-  map_challenge_tiers: requireDiscoveryTip('map_challenge_tiers'),
-  map_boss_rematch: requireDiscoveryTip('map_boss_rematch'),
-  map_crownless_deep: requireDiscoveryTip('map_crownless_deep'),
-  map_endless: requireDiscoveryTip('map_endless'),
-  camp_squad_merge: requireDiscoveryTip('camp_squad_merge'),
-  camp_subspec: requireDiscoveryTip('camp_subspec'),
-  camp_armory_diff: requireDiscoveryTip('camp_armory_diff'),
-  camp_temper_sets: requireDiscoveryTip('camp_temper_sets'),
-  camp_forge: requireDiscoveryTip('camp_forge'),
-  camp_tactic_deck: requireDiscoveryTip('camp_tactic_deck'),
-  camp_packs_pity: requireDiscoveryTip('camp_packs_pity'),
-  camp_bonds: requireDiscoveryTip('camp_bonds'),
-  codex_overview: requireDiscoveryTip('codex_overview')
+export { DISCOVERY_TIPS, DISCOVERY_TIP_BY_ID, DISCOVERY_TIP_IDS }
+export type {
+  CampDiscoveryTabId,
+  CampDiscoveryTipContext,
+  DiscoveryTipCategory,
+  DiscoveryTipIcon,
+  DiscoveryTipScreen,
+  DiscoveryTipSpec,
+  DiscoveryTipTriggerContext,
+  GuidedTutorialStep,
+  SpotlightTargetKind,
+  WorldMapDiscoveryTipContext
 }
 
 const VALID_TIP_SET: ReadonlySet<string> = new Set<string>(DISCOVERY_TIP_IDS)
@@ -565,6 +74,44 @@ export function getDiscoveryTipBody(spec: DiscoveryTipSpec, isTouch: boolean): s
 /** Return desktop hotkey hint, or `undefined` on touch devices where keyboard shortcuts do not apply. */
 export function getDiscoveryTipHotkey(spec: DiscoveryTipSpec, isTouch: boolean): string | undefined {
   return isTouch ? undefined : spec.hotkeyHint
+}
+
+/**
+ * Return the ordered guided tutorial steps for a tip spec.
+ * Multi-step tutorials return their explicit `steps` array; single-concept tips
+ * synthesize a 1-step entry so every tutorial renders through the unified spotlight flow.
+ */
+export function getTutorialSteps(spec: DiscoveryTipSpec): readonly GuidedTutorialStep[] {
+  if (spec.steps && spec.steps.length > 0) return spec.steps
+  return [
+    {
+      title: spec.title,
+      body: spec.body,
+      touchBody: spec.touchBody,
+      actionPrompt: spec.actionPrompt,
+      touchActionPrompt: spec.touchActionPrompt,
+      spotlightIds: spec.spotlightIds,
+      spotlightKind: spec.spotlightKind,
+      icon: spec.icon,
+      accentHex: spec.accentHex,
+      hotkeyHint: spec.hotkeyHint
+    }
+  ]
+}
+
+/** Return modality-appropriate body text for a guided tutorial step. */
+export function getGuidedStepBody(step: GuidedTutorialStep, isTouch: boolean): string {
+  return isTouch && step.touchBody ? step.touchBody : step.body
+}
+
+/** Return modality-appropriate action prompt for a guided tutorial step. */
+export function getGuidedStepActionPrompt(step: GuidedTutorialStep, isTouch: boolean): string | undefined {
+  return isTouch && step.touchActionPrompt ? step.touchActionPrompt : step.actionPrompt
+}
+
+/** Return desktop hotkey hint for a guided step, or `undefined` on touch devices. */
+export function getGuidedStepHotkey(step: GuidedTutorialStep, isTouch: boolean): string | undefined {
+  return isTouch ? undefined : step.hotkeyHint
 }
 
 /** Normalize raw `seenTips` array from saves: filter to valid tip IDs and deduplicate preserving order. */
@@ -913,6 +460,16 @@ export function checkDiscoveryTipForCamp(
       candidates.push('camp_packs_pity')
       break
     }
+  }
+
+  // If the currently active Camp tip belongs to a different tab, clear it cleanly so this tab's
+  // tutorial can show immediately (the previous tab's tip stays unseen and will re-trigger on return).
+  if (
+    campaign.activeScreenTipId &&
+    getDiscoveryTipSpec(campaign.activeScreenTipId)?.screen === 'camp' &&
+    !candidates.includes(campaign.activeScreenTipId)
+  ) {
+    campaign.activeScreenTipId = null
   }
 
   return activateScreenDiscoveryTip(campaign, 'camp', candidates)

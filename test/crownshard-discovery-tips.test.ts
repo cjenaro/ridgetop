@@ -19,6 +19,10 @@ import {
   getDiscoveryTipBody,
   getDiscoveryTipHotkey,
   getDiscoveryTipSpec,
+  getGuidedStepActionPrompt,
+  getGuidedStepBody,
+  getGuidedStepHotkey,
+  getTutorialSteps,
   hasSeenDiscoveryTip,
   isDiscoveryTipId,
   normalizeSeenTips,
@@ -52,7 +56,7 @@ import type {
   SaveData,
   TileTerrain
 } from '../examples/crownshard/crownshard/types.ts'
-import { drawDiscoveryTipCard } from '../examples/crownshard/crownshard/ui-art.ts'
+import { drawDiscoveryTipCard, drawTutorialSpotlightBackdrop } from '../examples/crownshard/crownshard/ui-art.ts'
 
 function memoryStorage(initial: Record<string, string> = {}): StorageLike & { store: Map<string, string> } {
   const store = new Map<string, string>(Object.entries(initial))
@@ -844,4 +848,98 @@ test('modality-aware tip helpers return touch-clean copy and omit hotkeys on tou
   // Verify specific desktop tips retain their hotkeys on desktop
   assert.ok(getDiscoveryTipHotkey(DISCOVERY_TIP_BY_ID.deploy, false))
   assert.ok(getDiscoveryTipHotkey(DISCOVERY_TIP_BY_ID.move_attack, false))
+})
+
+test('guided multi-step tutorials cover Battle, World Map, all Camp menu tabs, and Codex with touch-clean copy', () => {
+  const multiStepMenus: readonly DiscoveryTipId[] = [
+    'deploy',
+    'move_attack',
+    'tactic_cards',
+    'map_overview',
+    'camp_squad_merge',
+    'camp_armory_diff',
+    'camp_tactic_deck',
+    'camp_forge',
+    'camp_packs_pity',
+    'codex_overview'
+  ]
+
+  for (const id of multiStepMenus) {
+    const spec = DISCOVERY_TIP_BY_ID[id]
+    const steps = getTutorialSteps(spec)
+    assert.ok(steps.length >= 2, `Expected multi-step guided tutorial for ${id}, got ${steps.length}`)
+    for (let i = 0; i < steps.length; i++) {
+      const step = steps[i]
+      assert.ok(step.title.length >= 4, `Step ${i} of ${id} needs a title`)
+      assert.ok(
+        (step.spotlightIds && step.spotlightIds.length > 0) || Boolean(step.spotlightKind),
+        `Step ${i} of ${id} must specify spotlightIds or spotlightKind`
+      )
+      const desktopBody = getGuidedStepBody(step, false)
+      const touchBody = getGuidedStepBody(step, true)
+      assert.ok(desktopBody.length >= 20, `Step ${i} of ${id} needs desktop body`)
+      assert.ok(touchBody.length >= 20, `Step ${i} of ${id} needs touch body`)
+      assert.equal(/click/i.test(touchBody), false, `Step ${i} of ${id} touchBody must not mention Click`)
+      assert.equal(/\bpress\s/i.test(touchBody), false, `Step ${i} of ${id} touchBody must not mention Press`)
+      assert.equal(/\(space\)/i.test(touchBody), false, `Step ${i} of ${id} touchBody must not mention (Space)`)
+      assert.equal(getGuidedStepHotkey(step, true), undefined, `Step ${i} of ${id} must omit hotkey on touch`)
+
+      const touchPrompt = getGuidedStepActionPrompt(step, true)
+      if (touchPrompt) {
+        assert.equal(/click/i.test(touchPrompt), false, `Step ${i} of ${id} touchActionPrompt must not mention Click`)
+      }
+    }
+  }
+
+  // Single-step tips synthesize cleanly into a 1-step array
+  for (const spec of DISCOVERY_TIPS) {
+    const steps = getTutorialSteps(spec)
+    assert.ok(steps.length >= 1, `Expected >= 1 tutorial step for ${spec.id}`)
+  }
+
+  // Switching Camp tabs replaces an unseen tip from a previous tab without marking it seen
+  const state = createInitialState(909)
+  assert.equal(checkDiscoveryTipForCamp(state.campaign, { activeTab: 'squad' })?.id, 'camp_squad_merge')
+  assert.equal(checkDiscoveryTipForCamp(state.campaign, { activeTab: 'armory' })?.id, 'camp_armory_diff')
+  assert.equal(hasSeenDiscoveryTip(state.campaign, 'camp_squad_merge'), false)
+  assert.equal(checkDiscoveryTipForCamp(state.campaign, { activeTab: 'squad' })?.id, 'camp_squad_merge')
+})
+
+test('drawTutorialSpotlightBackdrop and multi-step drawDiscoveryTipCard render cleanly on Canvas 2D', () => {
+  const fake = fakeCanvas2dContext()
+  const { ctx, texts } = fake
+  const viewport = { x: 0, y: 0, width: 1280, height: 720 }
+  const spotlight = { x: 40, y: 580, width: 320, height: 90 }
+  const cardRect = { x: 40, y: 380, width: 360, height: 170 }
+
+  // With spotlight + directional connector arrow
+  drawTutorialSpotlightBackdrop(ctx, viewport, {
+    spotlight,
+    cardRect,
+    accentHex: '#5eeeff',
+    pulse: 0.75
+  })
+  // Without spotlight (full-screen dim)
+  drawTutorialSpotlightBackdrop(ctx, viewport, {
+    spotlight: null,
+    accentHex: '#ffd24d',
+    pulse: 0.25
+  })
+  // Multi-step card with progress dots & action prompt
+  drawDiscoveryTipCard(ctx, cardRect, DISCOVERY_TIP_BY_ID.deploy, {
+    compact: false,
+    stepIndex: 1,
+    stepCount: 3,
+    actionPrompt: 'Tap Rotate on any selected hero.'
+  })
+
+  assert.ok(fake.ops > 0, 'Expected Canvas 2D draw operations for spotlight backdrop & guided card')
+  assert.ok(
+    texts.some(t => t.includes('STEP 2 / 3')),
+    `Expected step progress header in rendered texts, got: ${texts.join(' | ')}`
+  )
+  assert.ok(
+    texts.some(t => t.includes('Tap Rotate on any selected hero.')),
+    'Expected action prompt text in rendered texts'
+  )
 })

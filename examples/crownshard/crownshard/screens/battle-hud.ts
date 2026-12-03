@@ -3,14 +3,12 @@ import type { CanvasWidgetDrawState, LayoutNode, LayoutRect } from 'ridgetop/ui'
 import { WEATHER_SPECS, cancelAutoBattle, cancelWaitFacingPicker, computeZocPerimeterTiles, effectiveSpeed, formatBossTelegraphHudSummary, formatCoverTooltip, formatWeatherHudLabel, getAct1StageMechanicStatus, getActiveDiscoveryTip, getMaxCombatLogScroll, getObjectiveProgressText, getTelegraphsAtCell, getUnitByUid, isEnemyShrouded, previewTurnOrderAfterAction, selectHeroByUid } from '../simulation.ts'
 import { cellHeightLevel } from '../types.ts'
 import type { TurnOrderActionPreview } from '../types.ts'
-import { drawAutoBattlePill, drawBattleBanterToast, drawBossTelegraphBanner, drawButton, drawChallengeHudBadges, drawCombatLogPanel, drawDiscoveryTipCard, drawEndlessBlessingsHudPill, drawHintPill, drawIconButton, drawObjectiveBadge, drawPanel, drawPortraitTile, drawText, drawTimelineBg, drawToolbarBg, drawTurnOrderCallout, drawTurnOrderPreviewBanner, drawTurnTimelinePreviewOverlay, drawTurnToken, drawWeatherDetailCard, drawWeatherHudPill, COLOR, RADIUS } from '../ui-art.ts'
+import { drawAutoBattlePill, drawBattleBanterToast, drawBossTelegraphBanner, drawButton, drawChallengeHudBadges, drawCombatLogPanel, drawEndlessBlessingsHudPill, drawHintPill, drawIconButton, drawObjectiveBadge, drawPanel, drawPortraitTile, drawText, drawTimelineBg, drawToolbarBg, drawTurnOrderCallout, drawTurnOrderPreviewBanner, drawTurnTimelinePreviewOverlay, drawTurnToken, drawWeatherDetailCard, drawWeatherHudPill, COLOR, RADIUS } from '../ui-art.ts'
 import { uiCopy } from '../viewport-profile.ts'
 import { areAdvancedBattleToolsUnlocked } from '../progression-unlocks.ts'
-import { getDiscoveryTipBody, getDiscoveryTipHotkey } from '../discovery-tips.ts'
-import type { DiscoveryTipSpec } from '../discovery-tips.ts'
-import { TERRAIN_LABEL, getViewportProfile, battleUnitPortrait, skipAllTipsNow, dismissCurrentDiscoveryTip } from '../app/session.ts'
+import { TERRAIN_LABEL, getViewportProfile, battleUnitPortrait } from '../app/session.ts'
 import type { CrownshardSession } from '../app/session.ts'
-import { buildExitFocusPill } from './overlays.ts'
+import { buildExitFocusPill, buildGuidedTutorialOverlay } from './overlays.ts'
 import { resolveActiveForecast, resolveTurnActionPreviewKind, scrollCombatLog } from '../app/battle-controller.ts'
 import { buildBattleDockSection } from './battle-dock.ts'
 
@@ -419,91 +417,6 @@ export type ScreenSession = CrownshardSession
         }
       })] : []),
 
-      // Compact non-blocking First-Time Discovery Tip callout banner (clamped so it NEVER collides with dock/status ribbon!)
-      ...(() => {
-        const activeTip = getActiveDiscoveryTip(s.state)
-        if (!activeTip || s.combatLogOpen || (isPhone && s.mobileHandOpen) || (isPhone && Boolean(activeForecast))) return []
-        const tipBtnH = vp.isTouchPrimary || isPhone ? 30 : 26
-        const tipH = isPhone ? 116 : 126
-        const tipW = mobilePortrait
-          ? Math.min(w - 16, 304)
-          : mobileLandscape
-            ? Math.min(w - 24, 296)
-            : Math.min(w - 20, 326)
-        const bottomReserve = dockH + (showHintPill ? 42 : 14) + vp.safeArea.bottom
-        const maxTipY = Math.max(topBarH + 8, h - bottomReserve - tipH)
-        const minPortraitTipY = mobilePortrait ? logToggleY + Math.max(logToggleH, phonePillH) + 8 : leftStackY
-        const clampedTipY = Math.min(Math.max(leftStackY, minPortraitTipY), maxTipY)
-        const tipInset: number | [number, number] = mobilePortrait ? clampedTipY : [edgeX, clampedTipY]
-        const localizedTip: DiscoveryTipSpec = {
-          ...activeTip,
-          body: getDiscoveryTipBody(activeTip, vp.isTouchPrimary),
-          hotkeyHint: getDiscoveryTipHotkey(activeTip, vp.isTouchPrimary)
-        }
-        return [
-          column({
-            id: 'discovery-tip-card',
-            transition: { preset: 'pop', spring: 'snappy', scale: 0.94 },
-            style: {
-              anchor: mobilePortrait ? 'top' : 'top-left',
-              width: tipW,
-              height: tipH,
-              inset: tipInset,
-              padding: isPhone ? [6, 10] : [6, 12],
-              gap: 0,
-              respectSafeArea: true
-            },
-            widget: {
-              type: 'panel',
-              blocksPointer: true,
-              draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => drawDiscoveryTipCard(ctx, rect, localizedTip, {
-                compact: isPhone,
-                queuedCount: battle.tipQueue.length,
-                isTouch: vp.isTouchPrimary
-              })
-            }
-          }, [
-            spacerNode(1),
-            row({
-              id: 'discovery-tip-actions',
-              style: { height: tipBtnH, gap: 6, align: 'center' }
-            }, [
-              boxNode({
-                id: 'cs-tip-skip-all',
-                style: { width: isPhone ? 84 : 90, height: tipBtnH },
-                widget: {
-                  type: 'button',
-                  label: 'Skip Tips',
-                  onPress: () => {
-                    s.audio.unlock()
-                    skipAllTipsNow(s)
-                  },
-                  draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawButton(
-                    ctx, rect, 'Skip Tips', st, { variant: 'ghost', size: isPhone ? 10.5 : 11 }
-                  )
-                }
-              }),
-              spacerNode(1),
-              boxNode({
-                id: 'cs-tip-dismiss',
-                style: { width: isPhone ? 82 : 96, height: tipBtnH },
-                widget: {
-                  type: 'button',
-                  label: 'Got it',
-                  primary: true,
-                  onPress: () => {
-                    s.audio.unlock()
-                    dismissCurrentDiscoveryTip(s)
-                  },
-                  draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawButton(
-                    ctx, rect, uiCopy(vp.isTouchPrimary, isPhone ? 'Got it' : 'Got it (↵)', 'Got it'), st, { variant: 'primary', size: isPhone ? 10.5 : 11.5 }
-                  )
-                }
-              })
-            ])
-          ])
-        ]
-      })(),
       // Top-right toolbar (aligned on top row for phone portrait & landscape too!)
       row({
         id: 'top-right-bar',
@@ -990,7 +903,13 @@ export type ScreenSession = CrownshardSession
       ...combatLogPanelNodes,
       ...forecastNodes,
       ...phoneHandNodes,
-      dockNode
+      dockNode,
+      // Guided spotlight tutorial overlay (dims whole screen and highlights the active control/board)
+      ...(() => {
+        const activeTip = getActiveDiscoveryTip(s.state)
+        if (!activeTip || s.combatLogOpen) return []
+        return [buildGuidedTutorialOverlay(s, 'battle', activeTip, vp, w, h)]
+      })()
     ])
   }
 

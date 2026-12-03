@@ -102,17 +102,179 @@ export function drawHintPill(ctx: CanvasRenderingContext2D, rect: LayoutRect, te
   drawText(ctx, text, rect.x + 28, cy + 0.5, { size: 12, weight: 800, maxW: rect.width - 42, display: true, shadow: true })
 }
 
+export interface TutorialSpotlightBackdropOpts {
+  readonly spotlight?: LayoutRect | null
+  readonly cardRect?: LayoutRect | null
+  readonly accentHex?: string
+  readonly pulse?: number
+}
+
+function addRoundedRectSubpath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+) {
+  const rad = Math.max(0, Math.min(r, w * 0.5, h * 0.5))
+  ctx.moveTo(x + rad, y)
+  ctx.lineTo(x + w - rad, y)
+  ctx.quadraticCurveTo(x + w, y, x + w, y + rad)
+  ctx.lineTo(x + w, y + h - rad)
+  ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h)
+  ctx.lineTo(x + rad, y + h)
+  ctx.quadraticCurveTo(x, y + h, x, y + h - rad)
+  ctx.lineTo(x, y + rad)
+  ctx.quadraticCurveTo(x, y, x + rad, y)
+  ctx.closePath()
+}
+
+/**
+ * Full-screen dimmed tutorial backdrop with an optional glowing spotlight cutout
+ * around the highlighted UI element or battlefield region.
+ */
+export function drawTutorialSpotlightBackdrop(
+  ctx: CanvasRenderingContext2D,
+  viewport: LayoutRect,
+  opts: TutorialSpotlightBackdropOpts = {}
+) {
+  const { x: vx, y: vy, width: vw, height: vh } = viewport
+  if (vw <= 0 || vh <= 0) return
+  const accent = opts.accentHex || COLOR.accentHi
+  const pulse = Math.max(0, Math.min(1, opts.pulse ?? 0.5))
+  const spot = opts.spotlight
+
+  ctx.save()
+  if (spot && spot.width > 8 && spot.height > 8) {
+    const pad = 6
+    const sx = Math.max(vx + 2, spot.x - pad)
+    const sy = Math.max(vy + 2, spot.y - pad)
+    const sw = Math.min(vw - (sx - vx) - 2, spot.width + pad * 2)
+    const sh = Math.min(vh - (sy - vy) - 2, spot.height + pad * 2)
+    if (sw <= 4 || sh <= 4) {
+      ctx.fillStyle = 'rgba(5, 8, 20, 0.72)'
+      ctx.fillRect(vx, vy, vw, vh)
+      ctx.restore()
+      return
+    }
+    const sr = Math.min(RADIUS.lg, sw * 0.25, sh * 0.25)
+
+    // Dim the entire screen except the spotlight cutout using evenodd winding
+    ctx.beginPath()
+    ctx.rect(vx, vy, vw, vh)
+    addRoundedRectSubpath(ctx, sx, sy, sw, sh, sr)
+    ctx.fillStyle = 'rgba(5, 8, 20, 0.76)'
+    ctx.fill('evenodd')
+
+    // Soft pulsing outer halo around the spotlight (smooth alpha ramp)
+    const haloAlpha = Math.round(52 + pulse * 44).toString(16).padStart(2, '0')
+    ctx.beginPath()
+    addRoundedRectSubpath(ctx, sx - 1.5, sy - 1.5, sw + 3, sh + 3, sr + 2)
+    ctx.strokeStyle = `${accent}${haloAlpha}`
+    ctx.lineWidth = 5 + pulse * 3
+    ctx.stroke()
+
+    // Crisp inner highlight border
+    ctx.beginPath()
+    addRoundedRectSubpath(ctx, sx, sy, sw, sh, sr)
+    ctx.strokeStyle = accent
+    ctx.lineWidth = 2.2
+    ctx.stroke()
+
+    // Tactical corner brackets for clear visual focus
+    const cornerLen = Math.max(8, Math.min(16, Math.min(sw, sh) * 0.22))
+    const inset = 3
+    ctx.strokeStyle = '#ffffffcc'
+    ctx.lineWidth = 2
+    ctx.lineCap = 'round'
+    ctx.beginPath()
+    // Top-left
+    ctx.moveTo(sx - inset, sy - inset + cornerLen)
+    ctx.lineTo(sx - inset, sy - inset)
+    ctx.lineTo(sx - inset + cornerLen, sy - inset)
+    // Top-right
+    ctx.moveTo(sx + sw + inset - cornerLen, sy - inset)
+    ctx.lineTo(sx + sw + inset, sy - inset)
+    ctx.lineTo(sx + sw + inset, sy - inset + cornerLen)
+    // Bottom-left
+    ctx.moveTo(sx - inset, sy + sh + inset - cornerLen)
+    ctx.lineTo(sx - inset, sy + sh + inset)
+    ctx.lineTo(sx - inset + cornerLen, sy + sh + inset)
+    // Bottom-right
+    ctx.moveTo(sx + sw + inset - cornerLen, sy + sh + inset)
+    ctx.lineTo(sx + sw + inset, sy + sh + inset)
+    ctx.lineTo(sx + sw + inset, sy + sh + inset - cornerLen)
+    ctx.stroke()
+
+    // Directional connector pointer from tutorial card to spotlight using exact ray-AABB exits
+    const card = opts.cardRect
+    if (card && card.width > 20 && card.height > 20) {
+      const spotCx = sx + sw * 0.5
+      const spotCy = sy + sh * 0.5
+      const cardCx = card.x + card.width * 0.5
+      const cardCy = card.y + card.height * 0.5
+      const dx = spotCx - cardCx
+      const dy = spotCy - cardCy
+      const dist = Math.hypot(dx, dy)
+      if (dist > 24) {
+        const ux = dx / dist
+        const uy = dy / dist
+        const absUx = Math.max(1e-4, Math.abs(ux))
+        const absUy = Math.max(1e-4, Math.abs(uy))
+        const tCard = Math.min((card.width * 0.5 + 3) / absUx, (card.height * 0.5 + 3) / absUy)
+        const tSpot = Math.min((sw * 0.5 + 8) / absUx, (sh * 0.5 + 8) / absUy)
+        const cardAnchorX = cardCx + ux * tCard
+        const cardAnchorY = cardCy + uy * tCard
+        const targetX = spotCx - ux * tSpot
+        const targetY = spotCy - uy * tSpot
+        // Forward-projection guard: never draw if card overlaps spotlight
+        const forwardDist = (targetX - cardAnchorX) * ux + (targetY - cardAnchorY) * uy
+        if (forwardDist > 12) {
+          const bounce = (pulse - 0.5) * 4
+          const tipX = targetX + ux * bounce
+          const tipY = targetY + uy * bounce
+          ctx.strokeStyle = `${accent}cc`
+          ctx.lineWidth = 2
+          ctx.beginPath()
+          ctx.moveTo(cardAnchorX, cardAnchorY)
+          ctx.lineTo(tipX, tipY)
+          ctx.stroke()
+
+          // Arrowhead pointing at the spotlight
+          const headLen = 8
+          const angle = Math.atan2(tipY - cardAnchorY, tipX - cardAnchorX)
+          ctx.fillStyle = accent
+          ctx.beginPath()
+          ctx.moveTo(tipX, tipY)
+          ctx.lineTo(tipX - headLen * Math.cos(angle - 0.45), tipY - headLen * Math.sin(angle - 0.45))
+          ctx.lineTo(tipX - headLen * Math.cos(angle + 0.45), tipY - headLen * Math.sin(angle + 0.45))
+          ctx.closePath()
+          ctx.fill()
+        }
+      }
+    }
+  } else {
+    ctx.fillStyle = 'rgba(5, 8, 20, 0.72)'
+    ctx.fillRect(vx, vy, vw, vh)
+  }
+  ctx.restore()
+}
+
 export interface DiscoveryTipCardOpts {
   readonly compact?: boolean
   readonly queuedCount?: number
   readonly isTouch?: boolean
+  readonly stepIndex?: number
+  readonly stepCount?: number
+  readonly actionPrompt?: string
 }
 
 /**
- * Sleek, non-blocking one-time Discovery Tip callout banner.
- * Renders the outer 3D-beveled slate card, left accent bar, icon medallion, category kicker,
- * title, wrapped 1-2 line body, and optional hotkey pill while leaving the bottom strip open
- * for the interactive "Got it" / "Skip Tips" buttons.
+ * Guided Tutorial / Discovery Tip callout card.
+ * Renders the outer 3D-beveled slate card, left accent bar, icon medallion, step progress dots,
+ * title, wrapped body, optional action prompt strip, and optional hotkey pill while leaving the
+ * bottom strip open for the interactive Skip All / Back / Next / Got it buttons.
  */
 export function drawDiscoveryTipCard(
   ctx: CanvasRenderingContext2D,
@@ -124,6 +286,9 @@ export function drawDiscoveryTipCard(
   if (w < 40 || h < 40) return
   const compact = Boolean(o.compact)
   const accent = tip.accentHex || COLOR.accentHi
+  const stepCount = o.stepCount && o.stepCount > 1 ? o.stepCount : 1
+  const stepIndex = Math.max(0, Math.min(stepCount - 1, o.stepIndex ?? 0))
+  const isMultiStep = stepCount > 1
 
   // Outer card plate with subtle glowing rim
   drawSurface(ctx, rect, {
@@ -132,7 +297,8 @@ export function drawDiscoveryTipCard(
     fill: '#233156',
     fillBot: '#141c34',
     lip: '#0d1324',
-    glow: `${accent}33`
+    rim: `${accent}aa`,
+    glow: `${accent}44`
   })
 
   // Crisp glowing left category stripe
@@ -157,17 +323,48 @@ export function drawDiscoveryTipCard(
   ctx.restore()
   drawIcon(ctx, tip.icon, iconX + iconSize / 2, iconY + iconSize / 2, compact ? 15 : 17, accent)
 
+  // Step progress dots in top-right when multi-step
+  let topRightReserve = 12
+  if (isMultiStep) {
+    const dotH = 5
+    const activeW = 14
+    const dotW = 5
+    const dotGap = 4
+    const totalDotsW = (stepCount - 1) * dotW + activeW + (stepCount - 1) * dotGap
+    let dx = x + w - 12 - totalDotsW
+    const dy = iconY + 3
+    ctx.save()
+    for (let i = 0; i < stepCount; i++) {
+      const cw = i === stepIndex ? activeW : dotW
+      rr(ctx, dx, dy, cw, dotH, 2.5)
+      ctx.fillStyle = i === stepIndex ? accent : i < stepIndex ? `${accent}99` : '#384b78'
+      ctx.fill()
+      dx += cw + dotGap
+    }
+    ctx.restore()
+    topRightReserve = totalDotsW + 20
+  }
+
+  // Optional compact hotkey chip in top-right corner when single-step and space allows
+  const showHotkeyChip = Boolean(tip.hotkeyHint && !isMultiStep && !compact && !o.isTouch && w >= 280)
+  if (showHotkeyChip && tip.hotkeyHint) {
+    topRightReserve = Math.max(topRightReserve, Math.min(130, tip.hotkeyHint.length * 6.2 + 22))
+  }
+
   // Header kicker + Title
   const textX = iconX + iconSize + 10
+  const kickerW = Math.max(40, w - (textX - x) - topRightReserve)
   const textW = Math.max(40, w - (textX - x) - 12)
   const categoryLabel = tip.category.toUpperCase()
-  const kicker = o.queuedCount && o.queuedCount > 0
-    ? `TIP · ${categoryLabel} (+${o.queuedCount})`
-    : `TIP · ${categoryLabel}`
+  const kicker = isMultiStep
+    ? `GUIDE · STEP ${stepIndex + 1} / ${stepCount}`
+    : o.queuedCount && o.queuedCount > 0
+      ? `GUIDE · ${categoryLabel} (+${o.queuedCount})`
+      : `GUIDE · ${categoryLabel}`
 
-  drawOverline(ctx, kicker, textX, iconY + 6, textW, accent)
+  drawOverline(ctx, kicker, textX, iconY + 6, kickerW, accent)
   drawText(ctx, tip.title, textX, iconY + (compact ? 20 : 22), {
-    size: compact ? 12.5 : 13.5,
+    size: compact ? 12.5 : 14,
     weight: 900,
     color: COLOR.text,
     maxW: textW,
@@ -175,8 +372,7 @@ export function drawDiscoveryTipCard(
     shadow: true
   })
 
-  // Optional compact hotkey chip in top-right corner when space allows
-  if (tip.hotkeyHint && !compact && !o.isTouch && w >= 280) {
+  if (showHotkeyChip && tip.hotkeyHint) {
     drawChip(ctx, x + w - 10, iconY - 1, tip.hotkeyHint, {
       h: 16,
       size: 9,
@@ -187,17 +383,44 @@ export function drawDiscoveryTipCard(
     })
   }
 
-  // Body paragraph (1-2 crisp lines) positioned above the bottom action row
-  const bodyY = iconY + iconSize + (compact ? 5 : 6)
-  const footerReserve = compact ? 34 : 38
-  const bodyH = Math.max(24, h - (bodyY - y) - footerReserve)
+  // Body paragraph positioned above optional action prompt & bottom action row
+  const bodyY = iconY + iconSize + (compact ? 6 : 8)
+  const footerReserve = o.isTouch ? 56 : compact ? 48 : 44
+  const promptH = o.actionPrompt ? (compact ? 22 : 24) : 0
+  const promptGap = o.actionPrompt ? 6 : 0
+  const bodyH = Math.max(24, h - (bodyY - y) - footerReserve - promptH - promptGap)
   drawParagraph(ctx, tip.body, x + 16, bodyY, Math.max(40, w - 28), bodyH, {
-    size: compact ? 11 : 11.5,
+    size: compact ? 11 : 12,
     weight: 650,
-    color: '#d4e0fa',
-    lineHeight: compact ? 14 : 15,
+    color: '#d8e4ff',
+    lineHeight: compact ? 14.5 : 16,
     shadow: true
   })
+
+  // Optional highlighted action prompt strip
+  if (o.actionPrompt) {
+    const py = y + h - footerReserve - promptH - 2
+    const px = x + 14
+    const pw = Math.max(40, w - 28)
+    ctx.save()
+    rr(ctx, px, py, pw, promptH, RADIUS.sm)
+    ctx.fillStyle = '#0f1830'
+    ctx.fill()
+    ctx.strokeStyle = `${accent}66`
+    ctx.lineWidth = 1.2
+    ctx.stroke()
+    rr(ctx, px + 3, py + 4, 3, promptH - 8, 1.5)
+    ctx.fillStyle = accent
+    ctx.fill()
+    ctx.restore()
+    drawText(ctx, o.actionPrompt, px + 11, py + promptH * 0.5 + 0.5, {
+      size: compact ? 10 : 10.5,
+      weight: 800,
+      color: '#f2f6ff',
+      maxW: pw - 18,
+      shadow: true
+    })
+  }
 
   // Subtle horizontal divider above the interactive footer buttons
   const divY = y + h - footerReserve + 1

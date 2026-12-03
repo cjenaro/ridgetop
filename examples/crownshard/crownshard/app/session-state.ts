@@ -7,7 +7,7 @@ import { createCrownshardScene } from '../scene.ts'
 import { createWorldMap3DCamera } from '../world-map-3d.ts'
 import { createTurnBoundaryTracker, getEquipmentByUid, persistSave, serializeBattleState } from '../simulation.ts'
 import type { CodexTab } from '../simulation.ts'
-import type { BattleSaveSnapshot, BattleState, BattleUnit, GameState, OwnedHeroCard, PackId, PackRevealItem, PathOpportunityPreview, Rarity, SaveData, StageDifficultyTier, StageMutatorId, TurnActionKind } from '../types.ts'
+import type { BattleSaveSnapshot, BattleState, BattleUnit, DiscoveryTipId, GameState, OwnedHeroCard, PackId, PackRevealItem, PathOpportunityPreview, Rarity, SaveData, StageDifficultyTier, StageMutatorId, TurnActionKind } from '../types.ts'
 import type { GamepadNavTracker, GridCursorState } from '../grid-cursor.ts'
 import { computeViewportProfile, readDomSafeAreaInsets } from '../viewport-profile.ts'
 import type { InputModalityTracker, ViewportProfile } from '../viewport-profile.ts'
@@ -241,6 +241,10 @@ export interface CrownshardSession {
   mobileCampCollapsed: boolean
   lastForecastSig: string
   forecastPulseTick: number
+  tutorialTipId: DiscoveryTipId | null
+  tutorialStepIndex: number
+  tutorialPulseTick: number
+  tutorialLayoutRetryKey: string
   resultAnimTime: number
   worldMapTime: number
   worldMap3DCam: ReturnType<typeof createWorldMap3DCamera>

@@ -6,7 +6,7 @@ import type { CodexListEntry } from '../ui-art.ts'
 import { checkDiscoveryTipForCodex, getActiveScreenDiscoveryTip } from '../discovery-tips.ts'
 import { getViewportProfile, heroCardPortrait, closeCodex, selectCodexTab } from '../app/session.ts'
 import type { CrownshardSession } from '../app/session.ts'
-import { buildScreenDiscoveryTipNode } from './overlays.ts'
+import { buildGuidedTutorialOverlay } from './overlays.ts'
 
 export type ScreenSession = CrownshardSession
 
@@ -328,11 +328,7 @@ export type ScreenSession = CrownshardSession
 
     const codexTip = checkDiscoveryTipForCodex(camp) ?? getActiveScreenDiscoveryTip(camp, 'codex')
     const codexTipNodes: LayoutNode[] = codexTip
-      ? [buildScreenDiscoveryTipNode(s, 'codex', codexTip, vp, {
-          anchor: 'bottom-right',
-          width: Math.min(w - 20, mobile ? 304 : 336),
-          inset: [10, 10]
-        })]
+      ? [buildGuidedTutorialOverlay(s, 'codex', codexTip, vp, w, h)]
       : []
 
     return overlay({ id: 'root', style: { anchor: 'fill' } }, [

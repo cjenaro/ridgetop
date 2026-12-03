@@ -429,18 +429,18 @@ export type ScreenSession = CrownshardSession
           boxNode({
             id: 'cs-tips-toggle', style: { grow: 1, height: rowH },
             widget: {
-              type: 'button', label: 'Discovery Tips', onPress: () => toggleDiscoveryTipsSetting(s),
+              type: 'button', label: 'Tutorials', onPress: () => toggleDiscoveryTipsSetting(s),
               draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawSettingRow(
-                ctx, rect, 'Discovery Tips', 'sparkle', areDiscoveryTipsEnabled(s.state.campaign), st
+                ctx, rect, 'Tutorials', 'sparkle', areDiscoveryTipsEnabled(s.state.campaign), st
               )
             }
           }),
           boxNode({
-            id: 'cs-tips-reset', style: { width: 72, height: rowH },
+            id: 'cs-tips-reset', style: { width: 76, height: rowH },
             widget: {
-              type: 'button', label: 'Reset Tips', onPress: () => resetDiscoveryTipsNow(s),
+              type: 'button', label: 'Replay Tutorials', onPress: () => resetDiscoveryTipsNow(s),
               draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawButton(
-                ctx, rect, 'Reset', st, { variant: 'secondary', size: 11.5 }
+                ctx, rect, 'Replay', st, { variant: 'secondary', size: 11.5 }
               )
             }
           })

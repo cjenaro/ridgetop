@@ -36,10 +36,13 @@ import {
   clearBattleHoverFeedback,
   closeCodex,
   getViewportProfile,
+  getVisibleTutorialScreen,
   launchBattle,
   openWorldMap,
+  prefersReducedMotion,
   refreshBattleDiscoveryTips,
   renderCurrentStage,
+  retreatGuidedTutorial,
   saveNow,
   setScreen,
   stepSceneTransition,
@@ -116,11 +119,15 @@ async function start() {
   const ui = createCanvasUi(uiCanvas, {
     theme: createUiTheme(UI_THEME_PALETTE),
     safeArea: liveSafeArea,
-    keyboardEnabled: () => (sessionRef ? sessionRef.screen !== 'battle' : true),
+    keyboardEnabled: () => (sessionRef ? sessionRef.screen !== 'battle' && getVisibleTutorialScreen(sessionRef) === null : true),
     onBack: () => {
       const s = sessionRef
       if (!s) return
       if (performance.now() < s.suppressUiBackUntil) return
+      if (getVisibleTutorialScreen(s) !== null) {
+        retreatGuidedTutorial(s)
+        return
+      }
       if (s.focusMode) { s.focusMode = false; s.uiDirty = true; s.hudRev++; return }
       if (s.fanfare) dismissFanfare(s)
       else if (s.packAnim) {
@@ -207,6 +214,10 @@ async function start() {
     mobileCampCollapsed: false,
     lastForecastSig: '',
     forecastPulseTick: 0,
+    tutorialTipId: null,
+    tutorialStepIndex: 0,
+    tutorialPulseTick: 0,
+    tutorialLayoutRetryKey: '',
     resultAnimTime: 0,
     worldMapTime: 0,
     worldMap3DCam: createWorldMap3DCamera(),
@@ -401,6 +412,13 @@ async function start() {
         const pulseTick = Math.floor(now / 90)
         if (pulseTick !== s.forecastPulseTick) {
           s.forecastPulseTick = pulseTick
+          s.uiDirty = true
+        }
+      }
+      if (getVisibleTutorialScreen(s) !== null && !prefersReducedMotion(s)) {
+        const tutTick = Math.floor(now / 70)
+        if (tutTick !== s.tutorialPulseTick) {
+          s.tutorialPulseTick = tutTick
           s.uiDirty = true
         }
       }

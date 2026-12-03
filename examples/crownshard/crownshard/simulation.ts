@@ -73,9 +73,9 @@ export {
   previewBulkSalvageCommonDupes, toggleEquipLock, toggleHeroLock
 } from './inventory-ops.ts'
 export type { BulkSalvagePreview, BulkSalvageResult } from './inventory-ops.ts'
-export { DISCOVERY_TIPS, DISCOVERY_TIP_BY_ID, DISCOVERY_TIP_IDS, areDiscoveryTipsEnabled, checkDiscoveryTipForBattle, detectBattleDiscoveryTips, dismissDiscoveryTip, enqueueDiscoveryTip, getActiveDiscoveryTip, getDiscoveryTipSpec, hasSeenDiscoveryTip, isDiscoveryTipId, normalizeSeenTips, resetDiscoveryTips, setDiscoveryTipsEnabled, skipAllDiscoveryTips, triggerDiscoveryTip } from './discovery-tips.ts'
+export { DISCOVERY_TIPS, DISCOVERY_TIP_BY_ID, DISCOVERY_TIP_IDS, areDiscoveryTipsEnabled, checkDiscoveryTipForBattle, detectBattleDiscoveryTips, dismissDiscoveryTip, enqueueDiscoveryTip, getActiveDiscoveryTip, getDiscoveryTipBody, getDiscoveryTipHotkey, getDiscoveryTipSpec, getGuidedStepActionPrompt, getGuidedStepBody, getGuidedStepHotkey, getTutorialSteps, hasSeenDiscoveryTip, isDiscoveryTipId, normalizeSeenTips, resetDiscoveryTips, setDiscoveryTipsEnabled, skipAllDiscoveryTips, triggerDiscoveryTip } from './discovery-tips.ts'
 export type {
-  DiscoveryTipCategory, DiscoveryTipIcon, DiscoveryTipSpec, DiscoveryTipTriggerContext
+  DiscoveryTipCategory, DiscoveryTipIcon, DiscoveryTipSpec, DiscoveryTipTriggerContext, GuidedTutorialStep, SpotlightTargetKind
 } from './discovery-tips.ts'
 export {
   ACTION_CAMERA_2X_RATE, ACTION_CAMERA_CUES, ACTION_CAMERA_EPS,

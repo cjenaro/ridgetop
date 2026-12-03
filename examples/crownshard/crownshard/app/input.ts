@@ -2,10 +2,10 @@ import { isTestingPaused } from 'ridgetop/testing'
 import { pollGamepadActions, syncGridCursorToBattle } from '../grid-cursor.ts'
 import type { GamepadSnapshot } from '../grid-cursor.ts'
 import { panDioramaCamera, rotateDioramaCamera, zoomDioramaCamera } from '../world-map-3d.ts'
-import { armSkill, armTacticCard, beginWaitFacingPicker, cancelAutoBattle, cancelWaitFacingPicker, computeCombatForecast, findGridPath, getActiveDiscoveryTip, getUnitByUid, isStageUnlocked, previewPathOpportunityAttacks, previewWaitFacing, selectTile } from '../simulation.ts'
+import { armSkill, armTacticCard, beginWaitFacingPicker, cancelAutoBattle, cancelWaitFacingPicker, computeCombatForecast, findGridPath, getUnitByUid, isStageUnlocked, previewPathOpportunityAttacks, previewWaitFacing, selectTile } from '../simulation.ts'
 import { FACING_DIRS } from '../types.ts'
 import type { TurnActionKind } from '../types.ts'
-import { wrapAngleDelta, isEditableEventTarget, dismissCurrentDiscoveryTip, togglePauseScreen, setScreen, launchBattle, advanceAfterVictory, retryAfterDefeat, openStory, refreshBattleDiscoveryTips, clearBattleHoverFeedback, clearArmoryHover, openCodex, closeCodex } from './session.ts'
+import { wrapAngleDelta, isEditableEventTarget, advanceGuidedTutorial, retreatGuidedTutorial, getVisibleTutorialScreen, togglePauseScreen, setScreen, launchBattle, advanceAfterVictory, retryAfterDefeat, openStory, refreshBattleDiscoveryTips, clearBattleHoverFeedback, clearArmoryHover, openCodex, closeCodex } from './session.ts'
 import type { CrownshardSession, PinchState } from './session.ts'
 import { moveBattleGridCursor, commitWaitFacing, confirmBoardTile, handleBattleCancelAction, rotateSelectedDeployUnit, cycleActiveHeroSkill, confirmDeployAndStart, endBattleTurn, cycleBattleGridCursor, resolveActiveForecast, deactivateGridCursor, confirmLockedForecast, handleToggleBattleSpeed, handleToggleAutoBattle, syncBattleGridCursor, performUndoMove, snapCursorBackToAnchor, toggleDangerZone, toggleCombatLog } from './battle-controller.ts'
 import { getSelectedStage, triggerWorldDeployFlyIn, readWorldMapPinch, finishWorldDeployFlyInNow, dismissWorldMapInspector, cancelWorldDeployFlyIn, resetWorldMapOverview } from './world-map-controller.ts'
@@ -45,6 +45,17 @@ import { getSelectedStage, triggerWorldDeployFlyIn, readWorldMapPinch, finishWor
 
     for (let i = 0; i < actions.length; i++) {
       const act = actions[i]
+      const tutScreen = getVisibleTutorialScreen(s)
+      if (tutScreen !== null) {
+        if (act.kind === 'confirm') {
+          s.audio.unlock()
+          advanceGuidedTutorial(s, tutScreen)
+        } else if (act.kind === 'cancel') {
+          s.audio.unlock()
+          retreatGuidedTutorial(s)
+        }
+        continue
+      }
       if (s.screen === 'battle' && s.state.battle) {
         if (act.kind === 'move') {
           moveBattleGridCursor(s, act.dx, act.dy, 'gamepad')
@@ -52,8 +63,6 @@ import { getSelectedStage, triggerWorldDeployFlyIn, readWorldMapPinch, finishWor
           s.audio.unlock()
           if (s.state.battle.facingPicker && s.state.battle.phase === 'player') {
             commitWaitFacing(s)
-          } else if (getActiveDiscoveryTip(s.state)) {
-            dismissCurrentDiscoveryTip(s)
           } else {
             s.gridCursor.inputMode = 'gamepad'
             if (!s.gridCursor.active) {
@@ -704,6 +713,29 @@ export function installInputListeners(s: CrownshardSession): void {
         s.uiDirty = true
         return
       }
+      const tutScreen = getVisibleTutorialScreen(s)
+      if (tutScreen !== null) {
+        if ((event.code === 'Enter' || event.code === 'Space') && !event.repeat) {
+          event.preventDefault()
+          s.audio.unlock()
+          advanceGuidedTutorial(s, tutScreen)
+          return
+        }
+        if ((event.code === 'ArrowLeft' || event.code === 'Backspace') && !event.repeat) {
+          event.preventDefault()
+          s.audio.unlock()
+          retreatGuidedTutorial(s)
+          return
+        }
+        if (event.code === 'Escape' && !event.repeat) {
+          event.preventDefault()
+          retreatGuidedTutorial(s)
+          return
+        }
+        // Block stray gameplay/menu hotkeys behind the dimmed tutorial overlay
+        event.preventDefault()
+        return
+      }
       if (s.screen === 'world') {
         if (event.code === 'KeyH' && !event.repeat) {
           event.preventDefault()
@@ -781,12 +813,6 @@ export function installInputListeners(s: CrownshardSession): void {
           if (s.lockedForecastCell) {
             event.preventDefault()
             confirmLockedForecast(s)
-            return
-          }
-          if (getActiveDiscoveryTip(s.state)) {
-            event.preventDefault()
-            s.audio.unlock()
-            dismissCurrentDiscoveryTip(s)
             return
           }
           if (s.gridCursor.active) {

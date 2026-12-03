@@ -54,6 +54,7 @@ export {
 export {
   drawLootRow,
   drawHintPill,
+  drawTutorialSpotlightBackdrop,
   drawDiscoveryTipCard,
   drawEmptyNote,
   drawStatStrip,
@@ -63,7 +64,7 @@ export {
   drawResultHeadline,
   drawRewardRow
 } from './ui/shared-widgets.ts'
-export type { DiscoveryTipCardOpts, StatStripItem } from './ui/shared-widgets.ts'
+export type { TutorialSpotlightBackdropOpts, DiscoveryTipCardOpts, StatStripItem } from './ui/shared-widgets.ts'
 export {
   WORLD_MAP_W,
   WORLD_MAP_H,

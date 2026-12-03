@@ -15,7 +15,7 @@ import type { CrownshardSession } from '../app/session.ts'
 import { startPackCeremony, dismissFanfare } from '../app/ceremonies.ts'
 import { getSelectedStage } from '../app/world-map-controller.ts'
 import { buildPackCeremonyOverlay } from './result.ts'
-import { buildScreenDiscoveryTipNode } from './overlays.ts'
+import { buildGuidedTutorialOverlay } from './overlays.ts'
 import { buildCampSquadOrArmoryBody } from './camp-squad-armory.ts'
 
 export type ScreenSession = CrownshardSession
@@ -1007,15 +1007,7 @@ export type ScreenSession = CrownshardSession
           temperingUnlocked
         }) ?? getActiveScreenDiscoveryTip(camp, 'camp')
         if (!campTip) return []
-        const tipTopY = (shortH ? 48 : 64)
-        const availAboveSheet = h - sheetH - (isPhone ? 16 : 28) - tipTopY
-        if (availAboveSheet < 104) return []
-        const tipW = Math.min(w - (isPhone ? 16 : 24), isPhone ? 312 : 340)
-        return [buildScreenDiscoveryTipNode(s, 'camp', campTip, vp, {
-          anchor: 'top-left',
-          width: tipW,
-          inset: [isPhone ? 8 : 12, tipTopY]
-        })]
+        return [buildGuidedTutorialOverlay(s, 'camp', campTip, vp, w, h)]
       })(),
       ...packOverlayNodes
     ])
