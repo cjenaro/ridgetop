@@ -23,6 +23,7 @@ export function instances(
   let data = new Float32Array(capacity * INSTANCE_SIZE)
   let count = 0
   let revision = 0
+  let castsShadows = false
   const min = [Infinity, Infinity, Infinity]
   const max = [-Infinity, -Infinity, -Infinity]
   return {
@@ -31,9 +32,11 @@ export function instances(
     get data() { return data },
     get count() { return count },
     get revision() { return revision },
+    get castsShadows() { return castsShadows },
     clear() {
       count = 0
       revision++
+      castsShadows = false
       min[0] = Infinity; min[1] = Infinity; min[2] = Infinity
       max[0] = -Infinity; max[1] = -Infinity; max[2] = -Infinity
       if (meta?.tags) meta.tags.length = 0
@@ -65,7 +68,9 @@ export function instances(
       data[at + 8] = r
       data[at + 9] = g
       data[at + 10] = b
-      data[at + 11] = Number.isFinite(unlit) ? (unlit <= 0 ? 0 : unlit >= 1 ? 1 : unlit) : 0
+      const clampedUnlit = Number.isFinite(unlit) ? (unlit <= 0 ? 0 : unlit >= 1 ? 1 : unlit) : 0
+      data[at + 11] = clampedUnlit
+      if (clampedUnlit <= 0.65) castsShadows = true
       if (typeof rotation === 'number') {
         data[at + 12] = 0
         data[at + 14] = 0
@@ -100,11 +105,16 @@ export function instances(
         meta.tags ??= []
         meta.tags[count] = tag
       }
-      const maxScale = sx >= sy ? (sx >= sz ? sx : sz) : (sy >= sz ? sy : sz)
-      const reach = meshRadius * maxScale
-      const x0 = x - reach, x1 = x + reach
-      const y0 = y - reach, y1 = y + reach
-      const z0 = z - reach, z1 = z + reach
+      // Yaw-only rotations (qx === 0 && qz === 0) preserve Y height and horizontal XZ radius,
+      // keeping floor/wall/pillar AABBs tight for frustum culling and Early-Z slab ordering.
+      const maxXZ = sx >= sz ? sx : sz
+      const yawOnly = data[at + 12] === 0 && data[at + 14] === 0
+      const maxScale = maxXZ >= sy ? maxXZ : sy
+      const reachXZ = meshRadius * (yawOnly ? maxXZ : maxScale)
+      const reachY = meshRadius * (yawOnly ? sy : maxScale)
+      const x0 = x - reachXZ, x1 = x + reachXZ
+      const y0 = y - reachY, y1 = y + reachY
+      const z0 = z - reachXZ, z1 = z + reachXZ
       if (x0 < min[0]) min[0] = x0
       if (y0 < min[1]) min[1] = y0
       if (z0 < min[2]) min[2] = z0

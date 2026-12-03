@@ -143,8 +143,10 @@ function createMockWebGL2() {
     POLYGON_OFFSET_FILL: 19,
     TEXTURE0: 100,
     TEXTURE_2D: 101,
+    DEPTH_COMPONENT16: 1015,
     DEPTH_COMPONENT24: 102,
     DEPTH_COMPONENT: 103,
+    UNSIGNED_SHORT: 1035,
     UNSIGNED_INT: 104,
     TEXTURE_MIN_FILTER: 105,
     TEXTURE_MAG_FILTER: 106,
@@ -866,11 +868,11 @@ test('Tier 2 GPU directional shadow pass works with parity on WebGPU and WebGL 2
   assert.equal(shadowPipe.depthStencil.depthBias, 2)
   assert.equal(shadowPipe.depthStencil.depthBiasSlopeScale, 2)
   assert.ok(gpuMock.samplers.some(s => s.compare === 'less'), 'WebGPU created comparison shadow sampler')
-  assert.ok(gpuMock.textures.some(tex => tex.width === SHADOW_MAP_SIZE && tex.height === SHADOW_MAP_SIZE && tex.format === 'depth24plus'), `WebGPU allocated ${SHADOW_MAP_SIZE}x${SHADOW_MAP_SIZE} shadow depth texture`)
+  assert.ok(gpuMock.textures.some(tex => tex.width === SHADOW_MAP_SIZE && tex.height === SHADOW_MAP_SIZE && tex.format === 'depth16unorm'), `WebGPU allocated ${SHADOW_MAP_SIZE}x${SHADOW_MAP_SIZE} 16-bit shadow depth texture`)
 
   const glShadowTex = glMock.shadowTextures.find(tex => tex.width === SHADOW_MAP_SIZE && tex.height === SHADOW_MAP_SIZE)
   assert.ok(glShadowTex, `WebGL 2 allocated ${SHADOW_MAP_SIZE}x${SHADOW_MAP_SIZE} shadow depth texture`)
-  assert.equal(glShadowTex.internalFormat, glMock.gl.DEPTH_COMPONENT24)
+  assert.equal(glShadowTex.internalFormat, glMock.gl.DEPTH_COMPONENT16)
   assert.equal(glShadowTex.params[glMock.gl.TEXTURE_COMPARE_MODE], glMock.gl.COMPARE_REF_TO_TEXTURE)
   assert.equal(glShadowTex.params[glMock.gl.TEXTURE_COMPARE_FUNC], glMock.gl.LEQUAL)
 

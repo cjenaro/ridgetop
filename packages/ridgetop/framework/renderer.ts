@@ -1,4 +1,4 @@
-import { createAlphaSorter, multiply, orthographic, view } from './geometry.ts'
+import { cameraDepth, createAlphaSorter, multiply, orthographic, view } from './geometry.ts'
 import { frustum, visible } from './instances.ts'
 import { parseHexRgba } from './sprite-sheet.ts'
 import type {
@@ -470,12 +470,21 @@ export function normalizeLighting(input: LightingInput): PreparedLighting {
 export function gpuLightingUniforms(
   lighting: PreparedLighting,
   allowShadows: boolean,
-  scratch: Float32Array<ArrayBuffer>
+  scratch: Float32Array<ArrayBuffer>,
+  activeShadowSize = 0
 ): Float32Array<ArrayBuffer> {
-  if (allowShadows || !lighting.shadowsEnabled) return lighting.gpuUniforms
-  scratch.set(lighting.gpuUniforms)
-  scratch[OFF_SHADOW_PARAMS] = 0
-  return scratch
+  if (!lighting.shadowsEnabled) return lighting.gpuUniforms
+  if (!allowShadows) {
+    scratch.set(lighting.gpuUniforms)
+    scratch[OFF_SHADOW_PARAMS] = 0
+    return scratch
+  }
+  if (activeShadowSize > 0 && lighting.gpuUniforms[OFF_SHADOW_PARAMS + 3] !== activeShadowSize) {
+    scratch.set(lighting.gpuUniforms)
+    scratch[OFF_SHADOW_PARAMS + 3] = activeShadowSize
+    return scratch
+  }
+  return lighting.gpuUniforms
 }
 
 export function glShadowParams(
@@ -654,6 +663,94 @@ export function forEachOrderedBatch(
   }
 }
 
+export interface ResolutionControllerOptions {
+  /** Highest pixel ratio (the renderer's `pixelRatio` cap after the device clamp). */
+  readonly max: number
+  /** Lowest pixel ratio the controller may drop to. */
+  readonly min: number
+  /** Frame budget in milliseconds, e.g. `1000 / 60`. */
+  readonly targetMs: number
+}
+
+export interface ResolutionController {
+  /** Current pixel ratio to render at. */
+  readonly ratio: number
+  /** Update the ceiling (e.g. after `devicePixelRatio` changes); the current ratio is clamped to it. */
+  setMax(max: number): void
+  /** Feed the interval between consecutive `render()` calls. Returns the (possibly changed) ratio. */
+  sample(intervalMs: number): number
+}
+
+const RES_STEP_DOWN = 0.85
+const RES_STEP_UP = 1.1
+const RES_OVER_FRAMES = 20
+const RES_BASE_HOLD_FRAMES = 180
+const RES_MAX_HOLD_FRAMES = 1800
+const RES_COOLDOWN_FRAMES = 30
+const RES_QUICK_DROP_FRAMES = 120
+
+/**
+ * Dynamic-resolution governor for fill-rate-bound devices (high-DPR phones). Smooths frame intervals,
+ * steps the pixel ratio down 15% after sustained over-budget frames, and probes back up 10% after a
+ * stable hold. A raise that is followed quickly by another drop doubles the hold (up to ~30 s), so the
+ * ratio settles instead of oscillating on vsync-locked displays.
+ */
+export function createResolutionController({ max, min, targetMs }: ResolutionControllerOptions): ResolutionController {
+  if (!Number.isFinite(max) || !Number.isFinite(min) || !Number.isFinite(targetMs) || !(max > 0) || !(min > 0) || !(targetMs > 0)) {
+    throw new RangeError('Invalid resolution controller options')
+  }
+  let ceiling = max
+  let floor = Math.min(min, max)
+  let ratio = ceiling
+  let ema = -1
+  let over = 0
+  let stable = 0
+  let cooldown = 0
+  let hold = RES_BASE_HOLD_FRAMES
+  let sinceRaise = Infinity
+  const quantize = (value: number) => Math.round(value * 20) / 20
+  return {
+    get ratio() { return ratio },
+    setMax(next: number) {
+      if (!Number.isFinite(next) || !(next > 0)) return
+      ceiling = next
+      floor = Math.min(min, ceiling)
+      if (ratio > ceiling) ratio = ceiling
+      if (ratio < floor) ratio = floor
+    },
+    sample(intervalMs: number) {
+      // Ignore pauses (hidden tabs, breakpoints, long loads) and nonsense intervals.
+      if (!(intervalMs > 0) || intervalMs > 250) return ratio
+      ema = ema < 0 ? intervalMs : ema * 0.9 + intervalMs * 0.1
+      sinceRaise++
+      if (cooldown > 0) { cooldown--; return ratio }
+      if (ema > targetMs * 1.2) {
+        stable = 0
+        if (++over >= RES_OVER_FRAMES && ratio > floor) {
+          if (sinceRaise < RES_QUICK_DROP_FRAMES) hold = Math.min(RES_MAX_HOLD_FRAMES, hold * 2)
+          ratio = Math.max(floor, Math.min(ratio - 0.05, quantize(ratio * RES_STEP_DOWN)))
+          over = 0
+          ema = targetMs
+          cooldown = RES_COOLDOWN_FRAMES
+        }
+        return ratio
+      }
+      over = 0
+      if (ema < targetMs * 1.08 && ratio < ceiling) {
+        if (++stable >= hold) {
+          ratio = Math.min(ceiling, Math.max(ratio + 0.05, quantize(ratio * RES_STEP_UP)))
+          stable = 0
+          sinceRaise = 0
+          cooldown = RES_COOLDOWN_FRAMES
+        }
+      } else {
+        stable = 0
+      }
+      return ratio
+    }
+  }
+}
+
 export interface PreparedFrame {
   readonly visible: readonly InstanceBatch[]
   readonly shadowCasters?: readonly InstanceBatch[]
@@ -665,18 +762,24 @@ export interface FramePreparer {
     batches: Iterable<InstanceBatch>,
     lighting: PreparedLighting,
     useShadows: boolean,
-    stats: RenderStats
+    stats: RenderStats,
+    reorderOpaque?: boolean
   ): PreparedFrame
 }
+
+const SHELL_GAPS = [57, 23, 10, 4, 1] as const
 
 export function createFramePreparer(): FramePreparer {
   const selected: InstanceBatch[] = []
   const alphaBatches: InstanceBatch[] = []
   const additiveBatches: InstanceBatch[] = []
   const shadowCasters: InstanceBatch[] = []
-  const meshBuckets = new Map<Mesh, InstanceBatch[]>()
-  const usedBuckets: InstanceBatch[][] = []
-  const bucketPool: InstanceBatch[][] = []
+  const meshIds = new WeakMap<Mesh, number>()
+  let nextMeshId = 1
+  let opaqueKeys = new Int32Array(64)
+  let opaqueDepths = new Float32Array(64)
+  let opaqueSlabs = new Uint8Array(64)
+  let shadowKeys = new Int32Array(64)
   const alphaSorter = createAlphaSorter(16)
   const planes = new Float32Array(24)
   const result: { visible: readonly InstanceBatch[]; shadowCasters?: readonly InstanceBatch[] } = {
@@ -685,7 +788,7 @@ export function createFramePreparer(): FramePreparer {
   }
 
   return {
-    prepare(matrix, batches, lighting, useShadows, stats) {
+    prepare(matrix, batches, lighting, useShadows, stats, reorderOpaque = true) {
       frustum(matrix, planes)
       selected.length = 0
       alphaBatches.length = 0
@@ -693,47 +796,150 @@ export function createFramePreparer(): FramePreparer {
       shadowCasters.length = 0
       stats.triangles = stats.instances = stats.uploadBytes = stats.culledBatches = 0
 
-      let lastOpaqueMesh: Mesh | null = null
-      let meshTransitions = 0
-
       for (const batch of batches) {
         if (visible(batch, planes)) {
-          if (batch.blend === 'opaque') {
-            selected.push(batch)
-            if (lastOpaqueMesh !== null && batch.mesh !== lastOpaqueMesh) meshTransitions++
-            lastOpaqueMesh = batch.mesh
-          } else if (batch.blend === 'alpha') alphaBatches.push(batch)
+          if (batch.blend === 'opaque') selected.push(batch)
+          else if (batch.blend === 'alpha') alphaBatches.push(batch)
           else additiveBatches.push(batch)
           stats.triangles += batch.mesh.vertexCount / 3 * batch.count
           stats.instances += batch.count
         } else if (batch.count) stats.culledBatches++
-        if (useShadows && batch.blend === 'opaque' && visible(batch, lighting.lightPlanes)) {
+        if (useShadows && batch.blend === 'opaque' && batch.castsShadows !== false && visible(batch, lighting.lightPlanes)) {
           shadowCasters.push(batch)
         }
       }
 
-      // Group opaque batches by mesh to minimize VAO / vertex-buffer rebinds on GPU backends.
+      // Group shadow casters by Mesh so multi-batch scenes bind each mesh VAO/VBO once in the shadow pass.
+      const shadowCount = shadowCasters.length
+      if (shadowCount >= 2) {
+        if (shadowKeys.length < shadowCount) {
+          let cap = shadowKeys.length * 2
+          while (cap < shadowCount) cap *= 2
+          shadowKeys = new Int32Array(cap)
+        }
+        let prevShadowKey = -1
+        let shadowSorted = true
+        for (let i = 0; i < shadowCount; i++) {
+          const b = shadowCasters[i]
+          let meshId = meshIds.get(b.mesh)
+          if (meshId === undefined) {
+            meshId = nextMeshId & 0xfff
+            nextMeshId = (nextMeshId + 1) & 0xfff
+            meshIds.set(b.mesh, meshId)
+          }
+          const key = (meshId << 12) | (i & 0xfff)
+          shadowKeys[i] = key
+          if (key < prevShadowKey) shadowSorted = false
+          prevShadowKey = key
+        }
+        if (!shadowSorted) {
+          for (let g = 0; g < SHELL_GAPS.length; g++) {
+            const gap = SHELL_GAPS[g]
+            if (gap >= shadowCount) continue
+            for (let i = gap; i < shadowCount; i++) {
+              const key = shadowKeys[i]
+              const batch = shadowCasters[i]
+              let j = i - gap
+              while (j >= 0 && shadowKeys[j] > key) {
+                shadowKeys[j + gap] = shadowKeys[j]
+                shadowCasters[j + gap] = shadowCasters[j]
+                j -= gap
+              }
+              shadowKeys[j + gap] = key
+              shadowCasters[j + gap] = batch
+            }
+          }
+        }
+      }
+
+      // Order opaque batches front-to-back (with wide floor/ground slabs last) so foreground occluders
+      // populate Early-Z before expensive ground fragment shaders run, while grouping co-located meshes.
       const opaqueCount = selected.length
-      if (opaqueCount > 2 && meshTransitions >= 2) {
-        usedBuckets.length = 0
+      if (reorderOpaque && opaqueCount >= 2) {
+        if (opaqueKeys.length < opaqueCount) {
+          let cap = opaqueKeys.length * 2
+          while (cap < opaqueCount) cap *= 2
+          opaqueKeys = new Int32Array(cap)
+          opaqueDepths = new Float32Array(cap)
+          opaqueSlabs = new Uint8Array(cap)
+        }
+        const isPersp = matrix[3] !== 0 || matrix[7] !== 0 || matrix[11] !== 0
+        let minD = Infinity
+        let maxD = -Infinity
+        let allMinD = Infinity
+        let allMaxD = -Infinity
         for (let i = 0; i < opaqueCount; i++) {
           const b = selected[i]
-          let bucket = meshBuckets.get(b.mesh)
-          if (!bucket) {
-            bucket = bucketPool.pop() ?? []
-            meshBuckets.set(b.mesh, bucket)
-            usedBuckets.push(bucket)
+          const bMin = b.min, bMax = b.max
+          let isSlab = 0
+          if (b.count <= 4) {
+            const dx = bMax[0] - bMin[0], dy = bMax[1] - bMin[1], dz = bMax[2] - bMin[2]
+            const spanXZ = dx > dz ? dx : dz
+            if (spanXZ > 8 && dy < spanXZ * 0.12) {
+              const data = b.data
+              let maxScaleXZ = 0
+              for (let k = 0; k < b.count; k++) {
+                const off = k * 16
+                const sx = Math.abs(data[off + 4]), sz = Math.abs(data[off + 6])
+                const sXZ = sx > sz ? sx : sz
+                if (sXZ > maxScaleXZ) maxScaleXZ = sXZ
+              }
+              if (b.mesh.radius * maxScaleXZ > 4) isSlab = 1
+            }
           }
-          bucket.push(b)
+          opaqueSlabs[i] = isSlab
+          const d = cameraDepth(matrix, (bMin[0] + bMax[0]) * 0.5, (bMin[1] + bMax[1]) * 0.5, (bMin[2] + bMax[2]) * 0.5)
+          opaqueDepths[i] = d
+          if (d < allMinD) allMinD = d
+          if (d > allMaxD) allMaxD = d
+          if (!isSlab) {
+            if (d < minD) minD = d
+            if (d > maxD) maxD = d
+          }
         }
-        let write = 0
-        for (let i = 0; i < usedBuckets.length; i++) {
-          const bucket = usedBuckets[i]
-          for (let j = 0; j < bucket.length; j++) selected[write++] = bucket[j]
-          bucket.length = 0
-          bucketPool.push(bucket)
+        if (!(minD <= maxD)) {
+          minD = allMinD <= allMaxD ? allMinD : 0
+          maxD = allMinD <= allMaxD ? allMaxD : 1
         }
-        meshBuckets.clear()
+        // Coarse linear depth step (~12% of camera distance in perspective, ~6% of ortho span)
+        // keeps co-located batches in the same band (grouped by Mesh) while separating near/mid/far layers.
+        const minSpan = isPersp ? Math.max(2, maxD * 0.12) * 8 : 0.4
+        const invSpan = 7.999 / Math.max(maxD - minD, minSpan)
+        let prevKey = -1
+        let sorted = true
+        for (let i = 0; i < opaqueCount; i++) {
+          const b = selected[i]
+          const rawBand = (opaqueDepths[i] - minD) * invSpan
+          const depthBand = rawBand <= 0 ? 0 : rawBand >= 31 ? 31 : (rawBand | 0)
+          let meshId = meshIds.get(b.mesh)
+          if (meshId === undefined) {
+            meshId = nextMeshId & 0xfff
+            nextMeshId = (nextMeshId + 1) & 0xfff
+            meshIds.set(b.mesh, meshId)
+          }
+          const key = (opaqueSlabs[i] << 25) | (depthBand << 20) | (meshId << 8) | (i & 0xff)
+          opaqueKeys[i] = key
+          if (key < prevKey) sorted = false
+          prevKey = key
+        }
+        if (!sorted) {
+          for (let g = 0; g < SHELL_GAPS.length; g++) {
+            const gap = SHELL_GAPS[g]
+            if (gap >= opaqueCount) continue
+            for (let i = gap; i < opaqueCount; i++) {
+              const key = opaqueKeys[i]
+              const batch = selected[i]
+              let j = i - gap
+              while (j >= 0 && opaqueKeys[j] > key) {
+                opaqueKeys[j + gap] = opaqueKeys[j]
+                selected[j + gap] = selected[j]
+                j -= gap
+              }
+              opaqueKeys[j + gap] = key
+              selected[j + gap] = batch
+            }
+          }
+        }
       }
 
       if (alphaBatches.length > 1) {

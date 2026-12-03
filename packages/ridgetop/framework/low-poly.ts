@@ -1,6 +1,6 @@
 import type { ProceduralShader } from './shaders.ts'
 import type {
-  Backend, Color, InstanceBatch, LightingOptions, LowPolyRenderer, Matrix, MeshBackend,
+  Color, InstanceBatch, LightingOptions, LowPolyRenderer, LowPolyRendererOptions, Matrix, MeshBackend,
   ProjectedShadowOptions, ShadowBatch, ShadowBatchOptions, ShadowCasterOptions,
   ShadowProjection, Vec3
 } from './types.ts'
@@ -10,7 +10,8 @@ import { canvasMeshes, meshViewPixels } from './mesh-canvas.ts'
 import { glMeshes } from './mesh-gl.ts'
 import { gpuMeshes } from './mesh-gpu.ts'
 import { instances } from './instances.ts'
-import { createFramePreparer, createLightingState, prepareLighting } from './renderer.ts'
+import { createFramePreparer, createLightingState, createResolutionController, prepareLighting } from './renderer.ts'
+import type { ResolutionController } from './renderer.ts'
 import { canvasFromRgbaPixels, outlinePixelRegion, parseHexRgba } from './sprite-sheet.ts'
 import type { SpriteOutlineMode, SpriteOutlineOptions } from './sprite-sheet.ts'
 import { isTestingActive, recordFrame } from './testing-runtime.ts'
@@ -25,11 +26,20 @@ export { color, computeShadowMatrix, LIGHT_FLOATS, packLighting } from './render
 const defaultClear: Color = [0.05, 0.08, 0.12, 1]
 
 export async function createLowPolyRenderer(canvas: HTMLCanvasElement,
-  { backend = 'auto', pixelRatio = 2, lighting, canvasDepth = false }:
-  { backend?: Backend; pixelRatio?: number; lighting?: LightingOptions; canvasDepth?: boolean } = {}
+  { backend = 'auto', pixelRatio = 2, lighting, canvasDepth = false, antialias = true, adaptiveResolution = false }:
+  LowPolyRendererOptions = {}
 ): Promise<LowPolyRenderer> {
   if (!['auto', 'webgpu', 'webgl2', 'canvas'].includes(backend)) throw new RangeError('Unknown rendering backend')
   if (!Number.isFinite(pixelRatio) || pixelRatio <= 0) throw new RangeError('Invalid maximum pixel ratio')
+  const adaptive = adaptiveResolution === true ? {} : adaptiveResolution || null
+  const minPixelRatio = adaptive?.minPixelRatio ?? 0.75
+  const targetFps = adaptive?.targetFps ?? 60
+  if (adaptive && (!Number.isFinite(minPixelRatio) || minPixelRatio <= 0 || !Number.isFinite(targetFps) || targetFps <= 0)) {
+    throw new RangeError('Invalid adaptiveResolution options')
+  }
+  let resolution: ResolutionController | null = null
+  let lastCeiling = -1
+  let lastRenderAt = -1
   const lightingState = createLightingState(lighting)
   let initial: MeshBackend | null = null
   let disposed = false
@@ -44,7 +54,7 @@ export async function createLowPolyRenderer(canvas: HTMLCanvasElement,
   }
 
   if (backend === 'auto' || backend === 'webgpu') {
-    try { initial = await gpuMeshes(canvas, lightingState, { allowFallback: backend === 'webgpu' }) }
+    try { initial = await gpuMeshes(canvas, lightingState, { allowFallback: backend === 'webgpu', antialias }) }
     catch (error) {
       if (backend === 'webgpu') throw error
       console.warn('WebGPU initialization failed', error)
@@ -53,7 +63,7 @@ export async function createLowPolyRenderer(canvas: HTMLCanvasElement,
     if (!initial && backend === 'webgpu') throw new Error('WebGPU is unavailable')
   }
   if (!initial && (backend === 'auto' || backend === 'webgl2')) {
-    try { initial = glMeshes(canvas, lightingState) }
+    try { initial = glMeshes(canvas, lightingState, { antialias }) }
     catch (error) {
       if (backend === 'webgl2') throw error
       replaceCanvas()
@@ -61,23 +71,73 @@ export async function createLowPolyRenderer(canvas: HTMLCanvasElement,
     if (!initial && backend === 'webgl2') throw new Error('WebGL 2 is unavailable')
   }
   let active: MeshBackend = initial ?? canvasMeshes(canvas, lightingState, { depthTest: canvasDepth })
+  const initialEffectiveRatio = (backendInstance: MeshBackend) => Math.min(
+    globalThis.devicePixelRatio || 1,
+    backendInstance.name === 'Canvas 2D' && canvasDepth ? Math.min(pixelRatio, 1) : pixelRatio
+  )
+  let currentRatio = initialEffectiveRatio(active)
   let activeBackdrop: ProceduralShader | null = null
   let activePostProcess: readonly ProceduralShader[] = []
+  let pendingCancelRestore: (() => void) | undefined
+  let glRecoveries = 0
+  const MAX_GL_RECOVERIES = 2
+
+  function applyShaders(backendInstance: MeshBackend) {
+    if (activeBackdrop) backendInstance.setBackdrop?.(activeBackdrop)
+    if (activePostProcess.length > 0) backendInstance.setPostProcess?.(activePostProcess)
+  }
+
+  function resetRatioState(backendInstance: MeshBackend) {
+    resolution = null
+    lastCeiling = -1
+    lastRenderAt = -1
+    currentRatio = initialEffectiveRatio(backendInstance)
+  }
 
   function watch(current: MeshBackend) {
     current.lost?.then(() => {
       if (disposed || active !== current) return
+      const wasWebGl = current.name === 'WebGL 2'
+      const restoredPromise = wasWebGl && glRecoveries < MAX_GL_RECOVERIES ? current.restored : undefined
+      pendingCancelRestore?.()
+      pendingCancelRestore = restoredPromise ? current.cancelRestore : undefined
       current.dispose()
       replaceCanvas()
       let next: MeshBackend | null = null
       if (current.name === 'WebGPU') {
-        try { next = glMeshes(canvas, lightingState) }
+        try { next = glMeshes(canvas, lightingState, { antialias }) }
         catch { replaceCanvas() }
       }
-      active = next ?? canvasMeshes(canvas, lightingState, { depthTest: canvasDepth })
-      if (activeBackdrop) active.setBackdrop?.(activeBackdrop)
-      if (activePostProcess.length > 0) active.setPostProcess?.(activePostProcess)
+      const fallback = next ?? canvasMeshes(canvas, lightingState, { depthTest: canvasDepth })
+      active = fallback
+      resetRatioState(active)
+      applyShaders(active)
       watch(active)
+
+      // On transient mobile/OS WebGL 2 context loss (backgrounding, memory pressure), render seamlessly
+      // via Canvas 2D while lost and automatically promote back to WebGL 2 when webglcontextrestored fires.
+      restoredPromise?.then(() => {
+        if (disposed || active !== fallback || glRecoveries >= MAX_GL_RECOVERIES) return
+        pendingCancelRestore = undefined
+        glRecoveries++
+        replaceCanvas()
+        let recovered: MeshBackend | null = null
+        try { recovered = glMeshes(canvas, lightingState, { antialias }) }
+        catch { replaceCanvas() }
+        if (!recovered) {
+          // Could not re-acquire WebGL 2; spin up a fresh Canvas 2D backend on the replaced canvas.
+          fallback.dispose()
+          active = canvasMeshes(canvas, lightingState, { depthTest: canvasDepth })
+          resetRatioState(active)
+          applyShaders(active)
+          return
+        }
+        fallback.dispose()
+        active = recovered
+        resetRatioState(active)
+        applyShaders(active)
+        watch(active)
+      })
     })
   }
   watch(active)
@@ -86,18 +146,32 @@ export async function createLowPolyRenderer(canvas: HTMLCanvasElement,
     get name() { return active.name },
     get gpuInfo() { return active.gpuInfo ?? active.name },
     get canvas() { return canvas },
+    get pixelRatio() { return currentRatio },
     render(matrix, batches, clear = defaultClear) {
       if (disposed) throw new Error('The renderer has been disposed')
       const w = Math.max(1, canvas.clientWidth)
       const h = Math.max(1, canvas.clientHeight)
       const effectivePixelRatio = active.name === 'Canvas 2D' && canvasDepth ? Math.min(pixelRatio, 1) : pixelRatio
-      const ratio = Math.min(globalThis.devicePixelRatio || 1, effectivePixelRatio, active.maxDimension / Math.max(w, h))
+      const ceiling = Math.min(globalThis.devicePixelRatio || 1, effectivePixelRatio, active.maxDimension / Math.max(w, h))
+      let ratio = ceiling
+      if (adaptive) {
+        resolution ??= createResolutionController({ max: ceiling, min: minPixelRatio, targetMs: 1000 / targetFps })
+        if (ceiling !== lastCeiling) {
+          resolution.setMax(ceiling)
+          lastCeiling = ceiling
+        }
+        const now = performance.now()
+        ratio = lastRenderAt >= 0 ? resolution.sample(now - lastRenderAt) : resolution.ratio
+        lastRenderAt = now
+      }
+      currentRatio = ratio
       const width = Math.max(1, Math.round(w * ratio))
       const height = Math.max(1, Math.round(h * ratio))
       if (canvas.width !== width) canvas.width = width
       if (canvas.height !== height) canvas.height = height
       const useShadows = lightingState.shadowsEnabled && (active.name !== 'Canvas 2D' || active.supportsShadows === true)
-      const frame = framePreparer.prepare(matrix, batches, lightingState, useShadows, stats)
+      const reorderOpaque = active.name !== 'Canvas 2D' || canvasDepth
+      const frame = framePreparer.prepare(matrix, batches, lightingState, useShadows, stats, reorderOpaque)
       active.draw(matrix, clear, frame.visible, stats, frame.shadowCasters, true)
       if (isTestingActive()) {
         recordFrame({
@@ -134,6 +208,8 @@ export async function createLowPolyRenderer(canvas: HTMLCanvasElement,
     dispose() {
       if (disposed) return
       disposed = true
+      pendingCancelRestore?.()
+      pendingCancelRestore = undefined
       active.dispose()
     }
   }

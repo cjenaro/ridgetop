@@ -104,6 +104,8 @@ export interface InstanceBatch {
   readonly max: readonly number[]
   readonly count: number
   readonly revision: number
+  /** False when every instance in the batch is unlit (`unlit > 0.65`) and casts no directional shadow. */
+  readonly castsShadows?: boolean
   readonly meta?: BatchMeta
   /** Reset the batch while retaining allocated capacity. */
   clear(): void
@@ -119,10 +121,36 @@ export interface RenderStats {
   culledBatches: number
 }
 
+export interface AdaptiveResolutionOptions {
+  /** Lowest pixel ratio the renderer may drop to under load. Default `0.75`. */
+  readonly minPixelRatio?: number
+  /** Frame rate to hold; the ratio drops when frames run 20% over this budget. Default `60`. */
+  readonly targetFps?: number
+}
+
+export interface LowPolyRendererOptions {
+  /** `auto` tries WebGPU, then WebGL 2, then Canvas 2D. */
+  readonly backend?: Backend
+  /** Maximum device pixel ratio to render at. Default `2`. */
+  readonly pixelRatio?: number
+  readonly lighting?: LightingOptions
+  /** Software depth testing on Canvas 2D (caps Canvas 2D at 1x pixel ratio). */
+  readonly canvasDepth?: boolean
+  /** Multisample anti-aliasing on WebGPU and WebGL 2. Default `true`. Disable to save fill rate on high-DPR phones. */
+  readonly antialias?: boolean
+  /**
+   * Dynamic resolution: lower the pixel ratio (down to `minPixelRatio`) when frames miss the target rate
+   * and probe back up when there is headroom. Default `false`.
+   */
+  readonly adaptiveResolution?: boolean | AdaptiveResolutionOptions
+}
+
 export interface LowPolyRenderer {
   readonly name: RendererName
   readonly gpuInfo?: string
   readonly canvas: HTMLCanvasElement
+  /** Pixel ratio used for the most recent frame (after the device, `pixelRatio`, and adaptive-resolution clamps). */
+  readonly pixelRatio?: number
   /** Returns the same statistics object each frame. Copy it to retain a sample. */
   render(matrix: Matrix, batches: Iterable<InstanceBatch>, clear?: Color): Readonly<RenderStats>
   /** Update directional light, ambient, light tint, distance fog, and up to 4 point lights at runtime without rebuilding batches. */
@@ -296,6 +324,8 @@ export interface MeshBackend {
   name: RendererName
   gpuInfo?: string
   lost?: Promise<unknown>
+  restored?: Promise<void>
+  cancelRestore?: () => void
   maxDimension: number
   /** Opt-in flag for non-GPU backends (such as Canvas 2D) that consume `shadowCasters`. */
   readonly supportsShadows?: boolean

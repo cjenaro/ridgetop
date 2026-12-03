@@ -79,7 +79,8 @@ function rootHelpSpec(): HelpSpec {
           { name: 'verify [args...]', summary: 'Run replay, bounded exploration, and decision evals' },
           { name: 'replay-decision [args...]', summary: 'Replay a recorded decision session trace' },
           { name: 'feel [args...]', summary: 'Run jump-timing / game-feel probe tuning' },
-          { name: 'sprites', summary: 'Regenerate Beacon Run sprite atlas and JSON' }
+          { name: 'sprites', summary: 'Regenerate Beacon Run sprite atlas and JSON' },
+          { name: 'bench [args...]', summary: 'Run renderer benchmarks on desktop Chrome or an Android emulator (--target android)' }
         ]
       }
     ],
@@ -438,9 +439,13 @@ async function runDirectScript(
   script: string,
   args: readonly string[],
   ui: CliUiOptions,
-  opts: { readonly passthroughJson?: boolean; readonly explicitJson?: boolean } = {}
+  opts: { readonly passthroughJson?: boolean; readonly explicitJson?: boolean; readonly stream?: boolean } = {}
 ): Promise<number> {
   const forward = args[0] === '--' ? args.slice(1) : [...args]
+  if (opts.stream || forward.includes('-h') || forward.includes('--help')) {
+    const res = await runChildProcess(process.execPath, [script, ...forward], { cwd: repoRoot, stream: true })
+    return res.exitCode
+  }
   if ((opts.passthroughJson && opts.explicitJson) || forward.includes('--json')) {
     const childArgs = forward.includes('--json') ? forward : ['--json', ...forward]
     const res = await runChildProcess(process.execPath, [script, ...childArgs], { cwd: repoRoot, stream: true })
@@ -481,6 +486,7 @@ async function main(argv: readonly string[]): Promise<number> {
   if (command === 'replay-decision') return runDirectScript('replay-decision', 'tools/replay-decision.ts', effectiveArgs, effectiveUi)
   if (command === 'feel') return runDirectScript('feel', 'tools/tune-jumps.ts', effectiveArgs, effectiveUi)
   if (command === 'sprites') return runDirectScript('sprites', 'tools/generate-sprites.ts', effectiveArgs, effectiveUi)
+  if (command === 'bench') return runDirectScript('bench', 'tools/render-bench.ts', effectiveArgs, effectiveUi, { stream: true })
 
   console.error(renderError(`Unknown rt command "${command}".`, effectiveUi, 'Run "pnpm rt --help" for usage.'))
   return 1

@@ -1,4 +1,3 @@
-import { quaternionFromEuler } from './geometry.ts'
 import { instances } from './instances.ts'
 import { getRigMeta, isTestingActive, nextTestingGroupId, recordRigMeta } from './testing-runtime.ts'
 import type { BlendMode, Color, InstanceBatch, InstanceTag, LowPolyRenderer, Mesh, Quaternion, Vec3 } from './types.ts'
@@ -278,9 +277,38 @@ export function evaluateJointFK(
   return { worldPos, worldRot, worldScale }
 }
 
+interface RigWorkspace {
+  readonly worldPos: [number, number, number][]
+  readonly worldRot: [number, number, number, number][]
+  readonly worldScale: [number, number, number][]
+  readonly rootPos: [number, number, number]
+  readonly rootRot: [number, number, number, number]
+  readonly rootScale: [number, number, number]
+  readonly out: Record<string, WorldJoint>
+}
+
+const rigWorkspaces = new WeakMap<Rig, RigWorkspace>()
+
+function getRigWorkspace(rig: Rig): RigWorkspace {
+  let ws = rigWorkspaces.get(rig)
+  if (!ws) {
+    const n = rig.joints.length
+    const worldPos: [number, number, number][] = Array.from({ length: n }, () => [0, 0, 0])
+    const worldRot: [number, number, number, number][] = Array.from({ length: n }, () => [0, 0, 0, 1])
+    const worldScale: [number, number, number][] = Array.from({ length: n }, () => [1, 1, 1])
+    const out: Record<string, WorldJoint> = {}
+    for (let i = 0; i < n; i++) {
+      out[rig.joints[i].id] = { position: worldPos[i], rotation: worldRot[i], scale: worldScale[i] }
+    }
+    ws = { worldPos, worldRot, worldScale, rootPos: [0, 0, 0], rootRot: [0, 0, 0, 1], rootScale: [1, 1, 1], out }
+    rigWorkspaces.set(rig, ws)
+  }
+  return ws
+}
+
 /**
  * Evaluate forward kinematics for a Rig and emit all joint parts into a MeshPool.
- * Returns world transforms per joint id so callers can attach props or spawn particles at exact bones.
+ * Returns world transforms per joint id in a reused per-Rig workspace (copy values if retaining across calls).
  */
 export function renderRig(
   rig: Rig,
@@ -289,30 +317,77 @@ export function renderRig(
   pool: MeshPool,
   partColor?: (jointId: string, part: RigPart) => Color
 ): Record<string, WorldJoint> {
-  const rootRot: Quaternion = root.rotation ?? quaternionFromEuler(0, root.yaw ?? 0, 0)
-  const rootScale: Vec3 = typeof root.scale === 'number'
-    ? [root.scale, root.scale, root.scale]
-    : (root.scale ?? ONE3)
+  const ws = getRigWorkspace(rig)
+  const rootPos = ws.rootPos
+  rootPos[0] = root.position[0]
+  rootPos[1] = root.position[1]
+  rootPos[2] = root.position[2]
+  const rootRot = ws.rootRot
+  if (root.rotation) {
+    rootRot[0] = root.rotation[0]
+    rootRot[1] = root.rotation[1]
+    rootRot[2] = root.rotation[2]
+    rootRot[3] = root.rotation[3]
+  } else {
+    const half = (root.yaw ?? 0) * 0.5
+    rootRot[0] = 0
+    rootRot[1] = Math.sin(half)
+    rootRot[2] = 0
+    rootRot[3] = Math.cos(half)
+  }
+  const rootScale = ws.rootScale
+  if (typeof root.scale === 'number') {
+    rootScale[0] = root.scale; rootScale[1] = root.scale; rootScale[2] = root.scale
+  } else if (root.scale) {
+    rootScale[0] = root.scale[0]; rootScale[1] = root.scale[1]; rootScale[2] = root.scale[2]
+  } else {
+    rootScale[0] = 1; rootScale[1] = 1; rootScale[2] = 1
+  }
 
-  const { worldPos, worldRot, worldScale } = evaluateJointFK(
-    rig.joints, rig.order, rig.parentIndex, poses, root.position, rootRot, rootScale
-  )
-  const out: Record<string, WorldJoint> = {}
   const testing = isTestingActive()
   const rigMeta = testing ? getRigMeta(rig) : undefined
   const rigGroupId = testing ? nextTestingGroupId('rig') : undefined
   const rigLabel = rigMeta?.label ?? (rig.joints[0]?.id ? `rig:${rig.joints[0].id}` : 'rig')
 
-  for (let i = 0; i < rig.order.length; i++) {
-    const idx = rig.order[i]
-    const joint = rig.joints[idx]
+  const { joints, order, parentIndex } = rig
+  const { worldPos, worldRot, worldScale, out } = ws
+
+  for (let i = 0; i < order.length; i++) {
+    const idx = order[i]
+    const joint = joints[idx]
+    const pose = poses[joint.id]
+    const pIdx = parentIndex[idx]
+    const pPos = pIdx >= 0 ? worldPos[pIdx] : rootPos
+    const pRot = pIdx >= 0 ? worldRot[pIdx] : rootRot
+    const pScl = pIdx >= 0 ? worldScale[pIdx] : rootScale
+
+    const piv = joint.pivot ?? ZERO3
+    const off = pose?.position ?? ZERO3
+    const lx = (piv[0] + off[0]) * pScl[0]
+    const ly = (piv[1] + off[1]) * pScl[1]
+    const lz = (piv[2] + off[2]) * pScl[2]
     const jPos = worldPos[idx]
+    rotatePointAddInto(jPos, pPos, pRot, lx, ly, lz)
+
     const jRot = worldRot[idx]
+    const rotEuler = pose?.rotation
+    if (rotEuler) {
+      quatFromEulerInto(_tmpQ, rotEuler[0], rotEuler[1], rotEuler[2])
+      mulQuatInto(jRot, pRot, _tmpQ)
+    } else {
+      jRot[0] = pRot[0]; jRot[1] = pRot[1]; jRot[2] = pRot[2]; jRot[3] = pRot[3]
+    }
+
+    const ls = pose?.scale ?? ONE3
     const jScl = worldScale[idx]
-    out[joint.id] = { position: jPos, rotation: jRot, scale: jScl }
+    jScl[0] = pScl[0] * ls[0]
+    jScl[1] = pScl[1] * ls[1]
+    jScl[2] = pScl[2] * ls[2]
 
     if (joint.parts) {
-      for (const part of joint.parts) {
+      const parts = joint.parts
+      for (let p = 0; p < parts.length; p++) {
+        const part = parts[p]
         const lp = part.position ?? ZERO3
         const ps = part.scale ?? ONE3
         rotatePointAddInto(_tmpPos, jPos, jRot, lp[0] * jScl[0], lp[1] * jScl[1], lp[2] * jScl[2])
@@ -350,31 +425,130 @@ export function renderRig(
   return out
 }
 
-/** Sample a keyframe AnimationClip at time `seconds`. */
-export function sampleClip(clip: AnimationClip, seconds: number): Record<string, JointPose> {
+interface CompiledTrack {
+  readonly jointId: string
+  readonly frames: readonly Keyframe[]
+}
+
+const compiledClipCache = new WeakMap<AnimationClip, readonly CompiledTrack[]>()
+
+function getCompiledTracks(clip: AnimationClip): readonly CompiledTrack[] {
+  let tracks = compiledClipCache.get(clip)
+  if (!tracks) {
+    const built: CompiledTrack[] = []
+    for (const [jointId, frames] of Object.entries(clip.tracks)) {
+      if (frames.length > 0) built.push({ jointId, frames })
+    }
+    tracks = built
+    compiledClipCache.set(clip, tracks)
+  }
+  return tracks
+}
+
+function resolveClipTime(clip: AnimationClip, seconds: number): number {
   const dur = Math.max(1e-4, clip.duration)
-  const t = clip.loop === false
+  return clip.loop === false
     ? Math.max(0, Math.min(dur, seconds))
     : ((seconds % dur) + dur) % dur
+}
 
-  const result: Record<string, JointPose> = {}
-  for (const [jointId, frames] of Object.entries(clip.tracks)) {
-    if (!frames.length) continue
-    if (frames.length === 1) {
-      const f = frames[0]
-      result[jointId] = { position: f.position, rotation: f.rotation, scale: f.scale }
-      continue
-    }
-    let a = frames[0], b = frames[frames.length - 1]
-    for (let i = 0; i < frames.length - 1; i++) {
+interface ScratchPoseSlot {
+  readonly pos: [number, number, number]
+  readonly rot: [number, number, number]
+  readonly scl: [number, number, number]
+  readonly view: { position?: Vec3; rotation?: Vec3; scale?: Vec3 }
+}
+
+function createScratchPoseSlot(): ScratchPoseSlot {
+  return {
+    pos: [0, 0, 0],
+    rot: [0, 0, 0],
+    scl: [1, 1, 1],
+    view: { position: undefined, rotation: undefined, scale: undefined }
+  }
+}
+
+function sampleTrackInto(frames: readonly Keyframe[], t: number, slot: ScratchPoseSlot): void {
+  const len = frames.length
+  if (len === 1) {
+    const f = frames[0]
+    if (f.position) {
+      slot.pos[0] = f.position[0]; slot.pos[1] = f.position[1]; slot.pos[2] = f.position[2]
+      slot.view.position = slot.pos
+    } else slot.view.position = undefined
+    if (f.rotation) {
+      slot.rot[0] = f.rotation[0]; slot.rot[1] = f.rotation[1]; slot.rot[2] = f.rotation[2]
+      slot.view.rotation = slot.rot
+    } else slot.view.rotation = undefined
+    if (f.scale) {
+      slot.scl[0] = f.scale[0]; slot.scl[1] = f.scale[1]; slot.scl[2] = f.scale[2]
+      slot.view.scale = slot.scl
+    } else slot.view.scale = undefined
+    return
+  }
+  let a = frames[0], b = frames[len - 1]
+  if (t <= a.t) {
+    b = a
+  } else if (t >= b.t) {
+    a = b
+  } else {
+    for (let i = 0; i < len - 1; i++) {
       if (t >= frames[i].t && t <= frames[i + 1].t) {
         a = frames[i]
         b = frames[i + 1]
         break
       }
     }
-    if (t <= frames[0].t) { a = frames[0]; b = frames[0] }
-    else if (t >= frames[frames.length - 1].t) { a = frames[frames.length - 1]; b = a }
+  }
+  const span = b.t - a.t
+  const alpha = span > 1e-6 ? applyEase((t - a.t) / span, b.ease ?? a.ease ?? 'smooth') : 0
+  if (a.position || b.position) {
+    const ap = a.position ?? ZERO3, bp = b.position ?? ZERO3
+    slot.pos[0] = ap[0] + (bp[0] - ap[0]) * alpha
+    slot.pos[1] = ap[1] + (bp[1] - ap[1]) * alpha
+    slot.pos[2] = ap[2] + (bp[2] - ap[2]) * alpha
+    slot.view.position = slot.pos
+  } else slot.view.position = undefined
+  if (a.rotation || b.rotation) {
+    const ar = a.rotation ?? ZERO3, br = b.rotation ?? ZERO3
+    slot.rot[0] = ar[0] + (br[0] - ar[0]) * alpha
+    slot.rot[1] = ar[1] + (br[1] - ar[1]) * alpha
+    slot.rot[2] = ar[2] + (br[2] - ar[2]) * alpha
+    slot.view.rotation = slot.rot
+  } else slot.view.rotation = undefined
+  if (a.scale || b.scale) {
+    const as = a.scale ?? ONE3, bs = b.scale ?? ONE3
+    slot.scl[0] = as[0] + (bs[0] - as[0]) * alpha
+    slot.scl[1] = as[1] + (bs[1] - as[1]) * alpha
+    slot.scl[2] = as[2] + (bs[2] - as[2]) * alpha
+    slot.view.scale = slot.scl
+  } else slot.view.scale = undefined
+}
+
+/** Sample a keyframe AnimationClip at time `seconds`. */
+export function sampleClip(clip: AnimationClip, seconds: number): Record<string, JointPose> {
+  const t = resolveClipTime(clip, seconds)
+  const tracks = getCompiledTracks(clip)
+  const result: Record<string, JointPose> = {}
+  for (let ti = 0; ti < tracks.length; ti++) {
+    const { jointId, frames } = tracks[ti]
+    if (frames.length === 1) {
+      const f = frames[0]
+      result[jointId] = { position: f.position, rotation: f.rotation, scale: f.scale }
+      continue
+    }
+    let a = frames[0], b = frames[frames.length - 1]
+    if (t <= a.t) b = a
+    else if (t >= b.t) a = b
+    else {
+      for (let i = 0; i < frames.length - 1; i++) {
+        if (t >= frames[i].t && t <= frames[i + 1].t) {
+          a = frames[i]
+          b = frames[i + 1]
+          break
+        }
+      }
+    }
     const span = b.t - a.t
     const alpha = span > 1e-6 ? applyEase((t - a.t) / span, b.ease ?? a.ease ?? 'smooth') : 0
     const pos = a.position || b.position ? lerpVec3(a.position ?? ZERO3, b.position ?? ZERO3, alpha) : undefined
@@ -451,7 +625,10 @@ export function blendPoses(
   return out
 }
 
-/** Stateful clip player with smooth cross-fades between clips. */
+/**
+ * Stateful clip player with smooth cross-fades between clips and zero-allocation per-frame evaluation.
+ * `evaluate()` returns a reused per-animator pose map and vectors; copy values if retaining across calls.
+ */
 export function createAnimator<Name extends string>(
   clips: Readonly<Record<Name, AnimationClip>>,
   initial: NoInfer<Name>
@@ -464,6 +641,73 @@ export function createAnimator<Name extends string>(
   let fadeDuration = 0
   let speed = 1
   let prevSpeed = 1
+
+  const curSlots = new Map<string, ScratchPoseSlot>()
+  const prevSlots = new Map<string, ScratchPoseSlot>()
+  const outSlots = new Map<string, ScratchPoseSlot>()
+  const curActive = new Set<string>()
+  const prevActive = new Set<string>()
+  const writtenSet = new Set<string>()
+  const writtenKeys: string[] = []
+  let writtenCount = 0
+  const outRecord: Record<string, JointPose> = {}
+
+  function ensureSlot(pool: Map<string, ScratchPoseSlot>, key: string): ScratchPoseSlot {
+    let slot = pool.get(key)
+    if (!slot) {
+      slot = createScratchPoseSlot()
+      pool.set(key, slot)
+    }
+    return slot
+  }
+
+  function clearOutRecord(): void {
+    for (let i = 0; i < writtenCount; i++) {
+      Reflect.deleteProperty(outRecord, writtenKeys[i])
+    }
+    writtenCount = 0
+    writtenSet.clear()
+  }
+
+  function writeBlendedJoint(
+    key: string,
+    pa: JointPose | undefined,
+    pb: JointPose | undefined,
+    t: number,
+    add: JointPose | undefined
+  ): void {
+    const slot = ensureSlot(outSlots, key)
+    const addPos = add?.position
+    if (pa?.position || pb?.position || addPos) {
+      const a = pa?.position ?? ZERO3, b = pb?.position ?? ZERO3
+      slot.pos[0] = a[0] + (b[0] - a[0]) * t + (addPos ? addPos[0] : 0)
+      slot.pos[1] = a[1] + (b[1] - a[1]) * t + (addPos ? addPos[1] : 0)
+      slot.pos[2] = a[2] + (b[2] - a[2]) * t + (addPos ? addPos[2] : 0)
+      slot.view.position = slot.pos
+    } else slot.view.position = undefined
+
+    const addRot = add?.rotation
+    if (pa?.rotation || pb?.rotation || addRot) {
+      const a = pa?.rotation ?? ZERO3, b = pb?.rotation ?? ZERO3
+      slot.rot[0] = a[0] + (b[0] - a[0]) * t + (addRot ? addRot[0] : 0)
+      slot.rot[1] = a[1] + (b[1] - a[1]) * t + (addRot ? addRot[1] : 0)
+      slot.rot[2] = a[2] + (b[2] - a[2]) * t + (addRot ? addRot[2] : 0)
+      slot.view.rotation = slot.rot
+    } else slot.view.rotation = undefined
+
+    const addScl = add?.scale
+    if (pa?.scale || pb?.scale || addScl) {
+      const a = pa?.scale ?? ONE3, b = pb?.scale ?? ONE3
+      slot.scl[0] = (a[0] + (b[0] - a[0]) * t) * (addScl ? addScl[0] : 1)
+      slot.scl[1] = (a[1] + (b[1] - a[1]) * t) * (addScl ? addScl[1] : 1)
+      slot.scl[2] = (a[2] + (b[2] - a[2]) * t) * (addScl ? addScl[2] : 1)
+      slot.view.scale = slot.scl
+    } else slot.view.scale = undefined
+
+    outRecord[key] = slot.view
+    writtenKeys[writtenCount++] = key
+    writtenSet.add(key)
+  }
 
   return {
     get clip(): Name { return current },
@@ -498,13 +742,77 @@ export function createAnimator<Name extends string>(
       }
     },
     evaluate(additive?: Readonly<Record<string, JointPose | undefined>>): Record<string, JointPose> {
-      const curPose = sampleClip(clips[current], time)
+      clearOutRecord()
+      const curClip = clips[current]
+      const curT = resolveClipTime(curClip, time)
+      const curTracks = getCompiledTracks(curClip)
+
       if (previous !== null && fadeDuration > 0) {
-        const prevPose = sampleClip(clips[previous], prevTime)
-        const alpha = applyEase(fadeTime / fadeDuration, 'smooth')
-        return blendPoses(prevPose, curPose, alpha, additive)
+        curActive.clear()
+        for (let i = 0; i < curTracks.length; i++) {
+          const tr = curTracks[i]
+          sampleTrackInto(tr.frames, curT, ensureSlot(curSlots, tr.jointId))
+          curActive.add(tr.jointId)
+        }
+        const prevClip = clips[previous]
+        const prevT = resolveClipTime(prevClip, prevTime)
+        const prevTracks = getCompiledTracks(prevClip)
+        prevActive.clear()
+        for (let i = 0; i < prevTracks.length; i++) {
+          const tr = prevTracks[i]
+          sampleTrackInto(tr.frames, prevT, ensureSlot(prevSlots, tr.jointId))
+          prevActive.add(tr.jointId)
+        }
+        const alpha = applyEase(Math.max(0, Math.min(1, fadeTime / fadeDuration)), 'smooth')
+        for (let i = 0; i < prevTracks.length; i++) {
+          const key = prevTracks[i].jointId
+          writeBlendedJoint(
+            key,
+            prevSlots.get(key)?.view,
+            curActive.has(key) ? curSlots.get(key)?.view : undefined,
+            alpha,
+            additive?.[key]
+          )
+        }
+        for (let i = 0; i < curTracks.length; i++) {
+          const key = curTracks[i].jointId
+          if (writtenSet.has(key)) continue
+          writeBlendedJoint(key, undefined, curSlots.get(key)?.view, alpha, additive?.[key])
+        }
+        if (additive) {
+          for (const key in additive) {
+            if (!Object.hasOwn(additive, key) || writtenSet.has(key)) continue
+            const add = additive[key]
+            if (add) writeBlendedJoint(key, undefined, undefined, alpha, add)
+          }
+        }
+        return outRecord
       }
-      return additive ? blendPoses(curPose, curPose, 1, additive) : curPose
+
+      if (!additive) {
+        for (let i = 0; i < curTracks.length; i++) {
+          const tr = curTracks[i]
+          const slot = ensureSlot(outSlots, tr.jointId)
+          sampleTrackInto(tr.frames, curT, slot)
+          outRecord[tr.jointId] = slot.view
+          writtenKeys[writtenCount++] = tr.jointId
+        }
+        return outRecord
+      }
+
+      for (let i = 0; i < curTracks.length; i++) {
+        const tr = curTracks[i]
+        const key = tr.jointId
+        const curSlot = ensureSlot(curSlots, key)
+        sampleTrackInto(tr.frames, curT, curSlot)
+        writeBlendedJoint(key, curSlot.view, curSlot.view, 1, additive[key])
+      }
+      for (const key in additive) {
+        if (!Object.hasOwn(additive, key) || writtenSet.has(key)) continue
+        const add = additive[key]
+        if (add) writeBlendedJoint(key, undefined, undefined, 1, add)
+      }
+      return outRecord
     }
   }
 }
@@ -535,16 +843,50 @@ interface Particle {
 export function createParticles(maxParticles = 240) {
   const limit = Number.isFinite(maxParticles) ? Math.max(0, Math.floor(maxParticles)) : 240
   const list: Particle[] = []
+  const free: Particle[] = []
+  let evictCursor = 0
 
-  function push(p: Particle) {
-    if (limit <= 0) return
-    if (list.length >= limit) list.shift()
-    list.push(p)
+  function acquire(initialMesh: Mesh, initialColor: Color): Particle | null {
+    if (limit <= 0) return null
+    if (list.length >= limit) {
+      const idx = evictCursor < list.length ? evictCursor : 0
+      evictCursor = (idx + 1) % limit
+      return list[idx]
+    }
+    const recycled = free.pop()
+    if (recycled) {
+      list.push(recycled)
+      return recycled
+    }
+    const created: Particle = {
+      mode: 'vel',
+      mesh: initialMesh,
+      blend: 'opaque',
+      alphaFade: false,
+      x: 0, y: 0, z: 0,
+      vx: 0, vy: 0, vz: 0,
+      tx: 0, ty: 0, tz: 0, peak: 0,
+      gravity: 0, drag: 0,
+      sx: 1, sy: 1, sz: 1,
+      endScale: 0.05,
+      yaw: 0, spin: 0, pitch: 0, roll: 0,
+      delay: 0,
+      color: initialColor,
+      unlit: 0,
+      age: 0,
+      life: 1
+    }
+    list.push(created)
+    return created
   }
 
   return {
     get count() { return list.length },
-    clear() { list.length = 0 },
+    clear() {
+      for (let i = 0; i < list.length; i++) free.push(list[i])
+      list.length = 0
+      evictCursor = 0
+    },
     spawn(opts: {
       mesh: Mesh
       blend?: BlendMode
@@ -567,29 +909,29 @@ export function createParticles(maxParticles = 240) {
       unlit?: number
       life: number
     }) {
+      const p = acquire(opts.mesh, opts.color)
+      if (!p) return
       const v = opts.velocity ?? ZERO3
-      push({
-        mode: 'vel',
-        mesh: opts.mesh,
-        blend: opts.blend ?? 'opaque',
-        alphaFade: opts.alphaFade ?? false,
-        x: opts.position[0], y: opts.position[1], z: opts.position[2],
-        vx: v[0], vy: v[1], vz: v[2],
-        tx: 0, ty: 0, tz: 0, peak: 0,
-        gravity: opts.gravity ?? 0,
-        drag: opts.drag ?? 0,
-        sx: opts.scale[0], sy: opts.scale[1], sz: opts.scale[2],
-        endScale: opts.endScale ?? 0.05,
-        yaw: opts.yaw ?? 0,
-        spin: opts.spin ?? 0,
-        pitch: opts.pitch ?? 0,
-        roll: opts.roll ?? 0,
-        delay: Math.max(0, opts.delay ?? 0),
-        color: opts.color,
-        unlit: opts.unlit ?? 0,
-        age: 0,
-        life: Math.max(0.05, opts.life)
-      })
+      p.mode = 'vel'
+      p.mesh = opts.mesh
+      p.blend = opts.blend ?? 'opaque'
+      p.alphaFade = opts.alphaFade ?? false
+      p.x = opts.position[0]; p.y = opts.position[1]; p.z = opts.position[2]
+      p.vx = v[0]; p.vy = v[1]; p.vz = v[2]
+      p.tx = 0; p.ty = 0; p.tz = 0; p.peak = 0
+      p.gravity = opts.gravity ?? 0
+      p.drag = opts.drag ?? 0
+      p.sx = opts.scale[0]; p.sy = opts.scale[1]; p.sz = opts.scale[2]
+      p.endScale = opts.endScale ?? 0.05
+      p.yaw = opts.yaw ?? 0
+      p.spin = opts.spin ?? 0
+      p.pitch = opts.pitch ?? 0
+      p.roll = opts.roll ?? 0
+      p.delay = Math.max(0, opts.delay ?? 0)
+      p.color = opts.color
+      p.unlit = opts.unlit ?? 0
+      p.age = 0
+      p.life = Math.max(0.05, opts.life)
     },
     arc(opts: {
       mesh: Mesh
@@ -604,28 +946,27 @@ export function createParticles(maxParticles = 240) {
       unlit?: number
       duration: number
     }) {
-      push({
-        mode: 'arc',
-        mesh: opts.mesh,
-        blend: opts.blend ?? 'opaque',
-        alphaFade: false,
-        x: opts.from[0], y: opts.from[1], z: opts.from[2],
-        vx: opts.from[0], vy: opts.from[1], vz: opts.from[2],
-        tx: opts.to[0], ty: opts.to[1], tz: opts.to[2],
-        peak: opts.peak ?? 1.6,
-        gravity: 0, drag: 0,
-        sx: opts.scale[0], sy: opts.scale[1], sz: opts.scale[2],
-        endScale: opts.endScale ?? 0.65,
-        yaw: 0,
-        spin: opts.spin ?? 6,
-        pitch: 0,
-        roll: 0,
-        delay: 0,
-        color: opts.color,
-        unlit: opts.unlit ?? 0.25,
-        age: 0,
-        life: Math.max(0.08, opts.duration)
-      })
+      const p = acquire(opts.mesh, opts.color)
+      if (!p) return
+      p.mode = 'arc'
+      p.mesh = opts.mesh
+      p.blend = opts.blend ?? 'opaque'
+      p.alphaFade = false
+      p.x = opts.from[0]; p.y = opts.from[1]; p.z = opts.from[2]
+      p.vx = opts.from[0]; p.vy = opts.from[1]; p.vz = opts.from[2]
+      p.tx = opts.to[0]; p.ty = opts.to[1]; p.tz = opts.to[2]
+      p.peak = opts.peak ?? 1.6
+      p.gravity = 0; p.drag = 0
+      p.sx = opts.scale[0]; p.sy = opts.scale[1]; p.sz = opts.scale[2]
+      p.endScale = opts.endScale ?? 0.65
+      p.yaw = 0
+      p.spin = opts.spin ?? 6
+      p.pitch = 0; p.roll = 0
+      p.delay = 0
+      p.color = opts.color
+      p.unlit = opts.unlit ?? 0.25
+      p.age = 0
+      p.life = Math.max(0.08, opts.duration)
     },
     step(dt: number) {
       for (let i = list.length - 1; i >= 0; i--) {
@@ -638,7 +979,14 @@ export function createParticles(maxParticles = 240) {
           p.delay = 0
         }
         p.age += pdt
-        if (p.age >= p.life) { list.splice(i, 1); continue }
+        if (p.age >= p.life) {
+          const lastIdx = list.length - 1
+          if (i !== lastIdx) list[i] = list[lastIdx]
+          list.pop()
+          free.push(p)
+          if (evictCursor >= list.length) evictCursor = 0
+          continue
+        }
         p.yaw += p.spin * pdt
         if (p.mode === 'vel') {
           p.vy -= p.gravity * pdt

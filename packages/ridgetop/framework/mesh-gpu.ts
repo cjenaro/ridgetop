@@ -35,19 +35,9 @@ struct Output {
   @location(1) worldNormal: vec3f,
   @location(2) worldPos: vec3f,
   @location(3) fogT: f32,
-  @location(4) @interpolate(flat) unlit: f32
+  @location(4) @interpolate(flat) unlit: f32,
+  @location(5) shadowCoord: vec3f
 }
-
-var<private> POISSON_DISK: array<vec2f, 8> = array<vec2f, 8>(
-  vec2f( 0.45,  0.22),
-  vec2f(-0.22,  0.45),
-  vec2f(-0.45, -0.22),
-  vec2f( 0.22, -0.45),
-  vec2f( 0.92, -0.25),
-  vec2f( 0.25,  0.92),
-  vec2f(-0.92,  0.25),
-  vec2f(-0.25, -0.92)
-);
 
 fn rotate(q: vec4f, v: vec3f) -> vec3f {
   let t = 2.0 * cross(q.xyz, v);
@@ -72,7 +62,17 @@ fn rotate(q: vec4f, v: vec3f) -> vec3f {
   let albedo = tint.rgb * vtxColor;
   let clip = camera.matrix * vec4f(world, 1.0);
   let fogT = select(0.0, clamp((clip.w - camera.fog.w) * camera.fogExtra.x, 0.0, 1.0), camera.fogExtra.x > 0.0);
-  return Output(clip, vec4f(albedo, origin.w), rotated, world, fogT, tint.a);
+  // Directional shadow lookup is an affine (orthographic) projection, so computing the normal-offset
+  // light-space coordinate per vertex and interpolating it is exact and saves a mat4 per fragment.
+  var shadowCoord = vec3f(0.0);
+  if (camera.shadowParams.x > 0.5) {
+    let safeExtent = select(24.0, camera.shadowCenter.w, camera.shadowCenter.w > 1.0);
+    let texelWorldSize = (2.0 * safeExtent) / max(64.0, camera.shadowParams.w);
+    let slope = 1.0 - clamp(dot(rotated, camera.sunDir.xyz), 0.0, 1.0);
+    let sc = camera.lightMatrix * vec4f(world + rotated * (camera.shadowColor.w * texelWorldSize * slope), 1.0);
+    shadowCoord = vec3f(sc.x * 0.5 + 0.5, 0.5 - sc.y * 0.5, sc.z);
+  }
+  return Output(clip, vec4f(albedo, origin.w), rotated, world, fogT, tint.a, shadowCoord);
 }
 
 fn softShoulderChannel(c: f32, t: f32) -> f32 {
@@ -94,29 +94,33 @@ fn applyFilmic(rgb: vec3f) -> vec3f {
   return min(vec3f(1.0), rgb);
 }
 
-fn sampleShadow(worldPos: vec3f, worldNormal: vec3f, ndotl: f32, fragCoord: vec2f) -> f32 {
-  let shadowRes = max(64.0, camera.shadowParams.w);
-  let extent = max(1.0, camera.shadowCenter.w);
-  let texelWorldSize = (2.0 * extent) / shadowRes;
-  let slope = 1.0 - clamp(ndotl, 0.0, 1.0);
-  let biasedPos = worldPos + worldNormal * (camera.shadowColor.w * texelWorldSize * slope);
-  let sc = camera.lightMatrix * vec4f(biasedPos, 1.0);
-  let uv = vec2f(sc.x * 0.5 + 0.5, 0.5 - sc.y * 0.5);
-  let depth = clamp(sc.z - camera.shadowParams.y, 0.0, 1.0);
-  let radius = 1.75 / shadowRes;
-  let angle = fract(52.9829189 * fract(dot(fragCoord, vec2f(0.06711056, 0.00583715)))) * 6.2831853;
-  let cs = cos(angle);
-  let sn = sin(angle);
-  var litFactor = textureSampleCompare(shadowMap, shadowSampler, clamp(uv, vec2f(0.001), vec2f(0.999)), depth) * 0.20;
-  for (var i = 0u; i < 8u; i = i + 1u) {
-    let d = POISSON_DISK[i];
-    let off = vec2f(d.x * cs - d.y * sn, d.x * sn + d.y * cs) * radius;
-    litFactor = litFactor + textureSampleCompare(shadowMap, shadowSampler, clamp(uv + off, vec2f(0.001), vec2f(0.999)), depth) * 0.10;
-  }
+// Exact 4-tap hardware-bilinear 3x3 [1,2,1] tent PCF (Castaño): matches WebGL 2 with 55.6% fewer
+// shadow texture fetches than 9-tap PCF and zero stochastic Poisson grain.
+fn sampleShadow(sc: vec3f) -> f32 {
+  let uv = sc.xy;
   let edge = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
-  let fade = smoothstep(0.0, 0.06, edge);
-  let inBounds = edge > 0.0 && sc.z > 0.0 && sc.z < 1.0;
-  return select(0.0, (1.0 - litFactor) * fade, inBounds);
+  if (!(edge > 0.0 && sc.z > 0.0 && sc.z < 1.0)) { return 0.0; }
+  let depth = clamp(sc.z - camera.shadowParams.y, 0.0, 1.0);
+  let shadowRes = max(64.0, camera.shadowParams.w);
+  let invRes = 1.0 / shadowRes;
+  let st = uv * shadowRes - 0.5;
+  let f = fract(st);
+  let base = (floor(st) + 0.5) * invRes;
+  let w0 = 3.0 - 2.0 * f;
+  let w1 = 1.0 + 2.0 * f;
+  let u0 = base - ((1.0 - f) / w0) * invRes;
+  let u1 = base + (1.0 + f / w1) * invRes;
+  let litSum =
+    textureSampleCompareLevel(shadowMap, shadowSampler, vec2f(u0.x, u0.y), depth) * (w0.x * w0.y) +
+    textureSampleCompareLevel(shadowMap, shadowSampler, vec2f(u1.x, u0.y), depth) * (w1.x * w0.y) +
+    textureSampleCompareLevel(shadowMap, shadowSampler, vec2f(u0.x, u1.y), depth) * (w0.x * w1.y) +
+    textureSampleCompareLevel(shadowMap, shadowSampler, vec2f(u1.x, u1.y), depth) * (w1.x * w1.y);
+  return (1.0 - litSum * 0.0625) * smoothstep(0.0, 0.06, edge);
+}
+
+// ±0.5 LSB interleaved-gradient-noise dither hides 8-bit banding in fog / point-light / hemisphere gradients.
+fn dither(fragCoord: vec2f) -> f32 {
+  return (fract(52.9829189 * fract(dot(fragCoord, vec2f(0.06711056, 0.00583715)))) - 0.5) * (1.0 / 255.0);
 }
 
 fn shadeSurface(albedo: vec3f, n: vec3f, rawNdotL: f32, worldPos: vec3f, unlit: f32, shadowFactor: f32) -> vec3f {
@@ -176,16 +180,16 @@ fn shadeSurface(albedo: vec3f, n: vec3f, rawNdotL: f32, worldPos: vec3f, unlit: 
   let nLenSq = dot(input.worldNormal, input.worldNormal);
   let n = select(vec3f(0.0, 1.0, 0.0), input.worldNormal * inverseSqrt(nLenSq), nLenSq > 1e-12);
   let rawNdotL = dot(n, camera.sunDir.xyz);
-  var shadowOcc = 0.0;
-  if (camera.shadowParams.x > 0.5) {
-    shadowOcc = sampleShadow(input.worldPos, n, rawNdotL, input.position.xy);
-  }
   let shadowRecv = select(0.0, max(0.0, 1.0 - input.unlit) * smoothstep(0.02, 0.22, rawNdotL), camera.shadowParams.x > 0.5);
+  var shadowOcc = 0.0;
+  if (shadowRecv > 0.001) {
+    shadowOcc = sampleShadow(input.shadowCoord);
+  }
   let sh = shadowOcc * shadowRecv * camera.shadowParams.z;
   let shadowFactor = 1.0 - shadowOcc * shadowRecv;
   let shaded = shadeSurface(input.albedoAlpha.rgb, n, rawNdotL, input.worldPos, input.unlit, shadowFactor);
   let baseRgb = mix(shaded, shaded * camera.shadowColor.rgb, sh);
-  let rgb = mix(baseRgb, camera.fog.rgb, input.fogT);
+  let rgb = clamp(mix(baseRgb, camera.fog.rgb, input.fogT) + dither(input.position.xy), vec3f(0.0), vec3f(1.0));
   return vec4f(rgb, 1.0);
 }
 @fragment fn fragmentAlpha(input: Output) -> @location(0) vec4f {
@@ -193,7 +197,7 @@ fn shadeSurface(albedo: vec3f, n: vec3f, rawNdotL: f32, worldPos: vec3f, unlit: 
   let n = select(vec3f(0.0, 1.0, 0.0), input.worldNormal * inverseSqrt(nLenSq), nLenSq > 1e-12);
   let rawNdotL = dot(n, camera.sunDir.xyz);
   let shaded = shadeSurface(input.albedoAlpha.rgb, n, rawNdotL, input.worldPos, input.unlit, 1.0);
-  let rgb = mix(shaded, camera.fog.rgb, input.fogT);
+  let rgb = clamp(mix(shaded, camera.fog.rgb, input.fogT) + dither(input.position.xy), vec3f(0.0), vec3f(1.0));
   return vec4f(rgb, input.albedoAlpha.a);
 }
 @fragment fn fragmentAdditive(input: Output) -> @location(0) vec4f {
@@ -226,7 +230,7 @@ function describeGpuAdapter(adapter: GPUAdapter): { label: string; isSoftware: b
 export async function gpuMeshes(
   canvas: HTMLCanvasElement,
   initialLight: LightingInput,
-  options: { allowFallback?: boolean } = {}
+  options: { allowFallback?: boolean; antialias?: boolean } = {}
 ): Promise<MeshBackend | null> {
   const adapter = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' })
   if (!adapter) return null
@@ -235,7 +239,7 @@ export async function gpuMeshes(
   const device = await adapter.requestDevice()
   try {
     const format = navigator.gpu.getPreferredCanvasFormat()
-    const sampleCount = isSoftware ? 1 : 4
+    const sampleCount = isSoftware || options.antialias === false ? 1 : 4
     const module = device.createShaderModule({ code: shader })
     const vertexBuffers: GPUVertexBufferLayout[] = [
       { arrayStride: 36, attributes: [
@@ -301,7 +305,7 @@ export async function gpuMeshes(
           vertex: { module, entryPoint: 'shadowVertex', buffers: vertexBuffers },
           primitive: { topology: 'triangle-list', cullMode: 'back' },
           depthStencil: {
-            format: 'depth24plus',
+            format: 'depth16unorm',
             depthWriteEnabled: true,
             depthCompare: 'less',
             depthBias: 2,
@@ -332,7 +336,6 @@ export async function gpuMeshes(
     const shadowDisabledScratch = new Float32Array(GPU_LIGHT_FLOATS)
     let lighting = normalizeLighting(initialLight)
     let shadowsEnabled = hasShadowSupport && lighting.shadowsEnabled
-    device.queue.writeBuffer(camera, 64, gpuLightingUniforms(lighting, hasShadowSupport, shadowDisabledScratch))
 
     const targetShadowSize = () => Math.min(
       device.limits.maxTextureDimension2D,
@@ -346,6 +349,14 @@ export async function gpuMeshes(
     let shadowBindGroup: GPUBindGroup | undefined
     let shadowSizeActive = 0
 
+    function writeLightingUniforms() {
+      device.queue.writeBuffer(
+        camera,
+        64,
+        gpuLightingUniforms(lighting, hasShadowSupport, shadowDisabledScratch, shadowsEnabled ? shadowSizeActive : 0)
+      )
+    }
+
     function rebuildBindGroups(size: number) {
       if (!hasShadowSupport) {
         bindGroup = device.createBindGroup({
@@ -357,7 +368,7 @@ export async function gpuMeshes(
       shadowTex?.destroy()
       shadowTex = device.createTexture({
         size: [size, size],
-        format: 'depth24plus',
+        format: 'depth16unorm',
         usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING
       })
       shadowView = shadowTex.createView()
@@ -385,6 +396,7 @@ export async function gpuMeshes(
       }
     }
     rebuildBindGroups(shadowsEnabled ? targetShadowSize() : 1)
+    writeLightingUniforms()
 
     const rawContext = canvas.getContext('webgpu')
     if (!rawContext) throw new Error('Could not acquire WebGPU canvas context')
@@ -543,8 +555,10 @@ export async function gpuMeshes(
     let backdropLastShaderId = -1
     let blitShaderModule: GPUShaderModule | null = null
     let blitPipelineDepth: GPURenderPipeline | null = null
+    let blitPipelineSky: GPURenderPipeline | null = null
     let blitPipelineNoDepth: GPURenderPipeline | null = null
     let backdropBlitBgView: GPUTextureView | undefined
+    let backdropBlitBgPipe: GPURenderPipeline | null = null
     let backdropBlitBg: GPUBindGroup | null = null
     let fallbackBlitBgView0: GPUTextureView | undefined
     let fallbackBlitBg0: GPUBindGroup | null = null
@@ -564,6 +578,43 @@ export async function gpuMeshes(
     let postPassDesc: GPURenderPassDescriptor | null = null
     const submitList: GPUCommandBuffer[] = []
 
+    function encodeShadowPass(
+      encoder: GPUCommandEncoder,
+      view: GPUTextureView,
+      casters: readonly InstanceBatch[],
+      matrix: Matrix,
+      stats: RenderStats
+    ): void {
+      if (!shadowPipe || !shadowBindGroup) return
+      if (!shadowDepthAttachment || !shadowPassDesc) {
+        shadowDepthAttachment = { view, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' }
+        shadowPassDesc = { colorAttachments: [], depthStencilAttachment: shadowDepthAttachment }
+      } else {
+        shadowDepthAttachment.view = view
+      }
+      const spass = encoder.beginRenderPass(shadowPassDesc)
+      spass.setPipeline(shadowPipe)
+      spass.setBindGroup(0, shadowBindGroup)
+      let sLastMesh: Mesh | undefined
+      let sLastInstanceBuf: GPUBuffer | undefined
+      for (let i = 0; i < casters.length; i++) {
+        const batch = casters[i]
+        if ((batch.blend ?? 'opaque') !== 'opaque' || batch.castsShadows === false || !batch.count || !batch.mesh.vertexCount) continue
+        const entry = ensureInstanceBuffer(batch, 'opaque', matrix, stats)
+        if (!entry) continue
+        if (sLastMesh !== batch.mesh) {
+          spass.setVertexBuffer(0, vertexBuffer(batch.mesh))
+          sLastMesh = batch.mesh
+        }
+        if (sLastInstanceBuf !== entry.buffer) {
+          spass.setVertexBuffer(1, entry.buffer)
+          sLastInstanceBuf = entry.buffer
+        }
+        spass.draw(batch.mesh.vertexCount, batch.count)
+      }
+      spass.end()
+    }
+
     const BLIT_WGSL = `
 struct BlitOut {
   @builtin(position) pos: vec4f,
@@ -574,7 +625,7 @@ struct BlitOut {
 @vertex fn vsMain(@builtin(vertex_index) vid: u32) -> BlitOut {
   let x = f32((vid & 1u) << 2u) - 1.0;
   let y = f32((vid & 2u) << 1u) - 1.0;
-  return BlitOut(vec4f(x, y, 0.9999, 1.0), vec2f(x * 0.5 + 0.5, 0.5 - y * 0.5));
+  return BlitOut(vec4f(x, y, 1.0, 1.0), vec2f(x * 0.5 + 0.5, 0.5 - y * 0.5));
 }
 @fragment fn fsMain(in: BlitOut) -> @location(0) vec4f {
   return textureSampleLevel(blitTex, blitSamp, in.uv, 0.0);
@@ -593,10 +644,11 @@ struct BlitOut {
       return linearSampler
     }
 
-    function ensureBlitPipeline(withDepth: boolean): GPURenderPipeline | null {
-      const cached = withDepth ? blitPipelineDepth : blitPipelineNoDepth
+    function ensureBlitPipeline(depthMode: 'none' | 'always' | 'sky'): GPURenderPipeline | null {
+      const cached = depthMode === 'sky' ? blitPipelineSky : depthMode === 'always' ? blitPipelineDepth : blitPipelineNoDepth
       if (cached) return cached
       if (typeof device.createRenderPipeline !== 'function') return null
+      const withDepth = depthMode !== 'none'
       try {
         blitShaderModule ??= device.createShaderModule({ code: BLIT_WGSL })
         const blitLayout = ensureBlitLayout()
@@ -606,9 +658,16 @@ struct BlitOut {
           fragment: { module: blitShaderModule, entryPoint: 'fsMain', targets: [{ format }] },
           primitive: { topology: 'triangle-list' },
           ...(withDepth && sampleCount > 1 ? { multisample: { count: sampleCount } } : {}),
-          ...(withDepth ? { depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'always' } } : {})
+          ...(withDepth ? {
+            depthStencil: {
+              format: 'depth24plus',
+              depthWriteEnabled: false,
+              depthCompare: depthMode === 'sky' ? 'less-equal' : 'always'
+            }
+          } : {})
         })
-        if (withDepth) blitPipelineDepth = pipe
+        if (depthMode === 'sky') blitPipelineSky = pipe
+        else if (depthMode === 'always') blitPipelineDepth = pipe
         else blitPipelineNoDepth = pipe
         return pipe
       } catch {
@@ -616,10 +675,11 @@ struct BlitOut {
       }
     }
 
-    function ensureGpuShaderEntry(shader: ProceduralShader, withDepth: boolean): GpuShaderEntry | null {
-      const key = `${shader.id}:${withDepth ? 1 : 0}`
+    function ensureGpuShaderEntry(shader: ProceduralShader, depthMode: 'none' | 'always' | 'sky'): GpuShaderEntry | null {
+      const key = `${shader.id}:${depthMode}`
       let entry = shaderEntries.get(key)
       if (entry) return entry.failed || !entry.pipeline ? null : entry
+      const withDepth = depthMode !== 'none'
       try {
         const compiled = shader.compile('wgsl')
         const samplesScene = compiled.code.includes('@binding(1)')
@@ -636,7 +696,13 @@ struct BlitOut {
           fragment: { module: mod, entryPoint: 'fsMain', targets: [{ format }] },
           primitive: { topology: 'triangle-list' },
           ...(withDepth && sampleCount > 1 ? { multisample: { count: sampleCount } } : {}),
-          ...(withDepth ? { depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'always' } } : {})
+          ...(withDepth ? {
+            depthStencil: {
+              format: 'depth24plus',
+              depthWriteEnabled: false,
+              depthCompare: depthMode === 'sky' ? 'less-equal' : 'always'
+            }
+          } : {})
         }
         if (typeof device.createRenderPipeline === 'function') {
           const pipe = device.createRenderPipeline(desc)
@@ -798,6 +864,7 @@ struct BlitOut {
           const wantSize = targetShadowSize()
           if (shadowSizeActive !== wantSize) {
             rebuildBindGroups(wantSize)
+            writeLightingUniforms()
             shadowTracker.markDirty()
           }
         }
@@ -808,41 +875,7 @@ struct BlitOut {
         if (shadowsEnabled && shadowPipe && shadowView && shadowBindGroup) {
           const casters = shadowCasters ?? visible
           if (shadowTracker.needsUpdate(casters)) {
-            if (!shadowDepthAttachment || !shadowPassDesc) {
-              shadowDepthAttachment = {
-                view: shadowView,
-                depthClearValue: 1,
-                depthLoadOp: 'clear',
-                depthStoreOp: 'store'
-              }
-              shadowPassDesc = {
-                colorAttachments: [],
-                depthStencilAttachment: shadowDepthAttachment
-              }
-            } else {
-              shadowDepthAttachment.view = shadowView
-            }
-            const spass = encoder.beginRenderPass(shadowPassDesc)
-            spass.setPipeline(shadowPipe)
-            spass.setBindGroup(0, shadowBindGroup)
-            let sLastMesh: Mesh | undefined
-            let sLastInstanceBuf: GPUBuffer | undefined
-            for (let i = 0; i < casters.length; i++) {
-              const batch = casters[i]
-              if ((batch.blend ?? 'opaque') !== 'opaque' || !batch.count || !batch.mesh.vertexCount) continue
-              const entry = ensureInstanceBuffer(batch, 'opaque', matrix, stats)
-              if (!entry) continue
-              if (sLastMesh !== batch.mesh) {
-                spass.setVertexBuffer(0, vertexBuffer(batch.mesh))
-                sLastMesh = batch.mesh
-              }
-              if (sLastInstanceBuf !== entry.buffer) {
-                spass.setVertexBuffer(1, entry.buffer)
-                sLastInstanceBuf = entry.buffer
-              }
-              spass.draw(batch.mesh.vertexCount, batch.count)
-            }
-            spass.end()
+            encodeShadowPass(encoder, shadowView, casters, matrix, stats)
             shadowTracker.commit(casters)
           }
         }
@@ -854,12 +887,30 @@ struct BlitOut {
         const nowMs = (backdropShader || usePost) ? (typeof performance !== 'undefined' ? performance.now() : Date.now()) : 0
         const timeSec = (nowMs - shaderStartMs) * 0.001
 
+        // Check whether all opaque batches precede translucent batches so we can draw the sky backdrop
+        // AFTER opaques at z=1.0 with 'less-equal' Early-Z rejection.
+        const hasBackdrop = Boolean(backdropShader && !backdropShader.disposed)
+        let canSkyLast = hasBackdrop
+        let opaqueSplit = visible.length
+        if (hasBackdrop) {
+          for (let i = 0; i < visible.length; i++) {
+            const bl = visible[i].blend ?? 'opaque'
+            if (bl !== 'opaque') {
+              if (opaqueSplit === visible.length) opaqueSplit = i
+            } else if (opaqueSplit !== visible.length) {
+              canSkyLast = false
+              break
+            }
+          }
+        }
+        const backdropDepthMode: 'always' | 'sky' = canSkyLast ? 'sky' : 'always'
+
         // Optional scaled/throttled offscreen backdrop pass
         let scaledBackdropReady = false
         if (backdropShader && !backdropShader.disposed && (backdropShader.resolutionScale !== 1 || backdropShader.fps !== undefined)) {
-          const entry = ensureGpuShaderEntry(backdropShader, false)
+          const entry = ensureGpuShaderEntry(backdropShader, 'none')
           const samp = ensureLinearSampler()
-          const blit = ensureBlitPipeline(true)
+          const blit = ensureBlitPipeline(backdropDepthMode)
           if (entry && entry.pipeline && entry.bindGroup && samp && blit) {
             const maxDim = device.limits.maxTextureDimension2D
             const bw = Math.min(maxDim, Math.max(1, Math.round(canvas.width * backdropShader.resolutionScale)))
@@ -876,6 +927,7 @@ struct BlitOut {
               backdropW = bw
               backdropH = bh
               backdropBlitBgView = undefined
+              backdropBlitBgPipe = null
               backdropBlitBg = null
             }
             const intervalMs = backdropShader.fps === 0
@@ -944,24 +996,27 @@ struct BlitOut {
 
         const pass = encoder.beginRenderPass(mainPassDesc)
 
-        // Draw procedural backdrop inside the main pass before 3D geometry
-        if (backdropShader && !backdropShader.disposed) {
-          if (scaledBackdropReady && backdropView && blitPipelineDepth && linearSampler) {
-            if (backdropBlitBgView !== backdropView || !backdropBlitBg) {
+        function drawMainBackdrop(depthMode: 'always' | 'sky') {
+          if (!backdropShader || backdropShader.disposed) return
+          if (scaledBackdropReady && backdropView && linearSampler) {
+            const blitPipe = ensureBlitPipeline(depthMode)
+            if (!blitPipe) return
+            if (backdropBlitBgView !== backdropView || !backdropBlitBg || (!hasExplicitLayout && backdropBlitBgPipe !== blitPipe)) {
               backdropBlitBg = device.createBindGroup({
-                layout: ensureBlitLayout()?.bindLayout ?? blitPipelineDepth.getBindGroupLayout(0),
+                layout: ensureBlitLayout()?.bindLayout ?? blitPipe.getBindGroupLayout(0),
                 entries: [
                   { binding: 0, resource: backdropView },
                   { binding: 1, resource: linearSampler }
                 ]
               })
               backdropBlitBgView = backdropView
+              backdropBlitBgPipe = blitPipe
             }
-            pass.setPipeline(blitPipelineDepth)
+            pass.setPipeline(blitPipe)
             pass.setBindGroup(0, backdropBlitBg)
             pass.draw(3, 1)
           } else if (backdropShader.resolutionScale === 1 && backdropShader.fps === undefined) {
-            const entry = ensureGpuShaderEntry(backdropShader, true)
+            const entry = ensureGpuShaderEntry(backdropShader, depthMode)
             if (entry && entry.pipeline && entry.bindGroup) {
               const packed = backdropShader.packUniforms(canvas.width, canvas.height, timeSec, lighting.sunDir)
               device.queue.writeBuffer(entry.uniformBuffer, 0, packed)
@@ -974,6 +1029,10 @@ struct BlitOut {
           }
         }
 
+        if (hasBackdrop && !canSkyLast) {
+          drawMainBackdrop('always')
+        }
+
         pass.setBindGroup(0, bindGroup)
         activePass = pass
         activeMatrix = matrix
@@ -981,7 +1040,23 @@ struct BlitOut {
         lastMesh = undefined
         lastBlend = undefined
         lastInstanceBuf = undefined
-        forEachOrderedBatch(matrix, visible, alphaBatchesSorted === true, getBatchSorter, drawBatch)
+        if (hasBackdrop && canSkyLast) {
+          for (let i = 0; i < opaqueSplit; i++) drawBatch(visible[i])
+          drawMainBackdrop('sky')
+          if (opaqueSplit < visible.length) {
+            pass.setBindGroup(0, bindGroup)
+            lastMesh = undefined
+            lastBlend = undefined
+            lastInstanceBuf = undefined
+            if (alphaBatchesSorted === true) {
+              for (let i = opaqueSplit; i < visible.length; i++) drawBatch(visible[i])
+            } else {
+              forEachOrderedBatch(matrix, visible.slice(opaqueSplit), false, getBatchSorter, drawBatch)
+            }
+          }
+        } else {
+          forEachOrderedBatch(matrix, visible, alphaBatchesSorted === true, getBatchSorter, drawBatch)
+        }
         activePass = null
         activeMatrix = null
         activeStats = null
@@ -998,7 +1073,7 @@ struct BlitOut {
             const isLast = i === postShaders.length - 1
             const pingView = (((i + 1) & 1) === 1 ? postView1 : postView0) ?? postView0
             const dstView = isLast ? screenView : pingView
-            const entry = !ps.disposed ? ensureGpuShaderEntry(ps, false) : null
+            const entry = !ps.disposed ? ensureGpuShaderEntry(ps, 'none') : null
             const pbg = entry && entry.pipeline
               ? (entry.samplesScene ? getPostSceneBindGroup(entry, entry.pipeline, srcView, linearSampler) : entry.bindGroup)
               : null
@@ -1022,7 +1097,7 @@ struct BlitOut {
               srcView = dstView
             } else {
               // Fallback passthrough blit so a failed/disposed/pending post shader never leaves the screen blank
-              const fallbackBlit = ensureBlitPipeline(false)
+              const fallbackBlit = ensureBlitPipeline('none')
               if (fallbackBlit) {
                 const fbg = getFallbackBlitBindGroup(fallbackBlit, srcView, linearSampler)
                 if (!postColorAttachment || !postPassDesc) {
@@ -1050,8 +1125,12 @@ struct BlitOut {
       setLighting(next) {
         lighting = normalizeLighting(next)
         shadowsEnabled = hasShadowSupport && lighting.shadowsEnabled
+        if (shadowsEnabled && hasShadowSupport) {
+          const wantSize = targetShadowSize()
+          if (shadowSizeActive !== wantSize) rebuildBindGroups(wantSize)
+        }
         shadowTracker.markDirty()
-        device.queue.writeBuffer(camera, 64, gpuLightingUniforms(lighting, hasShadowSupport, shadowDisabledScratch))
+        writeLightingUniforms()
       },
       release(batch) {
         buffers.get(batch)?.buffer.destroy()
@@ -1096,9 +1175,11 @@ struct BlitOut {
         backdropTex = undefined
         backdropView = undefined
         backdropBlitBgView = undefined
+        backdropBlitBgPipe = null
         backdropBlitBg = null
         blitShaderModule = null
         blitPipelineDepth = null
+        blitPipelineSky = null
         blitPipelineNoDepth = null
         shadowDepthAttachment = null
         shadowPassDesc = null

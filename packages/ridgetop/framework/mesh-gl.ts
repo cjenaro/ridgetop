@@ -168,19 +168,21 @@ void main() {
     float edge = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
     if (edge > 0.0 && sc.z > 0.0 && sc.z < 1.0) {
       float depth = clamp(sc.z - shadowParams.y, 0.0, 1.0);
-      float texel = 1.0 / max(shadowParams.w, 64.0);
-      vec2 uvMin = vec2(0.001);
-      vec2 uvMax = vec2(0.999);
+      float shadowRes = max(shadowParams.w, 64.0);
+      float invRes = 1.0 / shadowRes;
+      // Exact 4-tap hardware-bilinear 3x3 [1,2,1] tent filter (Castaño): 55.6% fewer texture fetches than 9-tap PCF.
+      vec2 st = uv * shadowRes - 0.5;
+      vec2 f = fract(st);
+      vec2 base = (floor(st) + 0.5) * invRes;
+      vec2 w0 = 3.0 - 2.0 * f;
+      vec2 w1 = 1.0 + 2.0 * f;
+      vec2 u0 = base - ((1.0 - f) / w0) * invRes;
+      vec2 u1 = base + (1.0 + f / w1) * invRes;
       float litSum =
-        texture(shadowMap, vec3(clamp(uv + vec2(-texel, -texel), uvMin, uvMax), depth)) * 1.0 +
-        texture(shadowMap, vec3(clamp(uv + vec2( 0.0,   -texel), uvMin, uvMax), depth)) * 2.0 +
-        texture(shadowMap, vec3(clamp(uv + vec2( texel, -texel), uvMin, uvMax), depth)) * 1.0 +
-        texture(shadowMap, vec3(clamp(uv + vec2(-texel,  0.0  ), uvMin, uvMax), depth)) * 2.0 +
-        texture(shadowMap, vec3(clamp(uv,                        uvMin, uvMax), depth)) * 4.0 +
-        texture(shadowMap, vec3(clamp(uv + vec2( texel,  0.0  ), uvMin, uvMax), depth)) * 2.0 +
-        texture(shadowMap, vec3(clamp(uv + vec2(-texel,  texel), uvMin, uvMax), depth)) * 1.0 +
-        texture(shadowMap, vec3(clamp(uv + vec2( 0.0,    texel), uvMin, uvMax), depth)) * 2.0 +
-        texture(shadowMap, vec3(clamp(uv + vec2( texel,  texel), uvMin, uvMax), depth)) * 1.0;
+        texture(shadowMap, vec3(u0.x, u0.y, depth)) * (w0.x * w0.y) +
+        texture(shadowMap, vec3(u1.x, u0.y, depth)) * (w1.x * w0.y) +
+        texture(shadowMap, vec3(u0.x, u1.y, depth)) * (w0.x * w1.y) +
+        texture(shadowMap, vec3(u1.x, u1.y, depth)) * (w1.x * w1.y);
       float fade = smoothstep(0.0, 0.06, edge);
       float occ = (1.0 - litSum * 0.0625) * fade * shadowRecv;
       sh = occ * shadowParams.z;
@@ -204,7 +206,9 @@ void main() {
   if (blendMode == 2) {
     pixel = vec4(baseRgb * (1.0 - fogT * 0.65), alpha);
   } else {
-    vec3 rgb = mix(baseRgb, fog.rgb, fogT);
+    // ±0.5 LSB interleaved-gradient-noise dither hides 8-bit banding in fog / point-light / hemisphere gradients.
+    float dither = (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) * (1.0 / 255.0);
+    vec3 rgb = clamp(mix(baseRgb, fog.rgb, fogT) + dither, 0.0, 1.0);
     pixel = vec4(rgb, blendMode == 0 ? 1.0 : alpha);
   }
 }`
@@ -238,8 +242,12 @@ function compileProgram(gl: WebGL2RenderingContext, vsSrc: string, fsSrc: string
   return program
 }
 
-export function glMeshes(canvas: HTMLCanvasElement, initialLight: LightingInput): MeshBackend | null {
-  const rawGl = canvas.getContext('webgl2', { alpha: false, antialias: true, powerPreference: 'high-performance' })
+export function glMeshes(
+  canvas: HTMLCanvasElement,
+  initialLight: LightingInput,
+  { antialias = true }: { antialias?: boolean } = {}
+): MeshBackend | null {
+  const rawGl = canvas.getContext('webgl2', { alpha: false, antialias, powerPreference: 'high-performance' })
   if (!rawGl) return null
   const gl: WebGL2RenderingContext = rawGl
   const program = compileProgram(gl, vertexSource, fragmentSource)
@@ -248,6 +256,14 @@ export function glMeshes(canvas: HTMLCanvasElement, initialLight: LightingInput)
   const shadowProgram = hasShadowApi ? compileProgram(gl, shadowVertexSource, shadowFragmentSource) : null
   const hasPolygonOffset = typeof gl.polygonOffset === 'function' && gl.POLYGON_OFFSET_FILL !== undefined
   const hasBlendFuncSeparate = typeof gl.blendFuncSeparate === 'function'
+  const hasTex0 = typeof gl.activeTexture === 'function' && typeof gl.bindTexture === 'function'
+  const hasDepthFunc = typeof gl.depthFunc === 'function'
+  const lessFunc = gl.LESS ?? 0x0201
+  const lequalFunc = gl.LEQUAL ?? 0x0203
+  const hasInvalidateFbo = typeof gl.invalidateFramebuffer === 'function' &&
+    gl.COLOR_ATTACHMENT0 !== undefined && gl.DEPTH_ATTACHMENT !== undefined
+  const msaaDiscardAttachments = hasInvalidateFbo ? [gl.COLOR_ATTACHMENT0, gl.DEPTH_ATTACHMENT] : []
+  const depthDiscardAttachment = hasInvalidateFbo ? [gl.DEPTH_ATTACHMENT] : []
   const streamDraw = gl.STREAM_DRAW ?? gl.DYNAMIC_DRAW
   const maxDimension = Number(gl.getParameter(gl.MAX_RENDERBUFFER_SIZE)) || 4096
   const hasMsaaFbo =
@@ -262,7 +278,7 @@ export function glMeshes(canvas: HTMLCanvasElement, initialLight: LightingInput)
     gl.MAX_SAMPLES !== undefined &&
     gl.NEAREST !== undefined
   const maxSamples = hasMsaaFbo ? Number(gl.getParameter(gl.MAX_SAMPLES)) || 0 : 0
-  const msaaSamples = maxSamples >= 4 ? 4 : maxSamples >= 2 ? 2 : 0
+  const msaaSamples = !antialias ? 0 : maxSamples >= 4 ? 4 : maxSamples >= 2 ? 2 : 0
 
   // Lightweight GL state cache to avoid redundant driver calls per frame
   let activeProgram: WebGLProgram | null = null
@@ -277,6 +293,7 @@ export function glMeshes(canvas: HTMLCanvasElement, initialLight: LightingInput)
   let activeTex0: WebGLTexture | null = null
   let depthTestEnabled = false
   let depthMaskEnabled = true
+  let depthFuncMode: number = lessFunc
   let blendEnabled = false
   let blendFuncMode: 0 | 1 | 2 = 0
   let polyOffsetEnabled = false
@@ -314,6 +331,7 @@ export function glMeshes(canvas: HTMLCanvasElement, initialLight: LightingInput)
     activeArrayBuffer = buf
   }
   function bindTex0(tex: WebGLTexture | null) {
+    if (!hasTex0) return
     if (activeTexUnit !== 0) {
       gl.activeTexture(gl.TEXTURE0)
       activeTexUnit = 0
@@ -332,6 +350,11 @@ export function glMeshes(canvas: HTMLCanvasElement, initialLight: LightingInput)
     if (depthMaskEnabled === on) return
     gl.depthMask(on)
     depthMaskEnabled = on
+  }
+  function setDepthFunc(fn: number) {
+    if (!hasDepthFunc || depthFuncMode === fn) return
+    gl.depthFunc(fn)
+    depthFuncMode = fn
   }
   function setBlend(on: boolean) {
     if (blendEnabled === on) return
@@ -422,7 +445,11 @@ export function glMeshes(canvas: HTMLCanvasElement, initialLight: LightingInput)
     }
     shadowTex = gl.createTexture()
     bindTex0(shadowTex)
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, size, size, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null)
+    const shadowInternalFormat = gl.DEPTH_COMPONENT16 ?? gl.DEPTH_COMPONENT24
+    const shadowType = gl.DEPTH_COMPONENT16 !== undefined && gl.UNSIGNED_SHORT !== undefined
+      ? gl.UNSIGNED_SHORT
+      : gl.UNSIGNED_INT
+    gl.texImage2D(gl.TEXTURE_2D, 0, shadowInternalFormat, size, size, 0, gl.DEPTH_COMPONENT, shadowType, null)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
@@ -486,13 +513,35 @@ export function glMeshes(canvas: HTMLCanvasElement, initialLight: LightingInput)
   const instanceSorter = createAlphaSorter(32)
   const cameraTracker = createCameraTracker()
   let lostHandler: ((event: Event) => void) | undefined
+  let restoredHandler: ((event: Event) => void) | undefined
+  let contextWasLost = false
   const lost = new Promise<void>(resolve => {
     lostHandler = (event: Event) => {
+      contextWasLost = true
       event.preventDefault()
       resolve()
     }
     canvas.addEventListener('webglcontextlost', lostHandler, { once: true })
   })
+  const restored = new Promise<void>(resolve => {
+    restoredHandler = () => {
+      // Release this detached canvas's restored WebGL slot immediately so low-poly.ts can allocate a clean replacement context.
+      try {
+        const lose = gl.getExtension('WEBGL_lose_context')
+        if (lose && typeof lose.loseContext === 'function') lose.loseContext()
+      } catch {
+        // Ignore extension errors on restored probe context
+      }
+      resolve()
+    }
+    canvas.addEventListener('webglcontextrestored', restoredHandler, { once: true })
+  })
+  function cancelRestore() {
+    if (restoredHandler) {
+      canvas.removeEventListener('webglcontextrestored', restoredHandler)
+      restoredHandler = undefined
+    }
+  }
 
   function release(batch: InstanceBatch) {
     const entry = batches.get(batch)
@@ -540,7 +589,7 @@ export function glMeshes(canvas: HTMLCanvasElement, initialLight: LightingInput)
         entry.uploads = 1
       } else {
         if (entry.capacity < batch.data.byteLength) {
-          entry.capacity = batch.data.byteLength
+          entry.capacity = Math.max(entry.capacity * 2, batch.data.byteLength)
         }
         // Orphan dynamic instance buffer to avoid GPU pipeline stalls on in-flight draws
         gl.bufferData(gl.ARRAY_BUFFER, entry.capacity, streamDraw)
@@ -770,6 +819,8 @@ void main() { pixel = texture(uScene, vUv); }`
     name: 'WebGL 2',
     gpuInfo,
     lost,
+    restored,
+    cancelRestore,
     maxDimension,
     setLighting: uploadLighting,
     setBackdrop(shader) {
@@ -799,7 +850,7 @@ void main() { pixel = texture(uScene, vUv); }`
           gl.uniformMatrix4fv(shadowPassLightLoc, false, lighting.lightMatrix)
           for (let i = 0; i < casters.length; i++) {
             const batch = casters[i]
-            if ((batch.blend ?? 'opaque') !== 'opaque' || !batch.count) continue
+            if ((batch.blend ?? 'opaque') !== 'opaque' || batch.castsShadows === false || !batch.count) continue
             prepareBatch(batch, matrix, 'opaque', stats)
             gl.drawArraysInstanced(gl.TRIANGLES, 0, batch.mesh.vertexCount, batch.count)
           }
@@ -825,15 +876,19 @@ void main() { pixel = texture(uScene, vUv); }`
       const timeSec = (nowMs - shaderStartMs) * 0.001
 
       setDepthMask(true)
+      setDepthFunc(lessFunc)
       setBlend(false)
       setPolygonOffset(false)
 
-      let drewBackdrop = false
+      // 1. Update scaled/throttled offscreen backdrop BEFORE binding the main render target so we never switch FBOs mid-pass.
+      let backdropEntry: GlShaderEntry | null = null
+      let backdropNeedsOffscreen = false
+      let backdropReady = false
       if (backdropShader && !backdropShader.disposed) {
-        const entry = ensureShaderEntry(backdropShader)
-        if (entry && entry.program) {
-          const needsOffscreen = backdropShader.resolutionScale !== 1 || backdropShader.fps !== undefined
-          if (needsOffscreen) {
+        backdropEntry = ensureShaderEntry(backdropShader)
+        if (backdropEntry && backdropEntry.program) {
+          backdropNeedsOffscreen = backdropShader.resolutionScale !== 1 || backdropShader.fps !== undefined
+          if (backdropNeedsOffscreen) {
             const bw = Math.min(maxDimension, Math.max(1, Math.round(canvas.width * backdropShader.resolutionScale)))
             const bh = Math.min(maxDimension, Math.max(1, Math.round(canvas.height * backdropShader.resolutionScale)))
             const resized = !backdropTarget || backdropTarget.width !== bw || backdropTarget.height !== bh
@@ -851,8 +906,8 @@ void main() { pixel = texture(uScene, vUv); }`
                 setViewport(0, 0, bw, bh)
                 setDepthTest(false)
                 setDepthMask(false)
-                useProgram(entry.program)
-                applyGlShaderUniforms(gl, entry.program, backdropShader, bw, bh, timeSec, lighting.sunDir)
+                useProgram(backdropEntry.program)
+                applyGlShaderUniforms(gl, backdropEntry.program, backdropShader, bw, bh, timeSec, lighting.sunDir)
                 bindVao(ensureFullscreenVao())
                 gl.drawArrays(gl.TRIANGLES, 0, 3)
                 backdropLastDrawMs = nowMs
@@ -861,57 +916,73 @@ void main() { pixel = texture(uScene, vUv); }`
                 stats.drawCalls += 1
                 stats.triangles += 1
               }
-              // Blit cached/scaled backdrop onto the scene target or default framebuffer
-              bindFramebuffer(renderFbo)
-              setViewport(0, 0, canvas.width, canvas.height)
-              setDepthMask(true)
-              setClearColor(clear[0], clear[1], clear[2], clear[3])
-              gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
-              const blitProg = ensureBlitProgram()
-              setDepthTest(false)
-              setDepthMask(false)
-              useProgram(blitProg)
-              bindTex0(backdropTarget.tex)
-              bindVao(ensureFullscreenVao())
-              gl.drawArrays(gl.TRIANGLES, 0, 3)
-              setDepthTest(true)
-              setDepthMask(true)
-              useProgram(program)
-              bindTex0(shadowTex)
-              drewBackdrop = true
+              backdropReady = true
             }
           } else {
-            bindFramebuffer(renderFbo)
-            setViewport(0, 0, canvas.width, canvas.height)
-            setDepthMask(true)
-            setClearColor(clear[0], clear[1], clear[2], clear[3])
-            gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
-            setDepthTest(false)
-            setDepthMask(false)
-            useProgram(entry.program)
-            applyGlShaderUniforms(gl, entry.program, backdropShader, canvas.width, canvas.height, timeSec, lighting.sunDir)
-            bindVao(ensureFullscreenVao())
-            gl.drawArrays(gl.TRIANGLES, 0, 3)
-            setDepthTest(true)
-            setDepthMask(true)
-            useProgram(program)
-            stats.drawCalls += 1
-            stats.triangles += 1
-            drewBackdrop = true
+            backdropReady = true
           }
         }
       }
 
-      if (!drewBackdrop) {
-        bindFramebuffer(renderFbo)
-        setViewport(0, 0, canvas.width, canvas.height)
+      // Check whether all opaque batches precede translucent batches (guaranteed by createFramePreparer)
+      // so we can draw the sky backdrop AFTER opaques at z=1.0 with LEQUAL Early-Z rejection.
+      let canSkyLast = backdropReady
+      let opaqueSplit = visible.length
+      if (backdropReady) {
+        for (let i = 0; i < visible.length; i++) {
+          const bl = visible[i].blend ?? 'opaque'
+          if (bl !== 'opaque') {
+            if (opaqueSplit === visible.length) opaqueSplit = i
+          } else if (opaqueSplit !== visible.length) {
+            canSkyLast = false
+            break
+          }
+        }
+      }
+
+      function drawMainBackdrop(earlyZ: boolean) {
+        if (!backdropShader || !backdropEntry || !backdropEntry.program) return
+        setBlend(false)
+        setPolygonOffset(false)
+        setDepthTest(earlyZ)
+        setDepthMask(false)
+        if (earlyZ) setDepthFunc(lequalFunc)
+        if (backdropNeedsOffscreen && backdropTarget) {
+          const blitProg = ensureBlitProgram()
+          useProgram(blitProg)
+          bindTex0(backdropTarget.tex)
+          bindVao(ensureFullscreenVao())
+          gl.drawArrays(gl.TRIANGLES, 0, 3)
+        } else {
+          useProgram(backdropEntry.program)
+          applyGlShaderUniforms(gl, backdropEntry.program, backdropShader, canvas.width, canvas.height, timeSec, lighting.sunDir)
+          bindVao(ensureFullscreenVao())
+          gl.drawArrays(gl.TRIANGLES, 0, 3)
+          stats.drawCalls += 1
+          stats.triangles += 1
+        }
+        if (earlyZ) setDepthFunc(lessFunc)
         setDepthTest(true)
         setDepthMask(true)
-        const c = backdropShader?.fallbackColor ?? clear
-        setClearColor(c[0], c[1], c[2], c[3])
-        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
+        useProgram(program)
+        bindTex0(shadowTex)
       }
+
+      bindFramebuffer(renderFbo)
+      setViewport(0, 0, canvas.width, canvas.height)
+      setDepthTest(true)
+      setDepthFunc(lessFunc)
+      setDepthMask(true)
+      const c = backdropShader?.fallbackColor ?? clear
+      setClearColor(c[0], c[1], c[2], c[3])
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
+
+      if (backdropReady && !canSkyLast) {
+        drawMainBackdrop(false)
+      }
+
       useProgram(program)
+      bindTex0(shadowTex)
       if (cameraChanged) {
         gl.uniformMatrix4fv(camera, false, matrix)
       }
@@ -919,14 +990,30 @@ void main() { pixel = texture(uScene, vUv); }`
       frameStats = stats
       frameBlend = 'opaque'
       setBlendModeUniform(0)
-      forEachOrderedBatch(matrix, visible, alphaBatchesSorted === true, getBatchSorter, drawBatch)
+
+      if (backdropReady && canSkyLast) {
+        for (let i = 0; i < opaqueSplit; i++) drawBatch(visible[i])
+        drawMainBackdrop(true)
+        frameBlend = 'opaque'
+        setBlendModeUniform(0)
+        if (opaqueSplit < visible.length) {
+          if (alphaBatchesSorted === true) {
+            for (let i = opaqueSplit; i < visible.length; i++) drawBatch(visible[i])
+          } else {
+            forEachOrderedBatch(matrix, visible.slice(opaqueSplit), false, getBatchSorter, drawBatch)
+          }
+        }
+      } else {
+        forEachOrderedBatch(matrix, visible, alphaBatchesSorted === true, getBatchSorter, drawBatch)
+      }
+
       if (frameBlend !== 'opaque') {
         setBlend(false)
         setPolygonOffset(false)
         setDepthMask(true)
       }
 
-      // Resolve 4x MSAA renderbuffer into single-sampled post-process input texture
+      // Resolve 4x MSAA renderbuffer into single-sampled post-process input texture and discard transient tile memory
       if (msaaTarget && sceneTarget && usePost) {
         gl.bindFramebuffer(gl.READ_FRAMEBUFFER, msaaTarget.fbo)
         gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, sceneTarget.fbo)
@@ -935,9 +1022,14 @@ void main() { pixel = texture(uScene, vUv); }`
           0, 0, canvas.width, canvas.height,
           gl.COLOR_BUFFER_BIT, gl.NEAREST
         )
+        if (hasInvalidateFbo) {
+          gl.invalidateFramebuffer(gl.READ_FRAMEBUFFER, msaaDiscardAttachments)
+        }
         gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null)
         gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null)
         activeFbo = null
+      } else if (!msaaTarget && sceneTarget && sceneTarget.depthRb && usePost && hasInvalidateFbo) {
+        gl.invalidateFramebuffer(gl.FRAMEBUFFER, depthDiscardAttachment)
       }
 
       // Post-processing chain
@@ -995,6 +1087,20 @@ void main() { pixel = texture(uScene, vUv); }`
     },
     dispose() {
       if (lostHandler) canvas.removeEventListener('webglcontextlost', lostHandler)
+      if (!contextWasLost) cancelRestore()
+      const alreadyLost = contextWasLost || (typeof gl.isContextLost === 'function' && gl.isContextLost())
+      if (alreadyLost) {
+        batches.clear()
+        meshes.clear()
+        shaderPrograms.clear()
+        backdropShader = null
+        postShaders = []
+        backdropTarget = null
+        postTargets[0] = null
+        postTargets[1] = null
+        msaaTarget = null
+        return
+      }
       for (const batch of batches.keys()) release(batch)
       for (const buffer of meshes.values()) {
         if (activeArrayBuffer === buffer) activeArrayBuffer = null
@@ -1035,6 +1141,10 @@ void main() { pixel = texture(uScene, vUv); }`
       }
       if (activeProgram === program) activeProgram = null
       gl.deleteProgram(program)
+      if (typeof gl.isContextLost !== 'function' || !gl.isContextLost()) {
+        const lose = gl.getExtension('WEBGL_lose_context')
+        if (lose && typeof lose.loseContext === 'function') lose.loseContext()
+      }
     }
   }
 }

@@ -9,7 +9,7 @@ const BLEND_OPAQUE = 0
 const BLEND_ALPHA = 1
 const BLEND_ADDITIVE = 2
 
-const MAX_CSS_CACHE = 4096
+const MAX_CSS_CACHE = 32768
 const cssCache = new Map<number, string>()
 
 function rgb24ToCss(rgb24: number): string {
@@ -289,7 +289,8 @@ function transformBatch(
   matrix: Matrix,
   batch: InstanceBatch,
   out: FaceBuffer,
-  light: PreparedLighting
+  light: PreparedLighting,
+  painterMode = false
 ) {
   const [lx, ly, lz] = light.sunDir
   const ambient = light.ambient
@@ -423,120 +424,91 @@ function transformBatch(
     const llz = (lx * c + ly * f + lz * k) * invSz
     const r0 = data[i + 8], g0c = data[i + 9], b0c = data[i + 10], unlit = data[i + 11]
     const needWorldNormal = hasHemi || rimStrength > 0 || (specActive && unlit < 1) || (pointCount > 0 && unlit < 1)
+    const canSubdivFloor = painterMode && isOpaque && meshRadius * maxScale > 5.5
 
-    faces: for (let face = 0; face < vLen; face += 18) {
-      const v0x = vertices[face], v0y = vertices[face + 1], v0z = vertices[face + 2]
-      const p0x = c00 * v0x + c10 * v0y + c20 * v0z + t0
-      const p0y = c01 * v0x + c11 * v0y + c21 * v0z + t1
-      const p0z = c02 * v0x + c12 * v0y + c22 * v0z + t2
-      const p0w = c03 * v0x + c13 * v0y + c23 * v0z + t3
-
-      const v1x = vertices[face + 6], v1y = vertices[face + 7], v1z = vertices[face + 8]
-      const p1x = c00 * v1x + c10 * v1y + c20 * v1z + t0
-      const p1y = c01 * v1x + c11 * v1y + c21 * v1z + t1
-      const p1z = c02 * v1x + c12 * v1y + c22 * v1z + t2
-      const p1w = c03 * v1x + c13 * v1y + c23 * v1z + t3
-
-      const v2x = vertices[face + 12], v2y = vertices[face + 13], v2z = vertices[face + 14]
-      const p2x = c00 * v2x + c10 * v2y + c20 * v2z + t0
-      const p2y = c01 * v2x + c11 * v2y + c21 * v2z + t1
-      const p2z = c02 * v2x + c12 * v2y + c22 * v2z + t2
-      const p2w = c03 * v2x + c13 * v2y + c23 * v2z + t3
-
-      let vertCount: number
-      let depth: number
-      let startCoord: number
-
-      if (insideAll) {
-        const inv0 = 1 / p0w, inv1 = 1 / p1w, inv2 = 1 / p2w
-        const x0 = p0x * inv0, y0 = p0y * inv0, z0 = p0z * inv0
-        const x1 = p1x * inv1, y1 = p1y * inv1, z1 = p1z * inv1
-        const x2 = p2x * inv2, y2 = p2y * inv2, z2 = p2z * inv2
-        if ((x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0) <= 0) continue
-        out.ensureCoords(9)
-        startCoord = out.coordLen
-        const coords = out.coords
-        coords[startCoord] = x0; coords[startCoord + 1] = y0; coords[startCoord + 2] = z0
-        coords[startCoord + 3] = x1; coords[startCoord + 4] = y1; coords[startCoord + 5] = z1
-        coords[startCoord + 6] = x2; coords[startCoord + 7] = y2; coords[startCoord + 8] = z2
-        vertCount = 3
-        depth = (z0 + z1 + z2) / 3
-      } else {
-        const msk0 = outcode(p0x, p0y, p0z, p0w)
-        const msk1 = outcode(p1x, p1y, p1z, p1w)
-        const msk2 = outcode(p2x, p2y, p2z, p2w)
-        if (msk0 & msk1 & msk2) continue
-        const outsideAny = msk0 | msk1 | msk2
-        if (outsideAny === 0) {
-          if (p0w <= 0 || p1w <= 0 || p2w <= 0) continue
-          const inv0 = 1 / p0w, inv1 = 1 / p1w, inv2 = 1 / p2w
-          const x0 = p0x * inv0, y0 = p0y * inv0, z0 = p0z * inv0
-          const x1 = p1x * inv1, y1 = p1y * inv1, z1 = p1z * inv1
-          const x2 = p2x * inv2, y2 = p2y * inv2, z2 = p2z * inv2
-          if ((x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0) <= 0) continue
-          out.ensureCoords(9)
-          startCoord = out.coordLen
-          const coords = out.coords
-          coords[startCoord] = x0; coords[startCoord + 1] = y0; coords[startCoord + 2] = z0
-          coords[startCoord + 3] = x1; coords[startCoord + 4] = y1; coords[startCoord + 5] = z1
-          coords[startCoord + 6] = x2; coords[startCoord + 7] = y2; coords[startCoord + 8] = z2
-          vertCount = 3
-          depth = (z0 + z1 + z2) / 3
-        } else {
-          clipBufA[0] = p0x; clipBufA[1] = p0y; clipBufA[2] = p0z; clipBufA[3] = p0w
-          clipBufA[4] = p1x; clipBufA[5] = p1y; clipBufA[6] = p1z; clipBufA[7] = p1w
-          clipBufA[8] = p2x; clipBufA[9] = p2y; clipBufA[10] = p2z; clipBufA[11] = p2w
-          let src = clipBufA
-          let dst = clipBufB
-          let n = 3
-          for (let plane = 0; plane < 6; plane++) {
-            if (outsideAny & (1 << plane)) {
-              n = clipPolygonPlane(src, n, dst, plane)
-              if (n < 3) continue faces
-              const tmp = src; src = dst; dst = tmp
-            }
-          }
-          out.ensureCoords(n * 3)
-          startCoord = out.coordLen
-          const coords = out.coords
-          depth = 0
-          for (let j = 0; j < n; j++) {
-            const sOff = j * 4
-            const w = src[sOff + 3]
-            if (w <= 0) continue faces
-            const inv = 1 / w
-            const dOff = startCoord + j * 3
-            const pz = src[sOff + 2] * inv
-            coords[dOff] = src[sOff] * inv
-            coords[dOff + 1] = src[sOff + 1] * inv
-            coords[dOff + 2] = pz
-            depth += pz
-          }
-          let area = 0
-          for (let j = 0; j < n; j++) {
-            const jOff = startCoord + j * 3
-            const nextOff = startCoord + (j + 1 < n ? j + 1 : 0) * 3
-            area += coords[jOff] * coords[nextOff + 1] - coords[jOff + 1] * coords[nextOff]
-          }
-          if (area <= 0) continue
-          vertCount = n
-          depth /= n
-        }
-      }
-
+    for (let face = 0; face < vLen; face += 18) {
+      const b0x = vertices[face], b0y = vertices[face + 1], b0z = vertices[face + 2]
+      const b1x = vertices[face + 6], b1y = vertices[face + 7], b1z = vertices[face + 8]
+      const b2x = vertices[face + 12], b2y = vertices[face + 13], b2z = vertices[face + 14]
       const fnx = vertices[face + 3], fny = vertices[face + 4], fnz = vertices[face + 5]
       const nx = fnx * invSx, ny = fny * invSy, nz = fnz * invSz
       const invNLen = 1 / Math.sqrt(nx * nx + ny * ny + nz * nz)
+      // Subdivide 2D floor slabs (8x8) and 1D long beams/rims (4 strips, skipping narrow bevel slivers)
+      // in Painter's mode so back-half props, rims & shadows sort cleanly with minimal extra faces.
+      let subMode = 0 // 0 = single face, 1 = 1D 4-strip beam, 2 = 2D 8x8 floor slab
+      let useFloorMaxZ = false
+      let pvx = b0x, pvy = b0y, pvz = b0z
+      let vax2 = b1x, vay2 = b1y, vaz2 = b1z
+      let vbx2 = b2x, vby2 = b2y, vbz2 = b2z
+      let stripPivotIdx = 0
+      if (canSubdivFloor) {
+        const d10x = b1x - b0x, d10y = b1y - b0y, d10z = b1z - b0z
+        const d20x = b2x - b0x, d20y = b2y - b0y, d20z = b2z - b0z
+        const wx1 = a0 * d10x + b0 * d10y + c0 * d10z
+        const wy1 = d0 * d10x + e0 * d10y + f0 * d10z
+        const wz1 = g0 * d10x + h0 * d10y + k0 * d10z
+        const wx2 = a0 * d20x + b0 * d20y + c0 * d20z
+        const wy2 = d0 * d20x + e0 * d20y + f0 * d20z
+        const wz2 = g0 * d20x + h0 * d20y + k0 * d20z
+        const wx3 = wx2 - wx1, wy3 = wy2 - wy1, wz3 = wz2 - wz1
+        const lenSq1 = wx1 * wx1 + wy1 * wy1 + wz1 * wz1 // edge 0-1
+        const lenSq2 = wx2 * wx2 + wy2 * wy2 + wz2 * wz2 // edge 0-2
+        const lenSq3 = wx3 * wx3 + wy3 * wy3 + wz3 * wz3 // edge 1-2
+        const maxLenSq = lenSq1 > lenSq2 ? (lenSq1 > lenSq3 ? lenSq1 : lenSq3) : (lenSq2 > lenSq3 ? lenSq2 : lenSq3)
+        if (maxLenSq > 49) {
+          const minLenSq = lenSq1 < lenSq2 ? (lenSq1 < lenSq3 ? lenSq1 : lenSq3) : (lenSq2 < lenSq3 ? lenSq2 : lenSq3)
+          if (minLenSq > 49) {
+            subMode = 2
+            if ((d * nx + e * ny + f * nz) * invNLen > 0.92) {
+              const faceWy = y + d0 * ((b0x + b1x + b2x) / 3) + e0 * ((b0y + b1y + b2y) / 3) + f0 * ((b0z + b1z + b2z) / 3)
+              useFloorMaxZ = faceWy <= light.shadowCenter[1] + 0.1
+            }
+          } else {
+            const cxW = wy1 * wz2 - wz1 * wy2
+            const cyW = wz1 * wx2 - wx1 * wz2
+            const czW = wx1 * wy2 - wy1 * wx2
+            if (cxW * cxW + cyW * cyW + czW * czW > 6) {
+              subMode = 1
+              // Cyclic permutation (pv, va, vb) of (b0, b1, b2) placing pv opposite the shortest edge
+              if (lenSq3 === minLenSq) {
+                stripPivotIdx = 0
+                pvx = b0x; pvy = b0y; pvz = b0z
+                vax2 = b1x; vay2 = b1y; vaz2 = b1z
+                vbx2 = b2x; vby2 = b2y; vbz2 = b2z
+              } else if (lenSq2 === minLenSq) {
+                stripPivotIdx = 1
+                pvx = b1x; pvy = b1y; pvz = b1z
+                vax2 = b2x; vay2 = b2y; vaz2 = b2z
+                vbx2 = b0x; vby2 = b0y; vbz2 = b0z
+              } else {
+                stripPivotIdx = 2
+                pvx = b2x; pvy = b2y; pvz = b2z
+                vax2 = b0x; vay2 = b0y; vaz2 = b0z
+                vbx2 = b1x; vby2 = b1y; vbz2 = b1z
+              }
+            }
+          }
+        }
+      }
+      const subN = subMode === 2 ? 8 : subMode === 1 ? 4 : 1
+      const invSub = 1 / subN
+      const e1x = (subMode === 1 ? vax2 - pvx : b1x - b0x) * invSub
+      const e1y = (subMode === 1 ? vay2 - pvy : b1y - b0y) * invSub
+      const e1z = (subMode === 1 ? vaz2 - pvz : b1z - b0z) * invSub
+      const e2x = (subMode === 1 ? vbx2 - pvx : b2x - b0x) * invSub
+      const e2y = (subMode === 1 ? vby2 - pvy : b2y - b0y) * invSub
+      const e2z = (subMode === 1 ? vbz2 - pvz : b2z - b0z) * invSub
+
       const ndotl = llx * fnx + lly * fny + llz * fnz
       let diffuse = ndotl > 0 ? ndotl * invNLen : 0
       if (toonSteps >= 2) diffuse = Math.floor(diffuse * toonSteps + 0.5) / toonSteps
-      let litR: number, litG: number, litB: number
       let wnx = 0, wny = 0, wnz = 0
       if (needWorldNormal) {
         wnx = (a * nx + b * ny + c * nz) * invNLen
         wny = (d * nx + e * ny + f * nz) * invNLen
         wnz = (g * nx + h * ny + k * nz) * invNLen
       }
+      let faceLitR: number, faceLitG: number, faceLitB: number
       if (hasHemi) {
         const ht = wny * 0.5 + 0.5
         const hr = grdR + (skyR - grdR) * ht
@@ -548,104 +520,286 @@ function transformBatch(
         const ambW = ambient * 1.25 * cavity
         const bounceW = bounce * ambient * cavity
         const sunW = (1 - ambient * 0.85) * diffuse
-        litR = hr * ambW + grdR * bounceW + sunR * sunW
-        litG = hg * ambW + grdG * bounceW + sunG * sunW
-        litB = hb * ambW + grdB * bounceW + sunB * sunW
+        faceLitR = hr * ambW + grdR * bounceW + sunR * sunW
+        faceLitG = hg * ambW + grdG * bounceW + sunG * sunW
+        faceLitB = hb * ambW + grdB * bounceW + sunB * sunW
       } else {
         const shade = ambient + (1 - ambient) * diffuse
-        litR = sunR * shade; litG = sunG * shade; litB = sunB * shade
+        faceLitR = sunR * shade; faceLitG = sunG * shade; faceLitB = sunB * shade
       }
       if (rimStrength > 0) {
         const vdot = Math.abs(wnx * vax + wny * vay + wnz * vaz)
         const fres = 1 - (vdot > 1 ? 1 : vdot)
         const upMask = 0.45 + 0.55 * (wny > 0 ? wny : 0)
         const rf = rimStrength * fres * fres * upMask
-        litR += rimR * rf; litG += rimG * rf; litB += rimB * rf
+        faceLitR += rimR * rf; faceLitG += rimG * rf; faceLitB += rimB * rf
       }
-
-      if (pointCount > 0 && unlit < 1) {
-        const cx = (v0x + v1x + v2x) / 3
-        const cy = (v0y + v1y + v2y) / 3
-        const cz = (v0z + v1z + v2z) / 3
-        const wx = x + a0 * cx + b0 * cy + c0 * cz
-        const wy = y + d0 * cx + e0 * cy + f0 * cz
-        const wz = z + g0 * cx + h0 * cy + k0 * cz
-        for (let pi = 0; pi < pointCount; pi++) {
-          const pt = points[pi]
-          const dx = pt.x - wx, dy = pt.y - wy, dz = pt.z - wz
-          const distSq = dx * dx + dy * dy + dz * dz
-          const atten = 1 - distSq * pt.invRadiusSq
-          if (atten > 0) {
-            const invD = 1 / Math.sqrt(distSq > 1e-5 ? distSq : 1e-5)
-            const pdot = (wnx * dx + wny * dy + wnz * dz) * invD
-            const factor = pt.intensity * atten * atten * (pdot > 0.25 ? pdot : 0.25)
-            litR += pt.r * factor
-            litG += pt.g * factor
-            litB += pt.b * factor
-          }
-        }
-      }
-
       let spec = 0
       if (specActive && unlit < 1 && ndotl > 0) {
         const ndoth = wnx * hx + wny * hy + wnz * hz
         if (ndoth > 0) spec = Math.pow(ndoth, specularPower) * specularStrength
       }
-
       let baseR = r0, baseG = g0c, baseB = b0c
+      let vc0r = 1, vc0g = 1, vc0b = 1
+      let vc1r = 1, vc1g = 1, vc1b = 1
+      let vc2r = 1, vc2g = 1, vc2b = 1
       if (vColors) {
         const ci = (face / 6) * 3
-        baseR *= (vColors[ci] + vColors[ci + 3] + vColors[ci + 6]) / 3
-        baseG *= (vColors[ci + 1] + vColors[ci + 4] + vColors[ci + 7]) / 3
-        baseB *= (vColors[ci + 2] + vColors[ci + 5] + vColors[ci + 8]) / 3
+        vc0r = vColors[ci]; vc0g = vColors[ci + 1]; vc0b = vColors[ci + 2]
+        vc1r = vColors[ci + 3]; vc1g = vColors[ci + 4]; vc1b = vColors[ci + 5]
+        vc2r = vColors[ci + 6]; vc2g = vColors[ci + 7]; vc2b = vColors[ci + 8]
+        baseR *= (vc0r + vc1r + vc2r) / 3
+        baseG *= (vc0g + vc1g + vc2g) / 3
+        baseB *= (vc0b + vc1b + vc2b) / 3
       }
 
-      let sr = baseR * litR + sunR * spec
-      let sg = baseG * litG + sunG * spec
-      let sb = baseB * litB + sunB * spec
-      if (hasFilmic) {
-        sr = filmicChannel(sr, filmicThreshold)
-        sg = filmicChannel(sg, filmicThreshold)
-        sb = filmicChannel(sb, filmicThreshold)
-      }
-      let red = sr + (baseR - sr) * unlit
-      let green = sg + (baseG - sg) * unlit
-      let blue = sb + (baseB - sb) * unlit
-      if (red < 0) red = 0; else if (red > 1) red = 1
-      if (green < 0) green = 0; else if (green > 1) green = 1
-      if (blue < 0) blue = 0; else if (blue > 1) blue = 1
+      for (let subR = 0; subR < subN; subR++) {
+        const maxCol = subMode === 1 ? 1 : subN - subR
+        for (let subC = 0; subC < maxCol; subC++) {
+          const passes = subMode === 1 ? (subR === 0 ? 1 : 2) : (subR + subC + 1 < subN ? 2 : 1)
+          subtri: for (let tri = 0; tri < passes; tri++) {
+            let v0x: number, v0y: number, v0z: number
+            let v1x: number, v1y: number, v1z: number
+            let v2x: number, v2y: number, v2z: number
+            if (subMode === 0) {
+              v0x = b0x; v0y = b0y; v0z = b0z
+              v1x = b1x; v1y = b1y; v1z = b1z
+              v2x = b2x; v2y = b2y; v2z = b2z
+            } else if (subMode === 1) {
+              const k1 = subR + 1
+              if (subR === 0) {
+                v0x = pvx; v0y = pvy; v0z = pvz
+                v1x = pvx + e1x; v1y = pvy + e1y; v1z = pvz + e1z
+                v2x = pvx + e2x; v2y = pvy + e2y; v2z = pvz + e2z
+              } else if (tri === 0) {
+                v0x = pvx + subR * e1x; v0y = pvy + subR * e1y; v0z = pvz + subR * e1z
+                v1x = pvx + k1 * e1x; v1y = pvy + k1 * e1y; v1z = pvz + k1 * e1z
+                v2x = pvx + k1 * e2x; v2y = pvy + k1 * e2y; v2z = pvz + k1 * e2z
+              } else {
+                v0x = pvx + subR * e1x; v0y = pvy + subR * e1y; v0z = pvz + subR * e1z
+                v1x = pvx + k1 * e2x; v1y = pvy + k1 * e2y; v1z = pvz + k1 * e2z
+                v2x = pvx + subR * e2x; v2y = pvy + subR * e2y; v2z = pvz + subR * e2z
+              }
+            } else if (tri === 0) {
+              v0x = b0x + subR * e1x + subC * e2x
+              v0y = b0y + subR * e1y + subC * e2y
+              v0z = b0z + subR * e1z + subC * e2z
+              v1x = v0x + e1x; v1y = v0y + e1y; v1z = v0z + e1z
+              v2x = v0x + e2x; v2y = v0y + e2y; v2z = v0z + e2z
+            } else {
+              const ox = b0x + (subR + 1) * e1x + subC * e2x
+              const oy = b0y + (subR + 1) * e1y + subC * e2y
+              const oz = b0z + (subR + 1) * e1z + subC * e2z
+              v0x = ox; v0y = oy; v0z = oz
+              v1x = ox + e2x; v1y = oy + e2y; v1z = oz + e2z
+              v2x = ox - e1x + e2x; v2y = oy - e1y + e2y; v2z = oz - e1z + e2z
+            }
 
-      if (invFogSpan > 0) {
-        const avgW = (p0w + p1w + p2w) / 3
-        let fogT = (avgW - fogNear) * invFogSpan
-        if (fogT > 0) {
-          if (fogT > 1) fogT = 1
-          if (blendRank === BLEND_ADDITIVE) {
-            const keep = 1 - fogT * 0.65
-            red *= keep; green *= keep; blue *= keep
-          } else {
-            red += (fogR - red) * fogT
-            green += (fogG - green) * fogT
-            blue += (fogB - blue) * fogT
+            const p0x = c00 * v0x + c10 * v0y + c20 * v0z + t0
+            const p0y = c01 * v0x + c11 * v0y + c21 * v0z + t1
+            const p0z = c02 * v0x + c12 * v0y + c22 * v0z + t2
+            const p0w = c03 * v0x + c13 * v0y + c23 * v0z + t3
+
+            const p1x = c00 * v1x + c10 * v1y + c20 * v1z + t0
+            const p1y = c01 * v1x + c11 * v1y + c21 * v1z + t1
+            const p1z = c02 * v1x + c12 * v1y + c22 * v1z + t2
+            const p1w = c03 * v1x + c13 * v1y + c23 * v1z + t3
+
+            const p2x = c00 * v2x + c10 * v2y + c20 * v2z + t0
+            const p2y = c01 * v2x + c11 * v2y + c21 * v2z + t1
+            const p2z = c02 * v2x + c12 * v2y + c22 * v2z + t2
+            const p2w = c03 * v2x + c13 * v2y + c23 * v2z + t3
+
+            let vertCount: number
+            let depth: number
+            let startCoord: number
+
+            if (insideAll) {
+              const inv0 = 1 / p0w, inv1 = 1 / p1w, inv2 = 1 / p2w
+              const x0 = p0x * inv0, y0 = p0y * inv0, z0 = p0z * inv0
+              const x1 = p1x * inv1, y1 = p1y * inv1, z1 = p1z * inv1
+              const x2 = p2x * inv2, y2 = p2y * inv2, z2 = p2z * inv2
+              if ((x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0) <= 0) continue
+              out.ensureCoords(9)
+              startCoord = out.coordLen
+              const coords = out.coords
+              coords[startCoord] = x0; coords[startCoord + 1] = y0; coords[startCoord + 2] = z0
+              coords[startCoord + 3] = x1; coords[startCoord + 4] = y1; coords[startCoord + 5] = z1
+              coords[startCoord + 6] = x2; coords[startCoord + 7] = y2; coords[startCoord + 8] = z2
+              vertCount = 3
+              depth = useFloorMaxZ ? (z0 > z1 ? (z0 > z2 ? z0 : z2) : (z1 > z2 ? z1 : z2)) : (z0 + z1 + z2) / 3
+            } else {
+              const msk0 = outcode(p0x, p0y, p0z, p0w)
+              const msk1 = outcode(p1x, p1y, p1z, p1w)
+              const msk2 = outcode(p2x, p2y, p2z, p2w)
+              if (msk0 & msk1 & msk2) continue
+              const outsideAny = msk0 | msk1 | msk2
+              if (outsideAny === 0) {
+                if (p0w <= 0 || p1w <= 0 || p2w <= 0) continue
+                const inv0 = 1 / p0w, inv1 = 1 / p1w, inv2 = 1 / p2w
+                const x0 = p0x * inv0, y0 = p0y * inv0, z0 = p0z * inv0
+                const x1 = p1x * inv1, y1 = p1y * inv1, z1 = p1z * inv1
+                const x2 = p2x * inv2, y2 = p2y * inv2, z2 = p2z * inv2
+                if ((x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0) <= 0) continue
+                out.ensureCoords(9)
+                startCoord = out.coordLen
+                const coords = out.coords
+                coords[startCoord] = x0; coords[startCoord + 1] = y0; coords[startCoord + 2] = z0
+                coords[startCoord + 3] = x1; coords[startCoord + 4] = y1; coords[startCoord + 5] = z1
+                coords[startCoord + 6] = x2; coords[startCoord + 7] = y2; coords[startCoord + 8] = z2
+                vertCount = 3
+                depth = useFloorMaxZ ? (z0 > z1 ? (z0 > z2 ? z0 : z2) : (z1 > z2 ? z1 : z2)) : (z0 + z1 + z2) / 3
+              } else {
+                clipBufA[0] = p0x; clipBufA[1] = p0y; clipBufA[2] = p0z; clipBufA[3] = p0w
+                clipBufA[4] = p1x; clipBufA[5] = p1y; clipBufA[6] = p1z; clipBufA[7] = p1w
+                clipBufA[8] = p2x; clipBufA[9] = p2y; clipBufA[10] = p2z; clipBufA[11] = p2w
+                let src = clipBufA
+                let dst = clipBufB
+                let n = 3
+                for (let plane = 0; plane < 6; plane++) {
+                  if (outsideAny & (1 << plane)) {
+                    n = clipPolygonPlane(src, n, dst, plane)
+                    if (n < 3) continue subtri
+                    const tmp = src; src = dst; dst = tmp
+                  }
+                }
+                out.ensureCoords(n * 3)
+                startCoord = out.coordLen
+                const coords = out.coords
+                depth = 0
+                let maxPz = 0
+                for (let j = 0; j < n; j++) {
+                  const sOff = j * 4
+                  const w = src[sOff + 3]
+                  if (w <= 0) continue subtri
+                  const inv = 1 / w
+                  const dOff = startCoord + j * 3
+                  const pz = src[sOff + 2] * inv
+                  coords[dOff] = src[sOff] * inv
+                  coords[dOff + 1] = src[sOff + 1] * inv
+                  coords[dOff + 2] = pz
+                  depth += pz
+                  if (pz > maxPz) maxPz = pz
+                }
+                let area = 0
+                for (let j = 0; j < n; j++) {
+                  const jOff = startCoord + j * 3
+                  const nextOff = startCoord + (j + 1 < n ? j + 1 : 0) * 3
+                  area += coords[jOff] * coords[nextOff + 1] - coords[jOff + 1] * coords[nextOff]
+                }
+                if (area <= 0) continue
+                vertCount = n
+                depth = useFloorMaxZ ? maxPz : depth / n
+              }
+            }
+
+            let litR = faceLitR, litG = faceLitG, litB = faceLitB
+            if (pointCount > 0 && unlit < 1) {
+              const cx = (v0x + v1x + v2x) / 3
+              const cy = (v0y + v1y + v2y) / 3
+              const cz = (v0z + v1z + v2z) / 3
+              const wx = x + a0 * cx + b0 * cy + c0 * cz
+              const wy = y + d0 * cx + e0 * cy + f0 * cz
+              const wz = z + g0 * cx + h0 * cy + k0 * cz
+              for (let pi = 0; pi < pointCount; pi++) {
+                const pt = points[pi]
+                const dx = pt.x - wx, dy = pt.y - wy, dz = pt.z - wz
+                const distSq = dx * dx + dy * dy + dz * dz
+                const atten = 1 - distSq * pt.invRadiusSq
+                if (atten > 0) {
+                  const invD = 1 / Math.sqrt(distSq > 1e-5 ? distSq : 1e-5)
+                  const pdot = (wnx * dx + wny * dy + wnz * dz) * invD
+                  const factor = pt.intensity * atten * atten * (pdot > 0.25 ? pdot : 0.25)
+                  litR += pt.r * factor
+                  litG += pt.g * factor
+                  litB += pt.b * factor
+                }
+              }
+            }
+
+            let subBaseR = baseR, subBaseG = baseG, subBaseB = baseB
+            if (vColors && subMode === 2) {
+              const frac = tri === 0 ? 1 / 3 : 2 / 3
+              const bu = (subR + frac) * invSub
+              const bv = (subC + frac) * invSub
+              const bw = 1 - bu - bv
+              subBaseR = r0 * (bw * vc0r + bu * vc1r + bv * vc2r)
+              subBaseG = g0c * (bw * vc0g + bu * vc1g + bv * vc2g)
+              subBaseB = b0c * (bw * vc0b + bu * vc1b + bv * vc2b)
+            } else if (vColors && subMode === 1) {
+              let pvcr = vc0r, pvcg = vc0g, pvcb = vc0b
+              let vacr = vc1r, vacg = vc1g, vacb = vc1b
+              let vbcr = vc2r, vbcg = vc2g, vbcb = vc2b
+              if (stripPivotIdx === 1) {
+                pvcr = vc1r; pvcg = vc1g; pvcb = vc1b
+                vacr = vc2r; vacg = vc2g; vacb = vc2b
+                vbcr = vc0r; vbcg = vc0g; vbcb = vc0b
+              } else if (stripPivotIdx === 2) {
+                pvcr = vc2r; pvcg = vc2g; pvcb = vc2b
+                vacr = vc0r; vacg = vc0g; vacb = vc0b
+                vbcr = vc1r; vbcg = vc1g; vbcb = vc1b
+              }
+              const bu = subR === 0
+                ? invSub / 3
+                : tri === 0 ? ((2 * subR + 1) * invSub) / 3 : (subR * invSub) / 3
+              const bv = subR === 0
+                ? invSub / 3
+                : tri === 0 ? ((subR + 1) * invSub) / 3 : ((2 * subR + 1) * invSub) / 3
+              const bw = 1 - bu - bv
+              subBaseR = r0 * (bw * pvcr + bu * vacr + bv * vbcr)
+              subBaseG = g0c * (bw * pvcg + bu * vacg + bv * vbcg)
+              subBaseB = b0c * (bw * pvcb + bu * vacb + bv * vbcb)
+            }
+
+            let sr = subBaseR * litR + sunR * spec
+            let sg = subBaseG * litG + sunG * spec
+            let sb = subBaseB * litB + sunB * spec
+            if (hasFilmic) {
+              sr = filmicChannel(sr, filmicThreshold)
+              sg = filmicChannel(sg, filmicThreshold)
+              sb = filmicChannel(sb, filmicThreshold)
+            }
+            let red = sr + (subBaseR - sr) * unlit
+            let green = sg + (subBaseG - sg) * unlit
+            let blue = sb + (subBaseB - sb) * unlit
+            if (red < 0) red = 0; else if (red > 1) red = 1
+            if (green < 0) green = 0; else if (green > 1) green = 1
+            if (blue < 0) blue = 0; else if (blue > 1) blue = 1
+
+            if (invFogSpan > 0) {
+              const avgW = (p0w + p1w + p2w) / 3
+              let fogT = (avgW - fogNear) * invFogSpan
+              if (fogT > 0) {
+                if (fogT > 1) fogT = 1
+                if (blendRank === BLEND_ADDITIVE) {
+                  const keep = 1 - fogT * 0.65
+                  red *= keep; green *= keep; blue *= keep
+                } else {
+                  red += (fogR - red) * fogT
+                  green += (fogG - green) * fogT
+                  blue += (fogB - blue) * fogT
+                }
+              }
+            }
+
+            const ri = (red * 255 + 0.5) | 0
+            const gi = (green * 255 + 0.5) | 0
+            const bi = (blue * 255 + 0.5) | 0
+            const rgb24 = (ri << 16) | (gi << 8) | bi
+
+            out.ensureFace()
+            const idx = out.count++
+            out.vertStart[idx] = startCoord
+            out.vertCount[idx] = vertCount
+            out.depth[idx] = depth
+            out.sortKey[idx] = computeSortKey(depth, blendRank)
+            out.rgb24[idx] = rgb24
+            out.blend[idx] = blendRank
+            out.alpha[idx] = alpha
+            out.coordLen = startCoord + vertCount * 3
           }
         }
       }
-
-      const ri = (red * 255 + 0.5) | 0
-      const gi = (green * 255 + 0.5) | 0
-      const bi = (blue * 255 + 0.5) | 0
-      const rgb24 = (ri << 16) | (gi << 8) | bi
-
-      out.ensureFace()
-      const idx = out.count++
-      out.vertStart[idx] = startCoord
-      out.vertCount[idx] = vertCount
-      out.depth[idx] = depth
-      out.sortKey[idx] = computeSortKey(depth, blendRank)
-      out.rgb24[idx] = rgb24
-      out.blend[idx] = blendRank
-      out.alpha[idx] = alpha
-      out.coordLen = startCoord + vertCount * 3
     }
   }
 }
@@ -707,7 +861,7 @@ function projectGroundShadows(
 
     instancesLoop: for (let i = 0; i < end; i += INSTANCE_SIZE) {
       const unlit = data[i + 11]
-      if (unlit >= 0.95) continue
+      if (unlit > 0.65) continue
       const x = data[i], y = data[i + 1], z = data[i + 2]
       const h = y - groundY
       if (h <= 0.02 || h > 16) continue
@@ -1181,7 +1335,6 @@ export function canvasMeshes(canvas: HTMLCanvasElement, initialLight: LightingIn
   let backdropUnavailable = false
   const failedBackdropIds = new Set<number>()
   const shaderStartMs = typeof performance !== 'undefined' ? performance.now() : Date.now()
-  const hasStroke = typeof ctx.stroke === 'function'
 
   function renderCanvasBackdrop(shader: ProceduralShader, w: number, h: number): boolean {
     if (backdropUnavailable || shader.disposed || failedBackdropIds.has(shader.id)) return false
@@ -1315,7 +1468,7 @@ export function canvasMeshes(canvas: HTMLCanvasElement, initialLight: LightingIn
           entry.lightRev !== curLightRev
         ) {
           entry.buffer.reset()
-          transformBatch(matrix, batch, entry.buffer, light)
+          transformBatch(matrix, batch, entry.buffer, light, !depthTest)
           entry.revision = batch.revision
           entry.camRev = camRev
           entry.lightVersion = lightVersion
@@ -1391,27 +1544,24 @@ export function canvasMeshes(canvas: HTMLCanvasElement, initialLight: LightingIn
       }
       if (totalFaces > 1) sorter.sort(totalFaces)
 
-      const w = canvas.width / 2
-      const h = canvas.height / 2
+      const canvasW = canvas.width
+      const canvasH = canvas.height
+      const w = canvasW * 0.5
+      const h = canvasH * 0.5
       let lastRgb24 = -1
-      let lastStrokeRgb24 = -1
       let lastAlpha = 1
       let lastComp: GlobalCompositeOperation = 'source-over'
       let drawCalls = 0
       ctx.globalAlpha = 1
       ctx.globalCompositeOperation = 'source-over'
-      if (hasStroke) {
-        ctx.lineJoin = 'bevel'
-        ctx.lineWidth = 0.65
-      }
-      if (transparent) ctx.clearRect(0, 0, canvas.width, canvas.height)
-      else if (backdropShader && renderCanvasBackdrop(backdropShader, canvas.width, canvas.height)) {
+      if (transparent) ctx.clearRect(0, 0, canvasW, canvasH)
+      else if (backdropShader && renderCanvasBackdrop(backdropShader, canvasW, canvasH)) {
         drawCalls += 1
       } else {
         const clearPacked = rgbToRgb24(effectiveClear[0], effectiveClear[1], effectiveClear[2])
         ctx.fillStyle = rgb24ToCss(clearPacked)
         lastRgb24 = clearPacked
-        ctx.fillRect(0, 0, canvas.width, canvas.height)
+        ctx.fillRect(0, 0, canvasW, canvasH)
       }
 
       let p = 0
@@ -1435,18 +1585,77 @@ export function canvasMeshes(canvas: HTMLCanvasElement, initialLight: LightingIn
             lastRgb24 = rgb24
           }
           ctx.beginPath()
-          // Coalesce consecutive same-color opaque faces into one path
+          // Coalesce consecutive same-color opaque faces into one path and expand each triangle
+          // outward from its incenter by 0.34 px (~0.68 px seam overlap) to avoid a second ctx.stroke() pass.
           do {
             const curBuf = activeBuffers[sBufIdx[p]]
             const curF = sFaceIdx[p]
             const coords = curBuf.coords
             const start = curBuf.vertStart[curF]
-            const endOff = start + curBuf.vertCount[curF] * 3
-            ctx.moveTo((1 + coords[start]) * w, (1 - coords[start + 1]) * h)
-            for (let off = start + 3; off < endOff; off += 3) {
-              ctx.lineTo((1 + coords[off]) * w, (1 - coords[off + 1]) * h)
+            const vc = curBuf.vertCount[curF]
+            if (vc === 3) {
+              let x0 = (1 + coords[start]) * w, y0 = (1 - coords[start + 1]) * h
+              let x1 = (1 + coords[start + 3]) * w, y1 = (1 - coords[start + 4]) * h
+              let x2 = (1 + coords[start + 6]) * w, y2 = (1 - coords[start + 7]) * h
+              const e01x = x0 - x1, e01y = y0 - y1
+              const e12x = x1 - x2, e12y = y1 - y2
+              const e20x = x2 - x0, e20y = y2 - y0
+              const twiceArea = Math.abs(e01x * e20y - e01y * e20x)
+              if (twiceArea > 1e-3) {
+                const a12x = e12x < 0 ? -e12x : e12x, a12y = e12y < 0 ? -e12y : e12y
+                const lenA = a12x > a12y ? a12x + 0.4142 * a12y : a12y + 0.4142 * a12x
+                const a20x = e20x < 0 ? -e20x : e20x, a20y = e20y < 0 ? -e20y : e20y
+                const lenB = a20x > a20y ? a20x + 0.4142 * a20y : a20y + 0.4142 * a20x
+                const a01x = e01x < 0 ? -e01x : e01x, a01y = e01y < 0 ? -e01y : e01y
+                const lenC = a01x > a01y ? a01x + 0.4142 * a01y : a01y + 0.4142 * a01x
+                const k = 0.34 / twiceArea
+                const d0x = (lenB * e01x - lenC * e20x) * k, d0y = (lenB * e01y - lenC * e20y) * k
+                const d1x = (lenC * e12x - lenA * e01x) * k, d1y = (lenC * e12y - lenA * e01y) * k
+                const d2x = (lenA * e20x - lenB * e12x) * k, d2y = (lenA * e20y - lenB * e12y) * k
+                x0 += d0x > 0.75 ? 0.75 : d0x < -0.75 ? -0.75 : d0x
+                y0 += d0y > 0.75 ? 0.75 : d0y < -0.75 ? -0.75 : d0y
+                x1 += d1x > 0.75 ? 0.75 : d1x < -0.75 ? -0.75 : d1x
+                y1 += d1y > 0.75 ? 0.75 : d1y < -0.75 ? -0.75 : d1y
+                x2 += d2x > 0.75 ? 0.75 : d2x < -0.75 ? -0.75 : d2x
+                y2 += d2y > 0.75 ? 0.75 : d2y < -0.75 ? -0.75 : d2y
+                if (x0 < 0) x0 = 0; else if (x0 > canvasW) x0 = canvasW
+                if (y0 < 0) y0 = 0; else if (y0 > canvasH) y0 = canvasH
+                if (x1 < 0) x1 = 0; else if (x1 > canvasW) x1 = canvasW
+                if (y1 < 0) y1 = 0; else if (y1 > canvasH) y1 = canvasH
+                if (x2 < 0) x2 = 0; else if (x2 > canvasW) x2 = canvasW
+                if (y2 < 0) y2 = 0; else if (y2 > canvasH) y2 = canvasH
+              }
+              ctx.moveTo(x0, y0)
+              ctx.lineTo(x1, y1)
+              ctx.lineTo(x2, y2)
+              ctx.closePath()
+            } else {
+              const endOff = start + vc * 3
+              let cx = 0, cy = 0
+              for (let off = start; off < endOff; off += 3) {
+                cx += (1 + coords[off]) * w
+                cy += (1 - coords[off + 1]) * h
+              }
+              const invN = 1 / vc
+              cx *= invN; cy *= invN
+              for (let off = start; off < endOff; off += 3) {
+                let px = (1 + coords[off]) * w
+                let py = (1 - coords[off + 1]) * h
+                const dx = px - cx, dy = py - cy
+                const ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy
+                const len = ax > ay ? ax + 0.4142 * ay : ay + 0.4142 * ax
+                if (len > 1e-3) {
+                  const s = len > 0.8 ? 0.4 / len : 0.5
+                  px += dx * s
+                  py += dy * s
+                  if (px < 0) px = 0; else if (px > canvasW) px = canvasW
+                  if (py < 0) py = 0; else if (py > canvasH) py = canvasH
+                }
+                if (off === start) ctx.moveTo(px, py)
+                else ctx.lineTo(px, py)
+              }
+              ctx.closePath()
             }
-            ctx.closePath()
             p++
           } while (
             p < totalFaces &&
@@ -1454,13 +1663,6 @@ export function canvasMeshes(canvas: HTMLCanvasElement, initialLight: LightingIn
             activeBuffers[sBufIdx[p]].rgb24[sFaceIdx[p]] === rgb24
           )
           ctx.fill()
-          if (hasStroke) {
-            if (rgb24 !== lastStrokeRgb24) {
-              ctx.strokeStyle = rgb24ToCss(rgb24)
-              lastStrokeRgb24 = rgb24
-            }
-            ctx.stroke()
-          }
           drawCalls++
         } else {
           const comp: GlobalCompositeOperation = bl === BLEND_ADDITIVE ? 'lighter' : 'source-over'

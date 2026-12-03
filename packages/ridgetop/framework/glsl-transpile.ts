@@ -1194,7 +1194,7 @@ out vec2 vUv;
 void main() {
   vec2 pos = vec2((gl_VertexID & 1) << 2, (gl_VertexID & 2) << 1) - 1.0;
   vUv = pos * 0.5 + 0.5;
-  gl_Position = vec4(pos, 0.9999, 1.0);
+  gl_Position = vec4(pos, 1.0, 1.0);
 }`
 
 function emitGlsl(composedSource: string, program: GlslProgram, reflection: ShaderReflection): CompiledShaderResult {
@@ -1565,7 +1565,7 @@ class WgslEmitter {
       '@vertex fn vsMain(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4f {',
       '  let x = f32((vid & 1u) << 2u) - 1.0;',
       '  let y = f32((vid & 2u) << 1u) - 1.0;',
-      '  return vec4f(x, y, 0.9999, 1.0);',
+      '  return vec4f(x, y, 1.0, 1.0);',
       '}'
     )
 
