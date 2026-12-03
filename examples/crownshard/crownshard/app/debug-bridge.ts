@@ -35,6 +35,7 @@ export function installDebugBridge(s: CrownshardSession): void {
         })(),
         tutorialStepIndex: s.tutorialStepIndex,
         worldFlyInActive: Boolean(s.pendingWorldFlyIn),
+        sceneTransitionActive: Boolean(s.sceneTransition),
         backend: s.renderer.name,
         showPerfPanel: s.showPerfPanel,
         fps: Math.round(s.perf.snapshot().fps),

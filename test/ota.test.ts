@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict'
 import { Buffer } from 'node:buffer'
+import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { inflateRawSync } from 'node:zlib'
 import { createPlatform } from '../packages/ridgetop/framework/index.ts'
+import { emitOtaCapacitorPlugin } from '../packages/ridgetop/framework/ota-plugin.ts'
 import {
   compareSemverCore,
   crc32,
@@ -286,4 +288,100 @@ test('createPlatform().ota exposes safe web fallbacks', async () => {
   assert.equal(check.reason, 'unsupported')
   assert.equal(await platform.ota.applyUpdate(), false)
   assert.equal(await platform.ota.confirmReady(), false)
+})
+
+test('emitOtaCapacitorPlugin guards servedOtaVersion in load() and bridge readiness in apply()', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'ridgetop-ota-plugin-src-'))
+  t.after(async () => { await rm(dir, { recursive: true, force: true }) })
+  await emitOtaCapacitorPlugin(dir, {
+    publicKeyBase64: generateOtaSigningKeyPair().publicKeyBase64,
+    allowLocal: true
+  })
+  const javaSrc = await readFile(join(dir, 'android/src/main/java/com/ridgetop/ota/RidgetopOtaPlugin.java'), 'utf8')
+  assert.match(javaSrc, /private boolean syncCapacitorServerPath\(String path\)/)
+  assert.match(javaSrc, /syncedServerPath = syncCapacitorServerPath\(pathToLoad\);/)
+  assert.match(javaSrc, /if \(syncedServerPath\) \{\s*servedOtaVersion = versionToLoad;\s*\}/)
+  assert.match(javaSrc, /if \(getActivity\(\) == null \|\| currentBridge == null \|\| currentBridge\.getLocalServer\(\) == null\)/)
+  assert.match(javaSrc, /private static void clearWebViewCache\(Bridge bridge\)/)
+})
+
+test('emitOtaCapacitorPlugin pure-Java Ed25519 verifier matches Node crypto signatures', async t => {
+  const javacCheck = spawnSync('javac', ['-version'], { encoding: 'utf8' })
+  if (javacCheck.status !== 0) {
+    t.skip('javac not available in this environment')
+    return
+  }
+
+  const { publicKeyBase64, privateKeyPem } = generateOtaSigningKeyPair()
+  const otherKeys = generateOtaSigningKeyPair()
+  const manifest = {
+    appId: 'com.ridgetop.crownshard',
+    channel: 'prod' as const,
+    version: '1.2.3+prod.42',
+    minNativeVersion: '1.0.0',
+    sha256: 'a'.repeat(64)
+  }
+  const canonicalPayload = [
+    'ridgetop-ota-v1',
+    manifest.appId,
+    manifest.channel,
+    manifest.version,
+    manifest.minNativeVersion,
+    manifest.sha256
+  ].join('\n')
+  const validSig = signOtaManifest(manifest, privateKeyPem)
+  const wrongKeySig = signOtaManifest(manifest, otherKeys.privateKeyPem)
+  const tamperedSigBuf = Buffer.from(validSig, 'base64')
+  tamperedSigBuf[0] ^= 0xff
+  const tamperedSig = tamperedSigBuf.toString('base64')
+
+  const workDir = await mkdtemp(join(tmpdir(), 'ridgetop-ed25519-java-'))
+  t.after(async () => { await rm(workDir, { recursive: true, force: true }) })
+  await emitOtaCapacitorPlugin(workDir, {
+    publicKeyBase64,
+    allowLocal: false
+  })
+  const javaSrc = await readFile(join(workDir, 'android/src/main/java/com/ridgetop/ota/RidgetopOtaPlugin.java'), 'utf8')
+  const edConstMatch = javaSrc.match(/private static final BigInteger ED_P =[\s\S]*?private static final BigInteger\[\] ED_BASE =[\s\S]*?\};/)
+  const edMethodsMatch = javaSrc.match(/private static BigInteger littleEndianToBigInt\([\s\S]*?return edPointsEqual\(lhs, rhs\);\s*\}/)
+  assert.ok(edConstMatch, 'Expected pure-Java Ed25519 constants in rendered plugin')
+  assert.ok(edMethodsMatch, 'Expected pure-Java Ed25519 methods in rendered plugin')
+
+  const harness = `
+import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.Base64;
+
+public class Ed25519Harness {
+    ${edConstMatch[0]}
+    ${edMethodsMatch[0]}
+
+    public static void main(String[] args) throws Exception {
+        byte[] pub = Base64.getDecoder().decode(args[0]);
+        byte[] msg = args[1].getBytes(StandardCharsets.UTF_8);
+        byte[] validSig = Base64.getDecoder().decode(args[2]);
+        byte[] tamperedSig = Base64.getDecoder().decode(args[3]);
+        byte[] wrongKeySig = Base64.getDecoder().decode(args[4]);
+        byte[] tamperedMsg = (args[1] + "x").getBytes(StandardCharsets.UTF_8);
+
+        boolean okValid = verifyEd25519Raw(pub, msg, validSig);
+        boolean okTamperedSig = verifyEd25519Raw(pub, msg, tamperedSig);
+        boolean okWrongKey = verifyEd25519Raw(pub, msg, wrongKeySig);
+        boolean okTamperedMsg = verifyEd25519Raw(pub, tamperedMsg, validSig);
+        System.out.println(okValid + "," + okTamperedSig + "," + okWrongKey + "," + okTamperedMsg);
+    }
+}
+`
+  await writeFile(join(workDir, 'Ed25519Harness.java'), harness, 'utf8')
+  const compile = spawnSync('javac', [join(workDir, 'Ed25519Harness.java')], { encoding: 'utf8' })
+  assert.equal(compile.status, 0, `javac failed: ${compile.stderr}`)
+
+  const run = spawnSync(
+    'java',
+    ['-cp', workDir, 'Ed25519Harness', publicKeyBase64, canonicalPayload, validSig, tamperedSig, wrongKeySig],
+    { encoding: 'utf8' }
+  )
+  assert.equal(run.status, 0, `java failed: ${run.stderr}`)
+  assert.equal(run.stdout.trim(), 'true,false,false,false')
 })

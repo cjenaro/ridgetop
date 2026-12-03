@@ -934,19 +934,25 @@ public class RidgetopOtaPlugin extends Plugin {
         return getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
     }
 
-    private void syncCapacitorServerPath(String path) {
+    private boolean syncCapacitorServerPath(String path) {
         try {
             SharedPreferences capPrefs = getContext().getSharedPreferences(
                 com.getcapacitor.plugin.WebView.WEBVIEW_PREFS_NAME,
                 Context.MODE_PRIVATE
             );
-            capPrefs.edit().putString(
+            return capPrefs.edit().putString(
                 com.getcapacitor.plugin.WebView.CAP_SERVER_PATH,
                 path != null ? path : ""
             ).commit();
         } catch (Exception e) {
             Log.w(TAG, "Could not sync Capacitor serverBasePath: " + e.getMessage());
+            return false;
         }
+    }
+
+    private static void clearWebViewCache(Bridge bridge) {
+        WebView wv = bridge.getWebView();
+        if (wv != null) wv.clearCache(true);
     }
 
     private String getOtaAppId() {
@@ -1200,6 +1206,7 @@ public class RidgetopOtaPlugin extends Plugin {
     public void load() {
         final String pathToLoad;
         final String versionToLoad;
+        final boolean syncedServerPath;
         synchronized (stateLock) {
             SharedPreferences sp = prefs();
             String sig = getNativeSignature();
@@ -1250,20 +1257,26 @@ public class RidgetopOtaPlugin extends Plugin {
             }
 
             // Persist path into Capacitor's WebView prefs so Bridge.loadWebView() boots directly into it.
-            syncCapacitorServerPath(pathToLoad);
+            syncedServerPath = syncCapacitorServerPath(pathToLoad);
         }
         if (pathToLoad != null && versionToLoad != null) {
-            servedOtaVersion = versionToLoad;
+            if (syncedServerPath) {
+                servedOtaVersion = versionToLoad;
+            }
             // Post asynchronously so Bridge.loadWebView() finishes initializing localServer before any fallback switch.
             new Handler(Looper.getMainLooper()).post(() -> {
                 Bridge bridge = getBridge();
                 if (bridge != null && bridge.getLocalServer() != null) {
                     String currentBase = bridge.getServerBasePath();
                     if (!pathToLoad.equals(currentBase)) {
-                        WebView wv = bridge.getWebView();
-                        if (wv != null) wv.clearCache(true);
+                        clearWebViewCache(bridge);
+                        servedOtaVersion = versionToLoad;
                         bridge.setServerBasePath(pathToLoad);
+                    } else {
+                        servedOtaVersion = versionToLoad;
                     }
+                } else if (!syncedServerPath) {
+                    servedOtaVersion = null;
                 }
             });
         }
@@ -1361,6 +1374,13 @@ public class RidgetopOtaPlugin extends Plugin {
                 call.resolve(ret);
                 return;
             }
+            Bridge currentBridge = getBridge();
+            if (getActivity() == null || currentBridge == null || currentBridge.getLocalServer() == null) {
+                ret.put("applied", false);
+                ret.put("version", JSObject.NULL);
+                call.resolve(ret);
+                return;
+            }
             String resolvedPath;
             try {
                 resolvedPath = bundleDir(staged).getAbsolutePath();
@@ -1381,8 +1401,7 @@ public class RidgetopOtaPlugin extends Plugin {
         runOnActivityUiThread(() -> {
             Bridge bridge = getBridge();
             if (bridge != null && bridge.getLocalServer() != null) {
-                WebView wv = bridge.getWebView();
-                if (wv != null) wv.clearCache(true);
+                clearWebViewCache(bridge);
                 servedOtaVersion = staged;
                 bridge.setServerBasePath(path);
             }
@@ -1442,8 +1461,7 @@ public class RidgetopOtaPlugin extends Plugin {
         runOnActivityUiThread(() -> {
             Bridge bridge = getBridge();
             if (bridge != null && bridge.getLocalServer() != null) {
-                WebView wv = bridge.getWebView();
-                if (wv != null) wv.clearCache(true);
+                clearWebViewCache(bridge);
                 bridge.setServerAssetPath("public");
             }
         });

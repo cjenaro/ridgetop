@@ -398,33 +398,42 @@ export function createLocalDecisionAgentBridge(): DecisionAgentBridge {
     return agents[agents.length - 1]
   }
 
-  let lastObservedAdapterSnap: { ready: boolean; status: string; state: unknown } | undefined
+  interface AdapterObservationSnapshot {
+    readonly ready: boolean
+    readonly status: string
+    readonly state: unknown
+  }
+
+  const VOLATILE_FINGERPRINT_KEYS = new Set(['fps', 'resultAnimTime'])
+
+  function stripVolatileState(state: Record<string, unknown>): Record<string, unknown> {
+    const out: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(state)) {
+      if (!VOLATILE_FINGERPRINT_KEYS.has(k)) out[k] = v
+    }
+    return out
+  }
+
+  let lastObservedAdapterSnap: AdapterObservationSnapshot | undefined
 
   function captureFingerprint(
     source?: 'adapter' | 'ui' | 'sandbox',
-    preObservedAdapter?: { ready: boolean; status: string; state: unknown }
+    preObservedAdapter?: AdapterObservationSnapshot
   ): { screen: string; fingerprint: string } {
     const ui = getRidgetopUiGlobal()
     const fullState = ui?.state ? ui.state() : {}
-    const rawState = isRecord(fullState) ? fullState : {}
-    let adapterState: unknown
-    let adapterScreen: string | undefined
+    const rawState = isRecord(fullState) ? stripVolatileState(fullState) : {}
+    let adapterSnap: AdapterObservationSnapshot | undefined
     if (source === 'adapter') {
       if (preObservedAdapter !== undefined) {
-        adapterState = preObservedAdapter
-        if (isRecord(preObservedAdapter.state) && typeof preObservedAdapter.state.screen === 'string') {
-          adapterScreen = preObservedAdapter.state.screen
-        }
+        adapterSnap = preObservedAdapter
       } else {
         const adapter = activeAdapter()
         if (adapter) {
           try {
             const obs = adapter.observe()
             if (obs) {
-              adapterState = { ready: obs.ready, status: obs.status, state: obs.state }
-              if (isRecord(obs.state) && typeof obs.state.screen === 'string') {
-                adapterScreen = obs.state.screen
-              }
+              adapterSnap = { ready: obs.ready, status: obs.status, state: obs.state }
             }
           } catch {
             // Ignore adapter observation errors during fingerprinting.
@@ -432,6 +441,9 @@ export function createLocalDecisionAgentBridge(): DecisionAgentBridge {
         }
       }
     }
+    const adapterScreen = adapterSnap && isRecord(adapterSnap.state) && typeof adapterSnap.state.screen === 'string'
+      ? adapterSnap.state.screen
+      : undefined
     const screen = typeof rawState.screen === 'string'
       ? rawState.screen
       : typeof rawState.mode === 'string'
@@ -443,7 +455,7 @@ export function createLocalDecisionAgentBridge(): DecisionAgentBridge {
     return {
       screen,
       fingerprint: safeStringify(
-        adapterState !== undefined ? { rawState, widgetIds, adapterState } : { rawState, widgetIds }
+        adapterSnap !== undefined ? { rawState, widgetIds, adapterState: adapterSnap } : { rawState, widgetIds }
       )
     }
   }

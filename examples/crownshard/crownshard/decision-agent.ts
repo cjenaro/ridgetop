@@ -133,7 +133,7 @@ export function createCrownshardDecisionAgent(host: CrownshardDecisionAgentHost)
           status: battle.phase === 'enemy' ? 'Enemy turn…' : 'Animating move…',
           summary: `Turn ${battle.turn} · Waiting for active player hero`,
           rubric: '',
-          state: null,
+          state: { screen: screen ?? 'battle', phase: battle.phase, turn: battle.turn, animating: true },
           options: [],
           evidence: []
         }
@@ -148,7 +148,7 @@ export function createCrownshardDecisionAgent(host: CrownshardDecisionAgentHost)
           status: 'Advancing turn…',
           summary: `Turn ${battle.turn}`,
           rubric: '',
-          state: null,
+          state: { screen: screen ?? 'battle', phase: battle.phase, turn: battle.turn },
           options: [],
           evidence: []
         }

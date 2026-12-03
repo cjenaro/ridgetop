@@ -1420,4 +1420,35 @@ test('mountDecisionAgentPane shows Jump to Gameplay in adapter mode when not rea
     assert.equal(enterBtn.hidden, true)
     assert.equal(errorBanner.hidden, true)
   })
+
+  await t.test('captureFingerprint ignores volatile fps and resultAnimTime so no_state_change is not masked', async () => {
+    const g = globalThis as Record<string, unknown>
+    const prevUi = g.__ridgetopUi
+    let tick = 0
+    g.__ridgetopUi = {
+      state: () => ({
+        screen: 'victory',
+        fps: 60 - (tick++),
+        resultAnimTime: tick * 0.12,
+        gold: 100
+      }),
+      query: () => [{ id: 'noop-btn', kind: 'button', label: 'Noop', disabled: false, actions: ['press'] }],
+      act: () => true
+    }
+    const bridge = createLocalDecisionAgentBridge()
+    try {
+      const outcome = await bridge.executeAction({
+        source: 'ui',
+        optionId: 'ui:noop-btn',
+        decision: { choice: 'ui:noop-btn' },
+        captureScreenshot: false
+      })
+      assert.equal(outcome.executed, true)
+      assert.equal(outcome.stateChanged, false, 'fps/resultAnimTime jitter must not mask stateChanged=false')
+    } finally {
+      bridge.dispose()
+      if (prevUi === undefined) delete g.__ridgetopUi
+      else g.__ridgetopUi = prevUi
+    }
+  })
 })
