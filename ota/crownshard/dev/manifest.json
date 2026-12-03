@@ -2,11 +2,11 @@
   "schemaVersion": 1,
   "appId": "com.ridgetop.crownshard",
   "channel": "dev",
-  "version": "1.0.0+dev.20261203035209.7e85c71",
+  "version": "1.0.0+dev.20261203083350.c2124c0",
   "minNativeVersion": "1.0.0",
-  "bundleUrl": "https://cjenaro.github.io/ridgetop/ota/crownshard/dev/bundle-1.0.0+dev.20261203035209.7e85c71.zip",
-  "sha256": "61fc68c748d320b8e588216cd558b3028f4955f69f6aa38b4f22ab84bfb4d9d9",
-  "bytes": 934006,
-  "createdAt": "2026-12-03T03:52:22.801Z",
-  "signature": "khH49nsRoIqw0bYpKI4p5JWUv7hGdKee89uSND4lA4ZKaFke3aOLMdaogBSg3p0anvNs06cJvHdR68TlsyAPBQ=="
+  "bundleUrl": "https://cjenaro.github.io/ridgetop/ota/crownshard/dev/bundle-1.0.0+dev.20261203083350.c2124c0.zip",
+  "sha256": "a52a422d2e0d5ea9c8d74a2fdd907f3f6f8ee3688ead1c62179d25cb450397db",
+  "bytes": 948418,
+  "createdAt": "2026-12-03T08:34:12.405Z",
+  "signature": "A0YMwgiQs6RzblELrHeMmo26taYNJK1iBGDo5oODplEJEA7sKbWjnD+bI5Vlwtcx9xRObGAkcdrTb8ZIqcL/AQ=="
 }
