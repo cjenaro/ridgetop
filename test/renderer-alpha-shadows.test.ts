@@ -778,6 +778,7 @@ test('packLighting preserves fogFar on fogNear-only update, canvasMeshes.setLigh
   } as unknown as HTMLCanvasElement
   const darkLight = packLighting({ ambient: 0.1, color: [0.1, 0.1, 0.1] })
   const brightLight = packLighting({ ambient: 1.0, color: [1.0, 1.0, 1.0] })
+  const linearBrightLight = packLighting({ ambient: 1.0, color: [1.0, 1.0, 1.0], filmicThreshold: 0 })
   const backend = canvasMeshes(fakeCanvas, darkLight)
   const batch = instances(box, 1)
   batch.add([0, 0, 0], [1, 1, 1], 0, [1, 1, 1, 1])
@@ -790,7 +791,11 @@ test('packLighting preserves fogFar on fogNear-only update, canvasMeshes.setLigh
   backend.draw(cam, [0, 0, 0, 1], [batch], stats)
   const brightFill = fills[fills.length - 1]
   assert.notEqual(brightFill, darkFill, 'canvasMeshes.setLighting(next) must apply the new lighting buffer')
-  assert.equal(brightFill, 'rgb(255,255,255)')
+  assert.equal(brightFill, 'rgb(236,236,236)', 'default filmicThreshold=0.85 softly compresses c=1.0 to 0.925')
+  fills.length = 0
+  backend.setLighting?.(linearBrightLight)
+  backend.draw(cam, [0, 0, 0, 1], [batch], stats)
+  assert.equal(fills[fills.length - 1], 'rgb(255,255,255)', 'filmicThreshold=0 preserves linear clamp to 255')
   backend.dispose()
 
   // createAlphaSorter(0) must not infinite-loop
