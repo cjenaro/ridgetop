@@ -4,17 +4,31 @@ import type {
 } from './types.ts'
 import { isTestingActive, recordMeshMeta } from './testing-runtime.ts'
 
+const DEFAULT_UP: Vec3 = [0, 1, 0]
+const _mulScratch: Matrix = new Float32Array(16)
+
 // Matrices are column-major and use a right-handed view with clip depth in [0, 1].
-export function multiply(a: Matrix, b: Matrix): Matrix {
-  const result = new Float32Array(16)
+export function multiply(a: Matrix, b: Matrix, out: Matrix = new Float32Array(16)): Matrix {
+  const dst = out === a || out === b ? _mulScratch : out
+  const a0 = a[0], a1 = a[1], a2 = a[2], a3 = a[3]
+  const a4 = a[4], a5 = a[5], a6 = a[6], a7 = a[7]
+  const a8 = a[8], a9 = a[9], a10 = a[10], a11 = a[11]
+  const a12 = a[12], a13 = a[13], a14 = a[14], a15 = a[15]
   for (let column = 0; column < 4; column++) {
-    for (let row = 0; row < 4; row++) {
-      const i = column * 4
-      result[i + row] = a[row] * b[i] + a[4 + row] * b[i + 1] +
-        a[8 + row] * b[i + 2] + a[12 + row] * b[i + 3]
-    }
+    const i = column * 4
+    const b0 = b[i], b1 = b[i + 1], b2 = b[i + 2], b3 = b[i + 3]
+    dst[i] = a0 * b0 + a4 * b1 + a8 * b2 + a12 * b3
+    dst[i + 1] = a1 * b0 + a5 * b1 + a9 * b2 + a13 * b3
+    dst[i + 2] = a2 * b0 + a6 * b1 + a10 * b2 + a14 * b3
+    dst[i + 3] = a3 * b0 + a7 * b1 + a11 * b2 + a15 * b3
   }
-  return result
+  if (dst !== out) out.set(dst)
+  return out
+}
+
+function fastLen3(x: number, y: number, z: number): number {
+  const sq = x * x + y * y + z * z
+  return sq > 1e-24 && Number.isFinite(sq) ? Math.sqrt(sq) : Math.hypot(x, y, z)
 }
 
 const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
@@ -23,30 +37,53 @@ const cross = (a: Vec3, b: Vec3): Vec3 => [
   a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]
 ]
 function unit(v: Vec3): Vec3 {
-  const length = Math.hypot(v[0], v[1], v[2])
+  const length = fastLen3(v[0], v[1], v[2])
   if (!length || !Number.isFinite(length)) throw new RangeError('Expected a finite, nonzero vector')
   return [v[0] / length, v[1] / length, v[2] / length]
 }
 
-export function view(eye: Vec3, target: Vec3, up: Vec3 = [0, 1, 0]): Matrix {
-  const z = unit(sub(eye, target))
-  const x = unit(cross(up, z))
-  const y = cross(z, x)
-  return new Float32Array([
-    x[0], y[0], z[0], 0,
-    x[1], y[1], z[1], 0,
-    x[2], y[2], z[2], 0,
-    -dot(x, eye), -dot(y, eye), -dot(z, eye), 1
-  ])
+export function view(eye: Vec3, target: Vec3, up: Vec3 = DEFAULT_UP, out: Matrix = new Float32Array(16)): Matrix {
+  const ex = eye[0], ey = eye[1], ez = eye[2]
+  let zx = ex - target[0], zy = ey - target[1], zz = ez - target[2]
+  const zLen = fastLen3(zx, zy, zz)
+  if (!zLen || !Number.isFinite(zLen)) throw new RangeError('Expected a finite, nonzero vector')
+  const zInv = 1 / zLen
+  zx *= zInv; zy *= zInv; zz *= zInv
+
+  const ux = up[0], uy = up[1], uz = up[2]
+  let xx = uy * zz - uz * zy
+  let xy = uz * zx - ux * zz
+  let xz = ux * zy - uy * zx
+  const xLen = fastLen3(xx, xy, xz)
+  if (!xLen || !Number.isFinite(xLen)) throw new RangeError('Expected a finite, nonzero vector')
+  const xInv = 1 / xLen
+  xx *= xInv; xy *= xInv; xz *= xInv
+
+  const yx = zy * xz - zz * xy
+  const yy = zz * xx - zx * xz
+  const yz = zx * xy - zy * xx
+
+  out[0] = xx; out[1] = yx; out[2] = zx; out[3] = 0
+  out[4] = xy; out[5] = yy; out[6] = zy; out[7] = 0
+  out[8] = xz; out[9] = yz; out[10] = zz; out[11] = 0
+  out[12] = -(xx * ex + xy * ey + xz * ez)
+  out[13] = -(yx * ex + yy * ey + yz * ez)
+  out[14] = -(zx * ex + zy * ey + zz * ez)
+  out[15] = 1
+  return out
 }
 
-export function orthographic(width: number, height: number, near: number, far: number): Matrix {
+export function orthographic(width: number, height: number, near: number, far: number, out: Matrix = new Float32Array(16)): Matrix {
   if (!(width > 0 && height > 0 && near >= 0 && far > near) ||
-      ![width, height, near, far].every(Number.isFinite)) throw new RangeError('Invalid orthographic volume')
-  return new Float32Array([
-    2 / width, 0, 0, 0, 0, 2 / height, 0, 0,
-    0, 0, 1 / (near - far), 0, 0, 0, near / (near - far), 1
-  ])
+      !Number.isFinite(width) || !Number.isFinite(height) || !Number.isFinite(near) || !Number.isFinite(far)) {
+    throw new RangeError('Invalid orthographic volume')
+  }
+  const invDepth = 1 / (near - far)
+  out[0] = 2 / width; out[1] = 0; out[2] = 0; out[3] = 0
+  out[4] = 0; out[5] = 2 / height; out[6] = 0; out[7] = 0
+  out[8] = 0; out[9] = 0; out[10] = invDepth; out[11] = 0
+  out[12] = 0; out[13] = 0; out[14] = near * invDepth; out[15] = 1
+  return out
 }
 
 /** Build one orthographic turntable camera orbiting `center` at horizontal yaw `angle` and vertical `elevation`. */
@@ -84,14 +121,18 @@ export function createTurntableCameras(
   return angles.map(angle => createTurntableCamera(span, center, angle, elevation, projection))
 }
 
-export function perspective(fieldOfView: number, aspect: number, near: number, far: number): Matrix {
+export function perspective(fieldOfView: number, aspect: number, near: number, far: number, out: Matrix = new Float32Array(16)): Matrix {
   if (!(fieldOfView > 0 && fieldOfView < Math.PI && aspect > 0 && near > 0 && far > near) ||
-      ![aspect, near, far].every(Number.isFinite)) throw new RangeError('Invalid perspective volume')
+      !Number.isFinite(aspect) || !Number.isFinite(near) || !Number.isFinite(far)) {
+    throw new RangeError('Invalid perspective volume')
+  }
   const zoom = 1 / Math.tan(fieldOfView / 2)
-  return new Float32Array([
-    zoom / aspect, 0, 0, 0, 0, zoom, 0, 0,
-    0, 0, far / (near - far), -1, 0, 0, near * far / (near - far), 0
-  ])
+  const invDepth = 1 / (near - far)
+  out[0] = zoom / aspect; out[1] = 0; out[2] = 0; out[3] = 0
+  out[4] = 0; out[5] = zoom; out[6] = 0; out[7] = 0
+  out[8] = 0; out[9] = 0; out[10] = far * invDepth; out[11] = -1
+  out[12] = 0; out[13] = 0; out[14] = near * far * invDepth; out[15] = 0
+  return out
 }
 
 export function mesh(positions: ArrayLike<number>, indices?: ArrayLike<number>, colors?: ArrayLike<number>): Mesh {
@@ -148,7 +189,7 @@ export function mesh(positions: ArrayLike<number>, indices?: ArrayLike<number>, 
     const cx = e1y * e2z - e1z * e2y
     const cy = e1z * e2x - e1x * e2z
     const cz = e1x * e2y - e1y * e2x
-    const len = Math.hypot(cx, cy, cz)
+    const len = fastLen3(cx, cy, cz)
     if (!Number.isFinite(len) || !len) throw new RangeError('Expected a finite, nonzero vector')
     const inv = 1 / len
     const nx = cx * inv, ny = cy * inv, nz = cz * inv
@@ -195,6 +236,7 @@ export function bakeVertexAO(
   let minY = Infinity, maxY = -Infinity
   const qKey = (x: number, y: number, z: number) => `${Math.round(x * 200)},${Math.round(y * 200)},${Math.round(z * 200)}`
   const accum = new Map<string, [number, number, number]>()
+  const entryPerVert: [number, number, number][] = []
   for (let i = 0; i < n; i++) {
     const o = i * 6
     const x = data[o], y = data[o + 1], z = data[o + 2]
@@ -204,16 +246,17 @@ export function bakeVertexAO(
     let entry = accum.get(k)
     if (!entry) { entry = [0, 0, 0]; accum.set(k, entry) }
     entry[0] += nx; entry[1] += ny; entry[2] += nz
+    entryPerVert[i] = entry
   }
   const hasSpanY = maxY - minY > 1e-4
   const spanY = hasSpanY ? maxY - minY : 1
   for (let i = 0; i < n; i++) {
     const o = i * 6
-    const x = data[o], y = data[o + 1], z = data[o + 2]
+    const y = data[o + 1]
     const nx = data[o + 3], ny = data[o + 4], nz = data[o + 5]
-    const entry = accum.get(qKey(x, y, z))
-    const ex = entry ? entry[0] : nx, ey = entry ? entry[1] : ny, ez = entry ? entry[2] : nz
-    const avgLen = Math.hypot(ex, ey, ez) || 1
+    const entry = entryPerVert[i]
+    const ex = entry[0], ey = entry[1], ez = entry[2]
+    const avgLen = fastLen3(ex, ey, ez) || 1
     // Sharp dihedral / inward-facing seams have lower alignment between face normal and smooth vertex normal.
     const align = Math.max(0, Math.min(1, (nx * ex + ny * ey + nz * ez) / avgLen))
     const downFactor = Math.max(0, -ny) * 0.45
@@ -244,6 +287,7 @@ export function smoothMesh(source: Mesh, creaseAngleDeg = 52): Mesh {
 
   // Store face normal + triangle area per vertex so large faces weight smooth normals evenly.
   const buckets = new Map<string, number[]>()
+  const bucketOf: number[][] = []
   const faceNormals = new Float32Array(n * 3)
   const faceWeights = new Float32Array(n)
   for (let i = 0; i < n; i += 3) {
@@ -253,7 +297,7 @@ export function smoothMesh(source: Mesh, creaseAngleDeg = 52): Mesh {
     const cx = e1y * e2z - e1z * e2y
     const cy = e1z * e2x - e1x * e2z
     const cz = e1x * e2y - e1y * e2x
-    const area2 = Math.hypot(cx, cy, cz)
+    const area2 = fastLen3(cx, cy, cz)
     const inv = area2 > 1e-10 ? 1 / area2 : 1
     const nx = area2 > 1e-10 ? cx * inv : src[o0 + 3]
     const ny = area2 > 1e-10 ? cy * inv : src[o0 + 4]
@@ -269,15 +313,16 @@ export function smoothMesh(source: Mesh, creaseAngleDeg = 52): Mesh {
       let list = buckets.get(key)
       if (!list) { list = []; buckets.set(key, list) }
       list.push(vi)
+      bucketOf[vi] = list
     }
   }
 
   for (let i = 0; i < n; i++) {
+    const list = bucketOf[i]
+    if (list.length <= 1) continue
     const vo = i * 6
     const fo = i * 3
     const fnx = faceNormals[fo], fny = faceNormals[fo + 1], fnz = faceNormals[fo + 2]
-    const list = buckets.get(qKey(src[vo], src[vo + 1], src[vo + 2]))
-    if (!list || list.length <= 1) continue
     let sx = 0, sy = 0, sz = 0
     for (let j = 0; j < list.length; j++) {
       const other = list[j]
@@ -288,11 +333,12 @@ export function smoothMesh(source: Mesh, creaseAngleDeg = 52): Mesh {
         sx += onx * w; sy += ony * w; sz += onz * w
       }
     }
-    const len = Math.hypot(sx, sy, sz)
+    const len = fastLen3(sx, sy, sz)
     if (len > 1e-6) {
-      out[vo + 3] = sx / len
-      out[vo + 4] = sy / len
-      out[vo + 5] = sz / len
+      const invLen = 1 / len
+      out[vo + 3] = sx * invLen
+      out[vo + 4] = sy * invLen
+      out[vo + 5] = sz * invLen
     }
   }
   return source.colors
@@ -428,8 +474,8 @@ export function scallopedCone(lobes = 6, flare = 0.20, topRadius = 0.14): Mesh {
 }
 
 /** Build a quaternion tilting `+Y` onto a terrain `normal`, composed with a local `yaw` rotation around `+Y`. */
-export function normalTiltQuaternion(normal: Vec3, yaw = 0): Quaternion {
-  const len = Math.hypot(normal[0], normal[1], normal[2])
+export function normalTiltQuaternion(normal: Vec3, yaw = 0, out?: [number, number, number, number]): Quaternion {
+  const len = fastLen3(normal[0], normal[1], normal[2])
   const nx = len > 1e-6 ? normal[0] / len : 0
   const ny = len > 1e-6 ? normal[1] / len : 1
   const nz = len > 1e-6 ? normal[2] / len : 0
@@ -440,19 +486,24 @@ export function normalTiltQuaternion(normal: Vec3, yaw = 0): Quaternion {
       // Cross((0,1,0), n) = (nz, 0, -nx), dot = ny
       const cx = nz, cz = -nx
       const w = 1 + ny
-      const qLen = Math.hypot(cx, cz, w)
+      const qLen = fastLen3(cx, cz, w)
       tx = cx / qLen; tz = cz / qLen; tw = w / qLen
     }
   }
-  if (!yaw) return [tx, ty, tz, tw]
-  const sy = Math.sin(yaw * 0.5), cy = Math.cos(yaw * 0.5)
-  // multiplyQuat(tilt, yawQ)
-  return [
-    tx * cy - tz * sy,
-    tw * sy + ty * cy,
-    tz * cy + tx * sy,
-    tw * cy - ty * sy
-  ]
+  let rx = tx, ry = ty, rz = tz, rw = tw
+  if (yaw) {
+    const sy = Math.sin(yaw * 0.5), cy = Math.cos(yaw * 0.5)
+    // multiplyQuat(tilt, yawQ)
+    rx = tx * cy - tz * sy
+    ry = tw * sy + ty * cy
+    rz = tz * cy + tx * sy
+    rw = tw * cy - ty * sy
+  }
+  if (out) {
+    out[0] = rx; out[1] = ry; out[2] = rz; out[3] = rw
+    return out
+  }
+  return [rx, ry, rz, rw]
 }
 
 export const box = mesh([
@@ -922,9 +973,17 @@ export function rotationMatrix(q: ArrayLike<number>, offset = 0) {
   ]
 }
 
-export function rotateVec3(rotation: Quaternion, [x, y, z]: Vec3): Vec3 {
-  const [a, b, c, d, e, f, g, h, i] = rotationMatrix(rotation)
-  return [a*x + b*y + c*z, d*x + e*y + f*z, g*x + h*y + i*z]
+export function rotateVec3(rotation: Quaternion, v: Vec3): Vec3 {
+  const qx = rotation[0], qy = rotation[1], qz = rotation[2], qw = rotation[3]
+  const x = v[0], y = v[1], z = v[2]
+  const tx = 2 * (qy * z - qz * y)
+  const ty = 2 * (qz * x - qx * z)
+  const tz = 2 * (qx * y - qy * x)
+  return [
+    x + qw * tx + (qy * tz - qz * ty),
+    y + qw * ty + (qz * tx - qx * tz),
+    z + qw * tz + (qx * ty - qy * tx)
+  ]
 }
 
 /**
@@ -974,6 +1033,10 @@ export function sortIndicesDesc(depths: Float32Array, indices: Int32Array, aux: 
     for (let left = 0; left < count; left += width << 1) {
       const mid = left + width < count ? left + width : count
       const right = left + (width << 1) < count ? left + (width << 1) : count
+      if (mid >= right || depths[src[mid - 1]] >= depths[src[mid]]) {
+        for (let k = left; k < right; k++) dst[k] = src[k]
+        continue
+      }
       let i = left
       let j = mid
       let k = left
@@ -1103,11 +1166,24 @@ export function createAlphaSorter(initialCapacity = 32): AlphaSorter {
   function packInstances(data: Float32Array, count: number): Float32Array<ArrayBuffer> {
     ensurePacked(count)
     for (let k = 0; k < count; k++) {
-      const src = indices[k] * INSTANCE_STRIDE
-      const dst = k * INSTANCE_STRIDE
-      for (let f = 0; f < INSTANCE_STRIDE; f++) {
-        packed[dst + f] = data[src + f]
-      }
+      const s = indices[k] * INSTANCE_STRIDE
+      const d = k * INSTANCE_STRIDE
+      packed[d] = data[s]
+      packed[d + 1] = data[s + 1]
+      packed[d + 2] = data[s + 2]
+      packed[d + 3] = data[s + 3]
+      packed[d + 4] = data[s + 4]
+      packed[d + 5] = data[s + 5]
+      packed[d + 6] = data[s + 6]
+      packed[d + 7] = data[s + 7]
+      packed[d + 8] = data[s + 8]
+      packed[d + 9] = data[s + 9]
+      packed[d + 10] = data[s + 10]
+      packed[d + 11] = data[s + 11]
+      packed[d + 12] = data[s + 12]
+      packed[d + 13] = data[s + 13]
+      packed[d + 14] = data[s + 14]
+      packed[d + 15] = data[s + 15]
     }
     return packed
   }
@@ -1680,7 +1756,7 @@ export function mergeMeshes(inputs: readonly MergeMeshInput[]): Mesh {
           nx = rnx; ny = rny; nz = rnz
         }
         vx += px; vy += py; vz += pz
-        const nLen = Math.hypot(nx, ny, nz) || 1
+        const nLen = fastLen3(nx, ny, nz) || 1
         nx /= nLen; ny /= nLen; nz /= nLen
         const dOff = vCursor * 6
         data[dOff] = vx; data[dOff + 1] = vy; data[dOff + 2] = vz

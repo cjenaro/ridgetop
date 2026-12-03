@@ -96,7 +96,7 @@ export async function createLowPolyRenderer(canvas: HTMLCanvasElement,
       const height = Math.max(1, Math.round(h * ratio))
       if (canvas.width !== width) canvas.width = width
       if (canvas.height !== height) canvas.height = height
-      const useShadows = lightingState.shadowsEnabled && active.name !== 'Canvas 2D'
+      const useShadows = lightingState.shadowsEnabled && (active.name !== 'Canvas 2D' || active.supportsShadows === true)
       const frame = framePreparer.prepare(matrix, batches, lightingState, useShadows, stats)
       active.draw(matrix, clear, frame.visible, stats, frame.shadowCasters, true)
       if (isTestingActive()) {
@@ -222,6 +222,7 @@ export function createShadowBatch(options: ShadowBatchOptions = {}): ShadowBatch
   const posScratch: [number, number, number] = [0, 0, 0]
   const scaleScratch: [number, number, number] = [1, 1, 1]
   const colorScratch: [number, number, number, number] = [0, 0, 0, 1]
+  const quatScratch: [number, number, number, number] = [0, 0, 0, 1]
 
   return {
     batch,
@@ -254,7 +255,7 @@ export function createShadowBatch(options: ShadowBatchOptions = {}): ShadowBatch
       const slopeNormal = caster?.groundNormal ?? (normalAt ? normalAt(projOut.position[0], projOut.position[2]) : undefined)
       const shadowYaw = caster?.yaw ?? projOut.yaw
       const rot: number | readonly [number, number, number, number] = slopeNormal
-        ? normalTiltQuaternion(slopeNormal, shadowYaw)
+        ? normalTiltQuaternion(slopeNormal, shadowYaw, quatScratch)
         : shadowYaw
       let nux = 0, nuy = 1, nuz = 0
       if (slopeNormal) {
@@ -314,7 +315,7 @@ export function createShadowBatch(options: ShadowBatchOptions = {}): ShadowBatch
       posScratch[1] = (heightAt && caster?.groundY === undefined ? heightAt(posScratch[0], posScratch[2]) : groundY) + bias
       const slopeNormal = normalAt ? normalAt(posScratch[0], posScratch[2]) : undefined
       const rot = slopeNormal && (caster?.rotation === undefined || typeof caster.rotation === 'number')
-        ? normalTiltQuaternion(slopeNormal, caster?.rotation ?? 0)
+        ? normalTiltQuaternion(slopeNormal, caster?.rotation ?? 0, quatScratch)
         : (caster?.rotation ?? 0)
 
       const s = caster?.scale

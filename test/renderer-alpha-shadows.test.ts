@@ -9,6 +9,9 @@ import {
 import { createAlphaSorter } from '../packages/ridgetop/framework/geometry.ts'
 import { INSTANCE_SIZE } from '../packages/ridgetop/framework/instances.ts'
 import { packLighting } from '../packages/ridgetop/framework/low-poly.ts'
+import {
+  createFramePreparer, createLightingState, GPU_LIGHT_FLOATS, LIGHT_FLOATS, prepareLighting, SHADOW_MAP_SIZE
+} from '../packages/ridgetop/framework/renderer.ts'
 import { canvasMeshes } from '../packages/ridgetop/framework/mesh-canvas.ts'
 import { glMeshes } from '../packages/ridgetop/framework/mesh-gl.ts'
 import { gpuMeshes } from '../packages/ridgetop/framework/mesh-gpu.ts'
@@ -131,6 +134,7 @@ function createMockWebGL2() {
     SRC_ALPHA: 11,
     ONE_MINUS_SRC_ALPHA: 12,
     ONE: 13,
+    ZERO: 0,
     ARRAY_BUFFER: 14,
     STATIC_DRAW: 15,
     DYNAMIC_DRAW: 16,
@@ -227,6 +231,7 @@ function createMockWebGL2() {
     clearColor() {},
     clear() {},
     blendFunc() {},
+    blendFuncSeparate() {},
     createVertexArray: () => ({ id: Symbol('vao') }),
     deleteVertexArray() {},
     bindVertexArray(vao: object | null) { boundVao = vao },
@@ -856,10 +861,10 @@ test('Tier 2 GPU directional shadow pass works with parity on WebGPU and WebGL 2
   assert.equal(shadowPipe.depthStencil.depthBias, 2)
   assert.equal(shadowPipe.depthStencil.depthBiasSlopeScale, 2)
   assert.ok(gpuMock.samplers.some(s => s.compare === 'less'), 'WebGPU created comparison shadow sampler')
-  assert.ok(gpuMock.textures.some(tex => tex.width === 1024 && tex.height === 1024 && tex.format === 'depth24plus'), 'WebGPU allocated 1024x1024 shadow depth texture')
+  assert.ok(gpuMock.textures.some(tex => tex.width === SHADOW_MAP_SIZE && tex.height === SHADOW_MAP_SIZE && tex.format === 'depth24plus'), `WebGPU allocated ${SHADOW_MAP_SIZE}x${SHADOW_MAP_SIZE} shadow depth texture`)
 
-  const glShadowTex = glMock.shadowTextures.find(tex => tex.width === 1024 && tex.height === 1024)
-  assert.ok(glShadowTex, 'WebGL 2 allocated 1024x1024 shadow depth texture')
+  const glShadowTex = glMock.shadowTextures.find(tex => tex.width === SHADOW_MAP_SIZE && tex.height === SHADOW_MAP_SIZE)
+  assert.ok(glShadowTex, `WebGL 2 allocated ${SHADOW_MAP_SIZE}x${SHADOW_MAP_SIZE} shadow depth texture`)
   assert.equal(glShadowTex.internalFormat, glMock.gl.DEPTH_COMPONENT24)
   assert.equal(glShadowTex.params[glMock.gl.TEXTURE_COMPARE_MODE], glMock.gl.COMPARE_REF_TO_TEXTURE)
   assert.equal(glShadowTex.params[glMock.gl.TEXTURE_COMPARE_FUNC], glMock.gl.LEQUAL)
@@ -910,7 +915,7 @@ test('Tier 2 GPU directional shadow pass works with parity on WebGPU and WebGL 2
   assert.equal(gpuMock.draws.length, 2, 'WebGPU main pass drew inCaster + alphaBatch only')
 
   assert.equal(glMock.shadowPasses.length, 1, 'WebGL 2 ran 1 shadow pass on frame 1')
-  assert.deepEqual(glMock.shadowPasses[0].viewport, [0, 0, 1024, 1024])
+  assert.deepEqual(glMock.shadowPasses[0].viewport, [0, 0, SHADOW_MAP_SIZE, SHADOW_MAP_SIZE])
   assert.deepEqual(glMock.shadowPasses[0].polygonOffset, [2, 2])
   assert.deepEqual(Array.from(glMock.shadowPasses[0].lightMatrix!), Array.from(expectedLightMatrix1))
   assert.equal(glMock.shadowPasses[0].draws.length, 2, 'WebGL 2 shadow pass drew inCaster + offscreenCaster only')
@@ -981,4 +986,125 @@ test('Canvas 2D skips GPU shadows cleanly and dead createRenderer is retired whi
   const stats = renderer.render(cam, [b])
   assert.ok(stats.drawCalls > 0)
   renderer.dispose()
+})
+
+test('shadow frustum texel-snaps sub-texel center motion and respects custom resolution', () => {
+  assert.equal(SHADOW_MAP_SIZE, 2048)
+
+  const projectXY = (m: Matrix, x: number, y: number, z: number): [number, number] => [
+    m[0] * x + m[4] * y + m[8] * z + m[12],
+    m[1] * x + m[5] * y + m[9] * z + m[13]
+  ]
+
+  // Default 2048 resolution with extent=24 => texel size = 48 / 2048 = 0.0234375 world units.
+  const base = prepareLighting({
+    direction: [-0.4, 0.85, 0.3],
+    shadows: { enabled: true, center: [0, 0, 0], extent: 24 }
+  })
+  assert.equal(base.shadowResolution, SHADOW_MAP_SIZE)
+
+  // Move shadowCenter by well under half a texel => light-space XY projections stay bit-stable (zero shimmer).
+  const subTexel = prepareLighting({
+    direction: [-0.4, 0.85, 0.3],
+    shadows: { enabled: true, center: [0.002, 0, -0.001], extent: 24 }
+  })
+  const p0 = projectXY(base.lightMatrix, 3.5, 1.2, -4.7)
+  const p1 = projectXY(subTexel.lightMatrix, 3.5, 1.2, -4.7)
+  assert.ok(Math.abs(p0[0] - p1[0]) < 1e-6, `Expected sub-texel X stability, got ${p0[0]} vs ${p1[0]}`)
+  assert.ok(Math.abs(p0[1] - p1[1]) < 1e-6, `Expected sub-texel Y stability, got ${p0[1]} vs ${p1[1]}`)
+
+  // Custom lower resolution (512) has 4x coarser texels (48 / 512 = 0.09375) and clamps out-of-range values.
+  const lowRes = prepareLighting({
+    direction: [0, 1, 0],
+    shadows: { enabled: true, center: [0.02, 0, 0.02], extent: 24, resolution: 512 }
+  })
+  assert.equal(lowRes.shadowResolution, 512)
+  assert.equal(lowRes.views.shadowParams[3], 512)
+  const lowResOrigin = prepareLighting({
+    direction: [0, 1, 0],
+    shadows: { enabled: true, center: [0, 0, 0], extent: 24, resolution: 512 }
+  })
+  const q0 = projectXY(lowResOrigin.lightMatrix, 2, 0, -3)
+  const q1 = projectXY(lowRes.lightMatrix, 2, 0, -3)
+  assert.ok(Math.abs(q0[0] - q1[0]) < 1e-6 && Math.abs(q0[1] - q1[1]) < 1e-6)
+
+  // Moving by exactly 1 texel along light X shifts NDC X by exactly 2 / resolution.
+  const texel = (24 * 2) / 512
+  const oneTexel = prepareLighting({
+    direction: [0, 1, 0],
+    shadows: { enabled: true, center: [texel, 0, 0], extent: 24, resolution: 512 }
+  })
+  const q2 = projectXY(oneTexel.lightMatrix, 2, 0, -3)
+  assert.ok(Math.abs(Math.abs(q2[0] - q0[0]) - 2 / 512) < 1e-5)
+
+  // computeShadowMatrix(packed) matches PreparedLighting.lightMatrix for custom resolution.
+  assert.deepEqual(Array.from(computeShadowMatrix(lowRes.packed)), Array.from(lowRes.lightMatrix))
+})
+
+test('PreparedLighting exposes shared specular, filmic, and shadow normal-bias slots inside LIGHT_FLOATS = 72', () => {
+  assert.equal(LIGHT_FLOATS, 72)
+  assert.equal(GPU_LIGHT_FLOATS, 88)
+
+  const state = createLightingState()
+  assert.equal(state.packed.length, 72)
+  assert.equal(state.gpuUniforms.length, 88)
+  assert.ok(Math.abs(state.specularStrength - 0.14) < 1e-6)
+  assert.equal(state.specularPower, 32)
+  assert.ok(Math.abs(state.filmicThreshold - 0.85) < 1e-6)
+  assert.equal(state.shadowResolution, SHADOW_MAP_SIZE)
+  assert.equal(state.shadowNormalBias, 0)
+
+  // Verify packed slots in views.fogExtra[1..3]
+  assert.ok(Math.abs(state.views.fogExtra[1] - 0.14) < 1e-6)
+  assert.equal(state.views.fogExtra[2], 32)
+  assert.ok(Math.abs(state.views.fogExtra[3] - 0.85) < 1e-6)
+
+  // Enable shadows and override shared params
+  state.update({
+    specularStrength: 0.35,
+    specularPower: 64,
+    filmicThreshold: 0.78,
+    shadows: { enabled: true, resolution: 1024, normalBias: 2.25, color: [0.15, 0.2, 0.35] }
+  })
+  assert.ok(Math.abs(state.specularStrength - 0.35) < 1e-6)
+  assert.equal(state.specularPower, 64)
+  assert.ok(Math.abs(state.filmicThreshold - 0.78) < 1e-6)
+  assert.equal(state.shadowResolution, 1024)
+  assert.ok(Math.abs(state.shadowNormalBias - 2.25) < 1e-6)
+  assert.ok(Math.abs(state.views.shadowColor[3] - 2.25) < 1e-6)
+
+  // Partial update preserves shadowNormalBias, shadowResolution, shadowColor, and specular/filmic settings
+  state.update({ shadows: { center: [5, 0, -2] } })
+  assert.equal(state.shadowResolution, 1024)
+  assert.ok(Math.abs(state.shadowNormalBias - 2.25) < 1e-6)
+  assert.ok(Math.abs(state.shadowColor[0] - 0.15) < 1e-6)
+  assert.ok(Math.abs(state.specularStrength - 0.35) < 1e-6)
+  assert.equal(state.specularPower, 64)
+})
+
+test('instances reserves data[at + 7] for material/outline weight and createFramePreparer groups opaque batches by mesh', () => {
+  assert.equal(INSTANCE_SIZE, 16)
+  const b = instances(box, 4)
+  b.add([0, 0, 0])
+  assert.equal(b.data[7], 0)
+  b.add([1, 0, 0], [1, 1, 1], 0, [1, 1, 1], 0, undefined, 0.75)
+  assert.equal(b.data[INSTANCE_SIZE + 7], 0.75)
+  // After clear(), slot 7 resets to default 0 on reuse
+  b.clear()
+  b.add([0, 0, 0])
+  assert.equal(b.data[7], 0)
+
+  // Frame preparer reuses return object and groups interleaved opaque batches by mesh
+  const preparer = createFramePreparer()
+  const lighting = prepareLighting()
+  const cam = multiply(orthographic(20, 20, 0.5, 50), view([0, 0, 10], [0, 0, 0]))
+  const stats = { drawCalls: 0, triangles: 0, instances: 0, uploadBytes: 0, culledBatches: 0 }
+  const bA1 = instances(box, 1); bA1.add([-2, 0, 0])
+  const bB1 = instances(octahedron, 1); bB1.add([0, 0, 0])
+  const bA2 = instances(box, 1); bA2.add([2, 0, 0])
+  const bB2 = instances(octahedron, 1); bB2.add([4, 0, 0])
+  const frame1 = preparer.prepare(cam, [bA1, bB1, bA2, bB2], lighting, false, stats)
+  assert.deepEqual(frame1.visible.map(v => v.mesh), [box, box, octahedron, octahedron])
+  const frame2 = preparer.prepare(cam, [bA1, bB1, bA2, bB2], lighting, false, stats)
+  assert.strictEqual(frame1, frame2, 'createFramePreparer reuses PreparedFrame wrapper object')
 })

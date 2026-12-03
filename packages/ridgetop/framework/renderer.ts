@@ -8,7 +8,12 @@ import type {
 
 export const LIGHT_FLOATS = 72
 export const GPU_LIGHT_FLOATS = 88
-export const SHADOW_MAP_SIZE = 1024
+export const SHADOW_MAP_SIZE = 2048
+
+const DEFAULT_SPECULAR_STRENGTH = 0.14
+const DEFAULT_SPECULAR_POWER = 32
+const DEFAULT_FILMIC_THRESHOLD = 0.85
+const DEFAULT_SHADOW_NORMAL_BIAS = 1.5
 
 const OFF_SUN_DIR = 0
 const OFF_SUN_COLOR = 4
@@ -50,6 +55,9 @@ function resetDefaultLight(out: Float32Array<ArrayBuffer>) {
   out[OFF_SUN_COLOR + 1] = 1
   out[OFF_SUN_COLOR + 2] = 1
   out[OFF_SUN_COLOR + 3] = 0
+  out[OFF_FOG_EXTRA + 1] = DEFAULT_SPECULAR_STRENGTH
+  out[OFF_FOG_EXTRA + 2] = DEFAULT_SPECULAR_POWER
+  out[OFF_FOG_EXTRA + 3] = DEFAULT_FILMIC_THRESHOLD
 }
 
 export function packLighting(
@@ -145,11 +153,30 @@ export function packLighting(
       out[OFF_RIM + 2] = 1
     }
   }
+  if (options.specularStrength !== undefined) {
+    out[OFF_FOG_EXTRA + 1] = Number.isFinite(options.specularStrength)
+      ? Math.max(0, Math.min(1, options.specularStrength))
+      : DEFAULT_SPECULAR_STRENGTH
+  }
+  if (options.specularPower !== undefined) {
+    out[OFF_FOG_EXTRA + 2] = Number.isFinite(options.specularPower)
+      ? Math.max(2, Math.min(256, options.specularPower))
+      : DEFAULT_SPECULAR_POWER
+  }
+  if (options.filmicThreshold !== undefined) {
+    out[OFF_FOG_EXTRA + 3] = Number.isFinite(options.filmicThreshold)
+      ? Math.max(0, Math.min(1, options.filmicThreshold))
+      : DEFAULT_FILMIC_THRESHOLD
+  }
   if (options.shadows !== undefined) {
     const sh = options.shadows
     const hadShadow = out[OFF_SHADOW_PARAMS + 3] > 0.5
     const enabled = sh.enabled !== undefined ? (sh.enabled ? 1 : 0) : out[OFF_SHADOW_PARAMS]
     const prevExt = out[OFF_SHADOW_CENTER + 3] > 0 ? out[OFF_SHADOW_CENTER + 3] : 24
+    const prevRes = hadShadow && out[OFF_SHADOW_PARAMS + 3] >= 64 ? out[OFF_SHADOW_PARAMS + 3] : SHADOW_MAP_SIZE
+    const resolution = sh.resolution !== undefined && Number.isFinite(sh.resolution)
+      ? Math.max(128, Math.min(4096, Math.round(sh.resolution)))
+      : prevRes
     out[OFF_SHADOW_CENTER] = sh.center ? sh.center[0] : out[OFF_SHADOW_CENTER]
     out[OFF_SHADOW_CENTER + 1] = sh.center ? sh.center[1] : out[OFF_SHADOW_CENTER + 1]
     out[OFF_SHADOW_CENTER + 2] = sh.center ? sh.center[2] : out[OFF_SHADOW_CENTER + 2]
@@ -157,50 +184,87 @@ export function packLighting(
     out[OFF_SHADOW_PARAMS] = enabled
     out[OFF_SHADOW_PARAMS + 1] = sh.bias !== undefined && Number.isFinite(sh.bias) ? Math.max(0.0001, sh.bias) : (hadShadow ? out[OFF_SHADOW_PARAMS + 1] : 0.0028)
     out[OFF_SHADOW_PARAMS + 2] = sh.strength !== undefined && Number.isFinite(sh.strength) ? Math.max(0, Math.min(1, sh.strength)) : (hadShadow ? out[OFF_SHADOW_PARAMS + 2] : 0.46)
-    out[OFF_SHADOW_PARAMS + 3] = 1
+    out[OFF_SHADOW_PARAMS + 3] = resolution
     if (sh.color) {
       out[OFF_SHADOW_COLOR] = sh.color[0]
       out[OFF_SHADOW_COLOR + 1] = sh.color[1]
       out[OFF_SHADOW_COLOR + 2] = sh.color[2]
-      out[OFF_SHADOW_COLOR + 3] = 0
     } else if (!hadShadow) {
       out[OFF_SHADOW_COLOR] = 0.22
       out[OFF_SHADOW_COLOR + 1] = 0.28
       out[OFF_SHADOW_COLOR + 2] = 0.42
-      out[OFF_SHADOW_COLOR + 3] = 0
     }
+    out[OFF_SHADOW_COLOR + 3] = sh.normalBias !== undefined && Number.isFinite(sh.normalBias)
+      ? Math.max(0, Math.min(8, sh.normalBias))
+      : (hadShadow ? out[OFF_SHADOW_COLOR + 3] : DEFAULT_SHADOW_NORMAL_BIAS)
   }
   return out
 }
 
+const _shadowProj: Matrix = new Float32Array(16)
+const _shadowView: Matrix = new Float32Array(16)
+const _shadowEye: [number, number, number] = [0, 0, 0]
+const _shadowTarget: [number, number, number] = [0, 0, 0]
+const _shadowUpY: Vec3 = [0, 1, 0]
+const _shadowUpZ: Vec3 = [0, 0, 1]
+
 function buildShadowMatrix(
   lx: number, ly: number, lz: number,
   cx: number, cy: number, cz: number,
-  extent: number
+  extent: number,
+  resolution = SHADOW_MAP_SIZE,
+  out?: Matrix
 ): Matrix {
   const clampedY = Math.max(0.22, ly)
   const len = Math.hypot(lx, clampedY, lz) || 1
   const dx = lx / len, dy = clampedY / len, dz = lz / len
   const safeExtent = extent > 1 ? extent : 24
+  const safeRes = Number.isFinite(resolution) && resolution >= 64 ? Math.round(resolution) : SHADOW_MAP_SIZE
   const dist = safeExtent * 2.2
-  const eye: Vec3 = [cx + dx * dist, cy + dy * dist, cz + dz * dist]
-  const up: Vec3 = Math.abs(dy) > 0.96 ? [0, 0, 1] : [0, 1, 0]
-  return multiply(orthographic(safeExtent * 2, safeExtent * 2, 0.5, safeExtent * 4.6), view(eye, [cx, cy, cz], up))
+  const up = Math.abs(dy) > 0.96 ? _shadowUpZ : _shadowUpY
+
+  // Compute light-space right (x) and up (y) basis vectors to snap shadow center to texel increments.
+  let xx = up[1] * dz - up[2] * dy
+  let xy = up[2] * dx - up[0] * dz
+  let xz = up[0] * dy - up[1] * dx
+  const xLen = Math.hypot(xx, xy, xz) || 1
+  xx /= xLen; xy /= xLen; xz /= xLen
+  const yx = dy * xz - dz * xy
+  const yy = dz * xx - dx * xz
+  const yz = dx * xy - dy * xx
+
+  const texelSize = (safeExtent * 2) / safeRes
+  const lxCenter = cx * xx + cy * xy + cz * xz
+  const lyCenter = cx * yx + cy * yy + cz * yz
+  const dxSnap = Math.round(lxCenter / texelSize) * texelSize - lxCenter
+  const dySnap = Math.round(lyCenter / texelSize) * texelSize - lyCenter
+  const scx = cx + dxSnap * xx + dySnap * yx
+  const scy = cy + dxSnap * xy + dySnap * yy
+  const scz = cz + dxSnap * xz + dySnap * yz
+
+  _shadowTarget[0] = scx; _shadowTarget[1] = scy; _shadowTarget[2] = scz
+  _shadowEye[0] = scx + dx * dist; _shadowEye[1] = scy + dy * dist; _shadowEye[2] = scz + dz * dist
+  orthographic(safeExtent * 2, safeExtent * 2, 0.5, safeExtent * 4.6, _shadowProj)
+  view(_shadowEye, _shadowTarget, up, _shadowView)
+  return multiply(_shadowProj, _shadowView, out)
 }
 
 /** Build an orthographic directional sun view-projection matrix for shadow mapping. */
 export function computeShadowMatrix(light: Float32Array | PreparedLighting): Matrix {
   if (light instanceof Float32Array) {
+    const res = light[OFF_SHADOW_PARAMS + 3] >= 64 ? light[OFF_SHADOW_PARAMS + 3] : SHADOW_MAP_SIZE
     return buildShadowMatrix(
       light[OFF_SUN_DIR], light[OFF_SUN_DIR + 1], light[OFF_SUN_DIR + 2],
       light[OFF_SHADOW_CENTER] || 0, light[OFF_SHADOW_CENTER + 1] || 0, light[OFF_SHADOW_CENTER + 2] || 0,
-      light[OFF_SHADOW_CENTER + 3]
+      light[OFF_SHADOW_CENTER + 3],
+      res
     )
   }
   return buildShadowMatrix(
     light.sunDir[0], light.sunDir[1], light.sunDir[2],
     light.shadowCenter[0], light.shadowCenter[1], light.shadowCenter[2],
-    light.shadowExtent
+    light.shadowExtent,
+    light.shadowResolution
   )
 }
 
@@ -258,10 +322,15 @@ function createPreparedLightingFromBuffer(packed: Float32Array<ArrayBuffer>): Li
   let hasHemi = false
   let toonSteps = 0
   let rimStrength = 0
+  let specularStrength = DEFAULT_SPECULAR_STRENGTH
+  let specularPower = DEFAULT_SPECULAR_POWER
+  let filmicThreshold = DEFAULT_FILMIC_THRESHOLD
   let shadowsEnabled = false
   let shadowExtent = 24
   let shadowBias = 0.0028
   let shadowStrength = 0.46
+  let shadowResolution = SHADOW_MAP_SIZE
+  let shadowNormalBias = DEFAULT_SHADOW_NORMAL_BIAS
   let revision = 0
 
   function sync() {
@@ -278,6 +347,9 @@ function createPreparedLightingFromBuffer(packed: Float32Array<ArrayBuffer>): Li
     fogColor[2] = packed[OFF_FOG + 2]
     fogNear = packed[OFF_FOG + 3]
     invFogSpan = packed[OFF_FOG_EXTRA]
+    specularStrength = packed[OFF_FOG_EXTRA + 1]
+    specularPower = packed[OFF_FOG_EXTRA + 2] > 0 ? packed[OFF_FOG_EXTRA + 2] : DEFAULT_SPECULAR_POWER
+    filmicThreshold = packed[OFF_FOG_EXTRA + 3]
     for (let i = 0; i < 4; i++) {
       const pBase = OFF_POINT_POS + i * 4
       const cBase = OFF_POINT_COL + i * 4
@@ -310,16 +382,20 @@ function createPreparedLightingFromBuffer(packed: Float32Array<ArrayBuffer>): Li
     shadowsEnabled = packed[OFF_SHADOW_PARAMS] > 0.5
     shadowBias = packed[OFF_SHADOW_PARAMS + 1]
     shadowStrength = packed[OFF_SHADOW_PARAMS + 2]
+    shadowResolution = packed[OFF_SHADOW_PARAMS + 3] >= 64 ? packed[OFF_SHADOW_PARAMS + 3] : SHADOW_MAP_SIZE
     shadowColor[0] = packed[OFF_SHADOW_COLOR]
     shadowColor[1] = packed[OFF_SHADOW_COLOR + 1]
     shadowColor[2] = packed[OFF_SHADOW_COLOR + 2]
+    shadowNormalBias = packed[OFF_SHADOW_COLOR + 3]
 
     if (shadowsEnabled) {
-      lightMatrix.set(buildShadowMatrix(
+      buildShadowMatrix(
         sunDir[0], sunDir[1], sunDir[2],
         shadowCenter[0], shadowCenter[1], shadowCenter[2],
-        shadowExtent
-      ))
+        shadowExtent,
+        shadowResolution,
+        lightMatrix
+      )
       frustum(lightMatrix, lightPlanes)
     } else {
       lightMatrix.set(IDENTITY_MATRIX)
@@ -347,11 +423,16 @@ function createPreparedLightingFromBuffer(packed: Float32Array<ArrayBuffer>): Li
     get toonSteps() { return toonSteps },
     rimColor,
     get rimStrength() { return rimStrength },
+    get specularStrength() { return specularStrength },
+    get specularPower() { return specularPower },
+    get filmicThreshold() { return filmicThreshold },
     get shadowsEnabled() { return shadowsEnabled },
     shadowCenter,
     get shadowExtent() { return shadowExtent },
     get shadowBias() { return shadowBias },
     get shadowStrength() { return shadowStrength },
+    get shadowResolution() { return shadowResolution },
+    get shadowNormalBias() { return shadowNormalBias },
     shadowColor,
     lightMatrix,
     lightPlanes,
@@ -593,8 +674,15 @@ export function createFramePreparer(): FramePreparer {
   const alphaBatches: InstanceBatch[] = []
   const additiveBatches: InstanceBatch[] = []
   const shadowCasters: InstanceBatch[] = []
+  const meshBuckets = new Map<Mesh, InstanceBatch[]>()
+  const usedBuckets: InstanceBatch[][] = []
+  const bucketPool: InstanceBatch[][] = []
   const alphaSorter = createAlphaSorter(16)
   const planes = new Float32Array(24)
+  const result: { visible: readonly InstanceBatch[]; shadowCasters?: readonly InstanceBatch[] } = {
+    visible: selected,
+    shadowCasters: undefined
+  }
 
   return {
     prepare(matrix, batches, lighting, useShadows, stats) {
@@ -605,10 +693,16 @@ export function createFramePreparer(): FramePreparer {
       shadowCasters.length = 0
       stats.triangles = stats.instances = stats.uploadBytes = stats.culledBatches = 0
 
+      let lastOpaqueMesh: Mesh | null = null
+      let meshTransitions = 0
+
       for (const batch of batches) {
         if (visible(batch, planes)) {
-          if (batch.blend === 'opaque') selected.push(batch)
-          else if (batch.blend === 'alpha') alphaBatches.push(batch)
+          if (batch.blend === 'opaque') {
+            selected.push(batch)
+            if (lastOpaqueMesh !== null && batch.mesh !== lastOpaqueMesh) meshTransitions++
+            lastOpaqueMesh = batch.mesh
+          } else if (batch.blend === 'alpha') alphaBatches.push(batch)
           else additiveBatches.push(batch)
           stats.triangles += batch.mesh.vertexCount / 3 * batch.count
           stats.instances += batch.count
@@ -617,6 +711,31 @@ export function createFramePreparer(): FramePreparer {
           shadowCasters.push(batch)
         }
       }
+
+      // Group opaque batches by mesh to minimize VAO / vertex-buffer rebinds on GPU backends.
+      const opaqueCount = selected.length
+      if (opaqueCount > 2 && meshTransitions >= 2) {
+        usedBuckets.length = 0
+        for (let i = 0; i < opaqueCount; i++) {
+          const b = selected[i]
+          let bucket = meshBuckets.get(b.mesh)
+          if (!bucket) {
+            bucket = bucketPool.pop() ?? []
+            meshBuckets.set(b.mesh, bucket)
+            usedBuckets.push(bucket)
+          }
+          bucket.push(b)
+        }
+        let write = 0
+        for (let i = 0; i < usedBuckets.length; i++) {
+          const bucket = usedBuckets[i]
+          for (let j = 0; j < bucket.length; j++) selected[write++] = bucket[j]
+          bucket.length = 0
+          bucketPool.push(bucket)
+        }
+        meshBuckets.clear()
+      }
+
       if (alphaBatches.length > 1) {
         alphaSorter.sortBatches(matrix, alphaBatches, selected)
       } else if (alphaBatches.length === 1) {
@@ -624,7 +743,8 @@ export function createFramePreparer(): FramePreparer {
       }
       for (let i = 0; i < additiveBatches.length; i++) selected.push(additiveBatches[i])
       stats.drawCalls = selected.length
-      return { visible: selected, shadowCasters: useShadows ? shadowCasters : undefined }
+      result.shadowCasters = useShadows ? shadowCasters : undefined
+      return result
     }
   }
 }

@@ -171,7 +171,7 @@ export function createShader(options: ProceduralShaderOptions): ProceduralShader
   packed[8] = 0; packed[9] = 0; packed[10] = 5; packed[11] = 0
   packed[12] = 0; packed[13] = 0; packed[14] = -1; packed[15] = 0
 
-  const currentValues = new Map<string, ShaderUniformValue>()
+  const currentValues = new Map<string, number | number[]>()
   const compiledCache = new Map<ShaderTarget, CompiledShaderResult>()
   const id = nextShaderId++
   const label = options.label ?? `shader-${id}`
@@ -185,7 +185,18 @@ export function createShader(options: ProceduralShaderOptions): ProceduralShader
     if (info.floatOffset >= 0) {
       normalizeUniformValue(info, value, packed, info.floatOffset)
     }
-    currentValues.set(name, typeof value === 'number' ? value : [...value])
+    if (typeof value === 'number') {
+      currentValues.set(name, value)
+    } else {
+      const existing = currentValues.get(name)
+      if (Array.isArray(existing) && existing.length === value.length) {
+        for (let i = 0; i < value.length; i++) existing[i] = value[i]
+      } else {
+        const copy: number[] = []
+        for (let i = 0; i < value.length; i++) copy.push(value[i])
+        currentValues.set(name, copy)
+      }
+    }
     uniformRevision++
   }
 
@@ -245,29 +256,56 @@ export function createShader(options: ProceduralShaderOptions): ProceduralShader
   }
 }
 
-const glUniformLocationCache = new WeakMap<WebGLProgram, Map<string, WebGLUniformLocation | null>>()
+interface GlCustomUniformBinding {
+  readonly loc: WebGLUniformLocation
+  readonly type: 'float' | 'int' | 'vec2' | 'vec3' | 'vec4'
+  readonly floatOffset: number
+}
 
-function cachedUniformLocation(
+interface GlProgramUniformBindings {
+  readonly uRes: WebGLUniformLocation | null
+  readonly iRes: WebGLUniformLocation | null
+  readonly uTime: WebGLUniformLocation | null
+  readonly iTime: WebGLUniformLocation | null
+  readonly uSun: WebGLUniformLocation | null
+  readonly uCamPos: WebGLUniformLocation | null
+  readonly uCamDir: WebGLUniformLocation | null
+  readonly custom: readonly GlCustomUniformBinding[]
+}
+
+const glProgramBindingsCache = new WeakMap<WebGLProgram, GlProgramUniformBindings>()
+
+function getGlProgramBindings(
   gl: WebGL2RenderingContext,
   program: WebGLProgram,
-  name: string
-): WebGLUniformLocation | null {
-  let map = glUniformLocationCache.get(program)
-  if (!map) {
-    map = new Map()
-    glUniformLocationCache.set(program, map)
+  shader: ProceduralShader
+): GlProgramUniformBindings {
+  let bindings = glProgramBindingsCache.get(program)
+  if (!bindings) {
+    const custom: GlCustomUniformBinding[] = []
+    for (const info of shader.reflection.customUniforms) {
+      if (info.type === 'sampler2D' || info.floatOffset < 0) continue
+      const loc = gl.getUniformLocation(program, info.name)
+      if (loc) custom.push({ loc, type: info.type, floatOffset: info.floatOffset })
+    }
+    bindings = {
+      uRes: gl.getUniformLocation(program, 'uResolution'),
+      iRes: gl.getUniformLocation(program, 'iResolution'),
+      uTime: gl.getUniformLocation(program, 'uTime'),
+      iTime: gl.getUniformLocation(program, 'iTime'),
+      uSun: gl.getUniformLocation(program, 'uSunDir'),
+      uCamPos: gl.getUniformLocation(program, 'uCameraPos'),
+      uCamDir: gl.getUniformLocation(program, 'uCameraDir'),
+      custom
+    }
+    glProgramBindingsCache.set(program, bindings)
   }
-  let loc = map.get(name)
-  if (loc === undefined) {
-    loc = gl.getUniformLocation(program, name)
-    map.set(name, loc)
-  }
-  return loc
+  return bindings
 }
 
 /**
  * Upload a ProceduralShader's packed uniforms to a compiled WebGL 2 program.
- * Caches uniform locations per WebGLProgram to avoid per-frame driver lookups.
+ * Caches all uniform locations per WebGLProgram in a single struct to avoid per-frame driver/Map lookups.
  */
 export function applyGlShaderUniforms(
   gl: WebGL2RenderingContext,
@@ -281,34 +319,27 @@ export function applyGlShaderUniforms(
   cameraDir?: Vec3
 ): void {
   const packed = shader.packUniforms(width, height, timeSeconds, sunDir, cameraPos, cameraDir)
-  const uRes = cachedUniformLocation(gl, program, 'uResolution')
-  if (uRes) gl.uniform2f(uRes, width, height)
-  const iRes = cachedUniformLocation(gl, program, 'iResolution')
-  if (iRes) {
-    if (shader.reflection.iResolutionComponents === 2) gl.uniform2f(iRes, width, height)
-    else gl.uniform3f(iRes, width, height, 1)
+  const b = getGlProgramBindings(gl, program, shader)
+  if (b.uRes) gl.uniform2f(b.uRes, width, height)
+  if (b.iRes) {
+    if (shader.reflection.iResolutionComponents === 2) gl.uniform2f(b.iRes, width, height)
+    else gl.uniform3f(b.iRes, width, height, 1)
   }
-  const uTime = cachedUniformLocation(gl, program, 'uTime')
-  if (uTime) gl.uniform1f(uTime, timeSeconds)
-  const iTime = cachedUniformLocation(gl, program, 'iTime')
-  if (iTime) gl.uniform1f(iTime, timeSeconds)
-  const uSun = cachedUniformLocation(gl, program, 'uSunDir')
-  if (uSun) gl.uniform3f(uSun, packed[4], packed[5], packed[6])
-  const uCamPos = cachedUniformLocation(gl, program, 'uCameraPos')
-  if (uCamPos) gl.uniform3f(uCamPos, packed[8], packed[9], packed[10])
-  const uCamDir = cachedUniformLocation(gl, program, 'uCameraDir')
-  if (uCamDir) gl.uniform3f(uCamDir, packed[12], packed[13], packed[14])
+  if (b.uTime) gl.uniform1f(b.uTime, timeSeconds)
+  if (b.iTime) gl.uniform1f(b.iTime, timeSeconds)
+  if (b.uSun) gl.uniform3f(b.uSun, packed[4], packed[5], packed[6])
+  if (b.uCamPos) gl.uniform3f(b.uCamPos, packed[8], packed[9], packed[10])
+  if (b.uCamDir) gl.uniform3f(b.uCamDir, packed[12], packed[13], packed[14])
 
-  for (const info of shader.reflection.customUniforms) {
-    if (info.type === 'sampler2D' || info.floatOffset < 0) continue
-    const loc = cachedUniformLocation(gl, program, info.name)
-    if (!loc) continue
-    const off = info.floatOffset
-    if (info.type === 'float') gl.uniform1f(loc, packed[off])
-    else if (info.type === 'int') gl.uniform1i(loc, Math.round(packed[off]))
-    else if (info.type === 'vec2') gl.uniform2f(loc, packed[off], packed[off + 1])
-    else if (info.type === 'vec3') gl.uniform3f(loc, packed[off], packed[off + 1], packed[off + 2])
-    else if (info.type === 'vec4') gl.uniform4f(loc, packed[off], packed[off + 1], packed[off + 2], packed[off + 3])
+  const custom = b.custom
+  for (let i = 0; i < custom.length; i++) {
+    const c = custom[i]
+    const off = c.floatOffset
+    if (c.type === 'float') gl.uniform1f(c.loc, packed[off])
+    else if (c.type === 'int') gl.uniform1i(c.loc, Math.round(packed[off]))
+    else if (c.type === 'vec2') gl.uniform2f(c.loc, packed[off], packed[off + 1])
+    else if (c.type === 'vec3') gl.uniform3f(c.loc, packed[off], packed[off + 1], packed[off + 2])
+    else if (c.type === 'vec4') gl.uniform4f(c.loc, packed[off], packed[off + 1], packed[off + 2], packed[off + 3])
   }
 }
 

@@ -33,6 +33,10 @@ export interface ShadowMapOptions {
   readonly strength?: number
   /** Stylized RGB shadow tint blended into shadowed areas (cool blue-violet looks handcrafted vs flat black). */
   readonly color?: Vec3
+  /** Shadow map width/height in texels (`128–4096`). Default `2048`. */
+  readonly resolution?: number
+  /** World-space normal-offset bias in shadow texels (`0–8`) to reduce grazing-slope acne without peter-panning. Default `1.5`. */
+  readonly normalBias?: number
 }
 
 export interface LightingOptions {
@@ -53,6 +57,12 @@ export interface LightingOptions {
   readonly rimStrength?: number
   /** Optional cel/toon diffuse banding steps (`>= 2` quantizes sun shading; `0` disables). */
   readonly toonSteps?: number
+  /** Stylized Blinn-Phong sun specular intensity (`0–1`, disabled in toon/unlit modes). Default `0.14`. */
+  readonly specularStrength?: number
+  /** Specular highlight sharpness exponent (`2–256`). Default `32`. */
+  readonly specularPower?: number
+  /** Soft-shoulder filmic highlight rolloff threshold (`0–1`; identity below threshold, smooth compression above; `0` or `1` disables). Default `0.85`. */
+  readonly filmicThreshold?: number
   /** Optional GPU directional shadow map configuration (WebGPU & WebGL 2). */
   readonly shadows?: ShadowMapOptions
 }
@@ -97,8 +107,8 @@ export interface InstanceBatch {
   readonly meta?: BatchMeta
   /** Reset the batch while retaining allocated capacity. */
   clear(): void
-  /** Scale components must be positive. Yaw is in radians around the Y axis. Fourth color component sets opacity for alpha/additive batches. */
-  add(position?: Vec3, scale?: Vec3, rotation?: number | Quaternion, color?: Vec3 | Color, unlit?: number, tag?: InstanceTag): void
+  /** Scale components must be positive. Yaw is in radians around the Y axis. Fourth color component sets opacity for alpha/additive batches. `material` reserves per-instance slot `data[at + 7]` (default `0`). */
+  add(position?: Vec3, scale?: Vec3, rotation?: number | Quaternion, color?: Vec3 | Color, unlit?: number, tag?: InstanceTag, material?: number): void
 }
 
 export interface RenderStats {
@@ -249,11 +259,16 @@ export interface PreparedLighting {
   readonly toonSteps: number
   readonly rimColor: readonly [number, number, number]
   readonly rimStrength: number
+  readonly specularStrength: number
+  readonly specularPower: number
+  readonly filmicThreshold: number
   readonly shadowsEnabled: boolean
   readonly shadowCenter: readonly [number, number, number]
   readonly shadowExtent: number
   readonly shadowBias: number
   readonly shadowStrength: number
+  readonly shadowResolution: number
+  readonly shadowNormalBias: number
   readonly shadowColor: readonly [number, number, number]
   readonly lightMatrix: Matrix
   readonly lightPlanes: Float32Array<ArrayBuffer>
@@ -282,6 +297,8 @@ export interface MeshBackend {
   gpuInfo?: string
   lost?: Promise<unknown>
   maxDimension: number
+  /** Opt-in flag for non-GPU backends (such as Canvas 2D) that consume `shadowCasters`. */
+  readonly supportsShadows?: boolean
   draw(
     matrix: Matrix,
     clear: Color,
