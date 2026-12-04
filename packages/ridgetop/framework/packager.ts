@@ -126,6 +126,9 @@ export interface ResolvedGameAssets {
   icon: { batches: readonly InstanceBatch[]; span: number; centerY: number; background: string; accent: string }
   models: Record<string, readonly InstanceBatch[]>
   audio: Record<string, { notes: readonly (readonly [number, number, number, number?])[]; waveform?: 'sine' | 'triangle' | 'square' | 'sawtooth' }>
+  textures?: Readonly<Record<string, Uint8Array>>
+  shaders?: Readonly<Record<string, string>>
+  fonts?: Readonly<Record<string, Uint8Array>>
   gameData: Record<string, unknown>
   /** Optional project-supplied GDScript source written to Godot `scripts/main.gd` instead of the generic host. */
   mainScript?: string
@@ -356,10 +359,8 @@ async function resolveProjectAssets(projectDir: string, config: RidgetopProjectC
       const mod = await import(pathToFileURL(modPath).href)
       if (typeof mod.resolvePackageAssets === 'function') {
         const resolved: ResolvedGameAssets = await mod.resolvePackageAssets({ projectDir })
-        if (!resolved.mainScript && config.godotMain) {
-          return { ...resolved, mainScript: await resolveGodotMainScript(projectDir, config) }
-        }
-        return resolved
+        const mainScript = resolved.mainScript ?? await resolveGodotMainScript(projectDir, config)
+        return mainScript ? { ...resolved, mainScript } : resolved
       }
       throw new Error(`Expected resolvePackageAssets() export in ${config.assetsModule}`)
     } catch (error) {
@@ -895,6 +896,9 @@ export async function packageGame(options: PackageGameOptions): Promise<PackageR
         slug: resolvedSlug,
         models: assets.models,
         audio: assets.audio,
+        textures: assets.textures,
+        shaders: assets.shaders,
+        fonts: assets.fonts,
         gameData: assets.gameData,
         mainScript: assets.mainScript,
         iconPng

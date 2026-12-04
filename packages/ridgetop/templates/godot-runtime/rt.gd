@@ -5,6 +5,7 @@ extends RefCounted
 # array higher-order methods, dict/array spread, and singleton ES module loading).
 
 static var _modules: Dictionary = {}
+static var _regex_cache: Dictionary = {}
 
 static func mod(res_path: String) -> Object:
 	if _modules.has(res_path):
@@ -18,7 +19,15 @@ static func mod(res_path: String) -> Object:
 	return instance
 
 static func clear_modules() -> void:
+	for inst in _modules.values():
+		if inst is Object:
+			var obj := inst as Object
+			for prop in obj.get_property_list():
+				var usage := int(prop.get("usage", 0))
+				if (usage & PROPERTY_USAGE_SCRIPT_VARIABLE) != 0:
+					obj.set(str(prop.get("name", "")), null)
 	_modules.clear()
+	_regex_cache.clear()
 
 static func truthy(v: Variant) -> bool:
 	if v == null:
@@ -80,6 +89,100 @@ static func eq(a: Variant, b: Variant) -> bool:
 		return is_same(a, b)
 	return a == b
 
+static func object_is(a: Variant, b: Variant) -> bool:
+	var ta := typeof(a)
+	var tb := typeof(b)
+	if (ta == TYPE_INT or ta == TYPE_FLOAT) and (tb == TYPE_INT or tb == TYPE_FLOAT):
+		var fa := float(a)
+		var fb := float(b)
+		if is_nan(fa) and is_nan(fb):
+			return true
+		if fa == 0.0 and fb == 0.0:
+			return (1.0 / fa) == (1.0 / fb)
+		return fa == fb
+	return eq(a, b)
+
+static func parse_float(v: Variant) -> float:
+	if v == null:
+		return NAN
+	if typeof(v) == TYPE_INT or typeof(v) == TYPE_FLOAT:
+		return float(v)
+	var s := js_str(v).strip_edges()
+	if s.is_empty():
+		return NAN
+	if s == "Infinity" or s == "+Infinity":
+		return INF
+	if s == "-Infinity":
+		return -INF
+	var end := 0
+	var has_digit := false
+	var has_dot := false
+	var has_exp := false
+	for i in range(s.length()):
+		var c := s.unicode_at(i)
+		if (c == 43 or c == 45) and (i == 0 or s.unicode_at(i - 1) == 101 or s.unicode_at(i - 1) == 69):
+			end = i + 1
+		elif c >= 48 and c <= 57:
+			has_digit = true
+			end = i + 1
+		elif c == 46 and not has_dot and not has_exp:
+			has_dot = true
+			end = i + 1
+		elif (c == 101 or c == 69) and has_digit and not has_exp:
+			has_exp = true
+			end = i + 1
+		else:
+			break
+	if not has_digit or end == 0:
+		return NAN
+	var prefix := s.substr(0, end)
+	return float(prefix) if prefix.is_valid_float() else NAN
+
+static func parse_int(v: Variant, radix_val: Variant = 10) -> Variant:
+	if v == null:
+		return NAN
+	var s := js_str(v).strip_edges()
+	if s.is_empty():
+		return NAN
+	var sign_mul := 1
+	if s.begins_with("-"):
+		sign_mul = -1
+		s = s.substr(1)
+	elif s.begins_with("+"):
+		s = s.substr(1)
+	var r := 0 if radix_val == null else int(num(radix_val))
+	if r == 0:
+		if s.begins_with("0x") or s.begins_with("0X"):
+			r = 16
+			s = s.substr(2)
+		else:
+			r = 10
+	elif r == 16 and (s.begins_with("0x") or s.begins_with("0X")):
+		s = s.substr(2)
+	if r < 2 or r > 36:
+		return NAN
+	var acc := 0.0
+	var count := 0
+	for i in range(s.length()):
+		var c := s.unicode_at(i)
+		var d := -1
+		if c >= 48 and c <= 57:
+			d = c - 48
+		elif c >= 65 and c <= 90:
+			d = c - 65 + 10
+		elif c >= 97 and c <= 122:
+			d = c - 97 + 10
+		if d < 0 or d >= r:
+			break
+		acc = acc * float(r) + float(d)
+		count += 1
+	if count == 0:
+		return NAN
+	var res := acc * float(sign_mul)
+	if res >= -9007199254740991.0 and res <= 9007199254740991.0:
+		return int(res)
+	return res
+
 static func rem(a: Variant, b: Variant) -> float:
 	return fmod(num(a), num(b))
 
@@ -140,6 +243,27 @@ static func i32(v: Variant) -> int:
 
 static func imul(a: Variant, b: Variant) -> int:
 	return i32(i32(a) * i32(b))
+
+static func neg(v: Variant) -> float:
+	return -num(v)
+
+static func num_to_radix(v: Variant, radix_val: Variant = 10) -> String:
+	var r := 10 if radix_val == null else int(num(radix_val))
+	var f := num(v)
+	if r == 10 or not is_finite(f):
+		return js_str(f)
+	var base := clampi(r, 2, 36)
+	var is_neg := f < 0.0
+	var rem_val: float = floorf(absf(f))
+	if rem_val < 1.0:
+		return "0"
+	const DIGITS := "0123456789abcdefghijklmnopqrstuvwxyz"
+	var out := ""
+	while rem_val >= 1.0:
+		var d := int(fmod(rem_val, float(base)))
+		out = DIGITS.substr(d, 1) + out
+		rem_val = floorf((rem_val - float(d)) / float(base))
+	return ("-" + out) if is_neg else out
 
 static func max_two(a: Variant, b: Variant) -> float:
 	var fa := num(a)
@@ -261,7 +385,20 @@ static func has_prop(obj: Variant, key: Variant) -> bool:
 		if typeof(key) == TYPE_INT or typeof(key) == TYPE_FLOAT or (key is String and (key as String).is_valid_int()):
 			var idx := int(key)
 			return idx >= 0 and idx < (obj as Array).size()
+	if obj is Object:
+		if key is String:
+			var ks := key as String
+			return (ks in obj) or (obj as Object).has_method(ks)
 	return false
+
+static func _col_key(key: Variant) -> Variant:
+	if typeof(key) == TYPE_FLOAT:
+		var f := float(key)
+		if f == 0.0:
+			return 0
+		if is_finite(f) and floor(f) == f and absf(f) < 9007199254740992.0:
+			return int(f)
+	return key
 
 static func get_prop(obj: Variant, key: Variant) -> Variant:
 	if obj == null:
@@ -274,15 +411,15 @@ static func get_prop(obj: Variant, key: Variant) -> Variant:
 			if sk == "size":
 				return store.size()
 			if sk == "get":
-				return func(k): return store.get(k, null)
+				return func(k): return store.get(_col_key(k), null)
 			if sk == "set":
 				return func(k, val):
-					store[k] = val
+					store[_col_key(k)] = val
 					return d
 			if sk == "has":
-				return func(k): return store.has(k)
+				return func(k): return store.has(_col_key(k))
 			if sk == "delete":
-				return func(k): return store.erase(k)
+				return func(k): return store.erase(_col_key(k))
 			if sk == "clear":
 				return func(): store.clear()
 			if sk == "keys":
@@ -298,16 +435,33 @@ static func get_prop(obj: Variant, key: Variant) -> Variant:
 				return store.size()
 			if sk == "add":
 				return func(val):
-					store[val] = true
+					store[_col_key(val)] = true
 					return d
 			if sk == "has":
-				return func(val): return store.has(val)
+				return func(val): return store.has(_col_key(val))
 			if sk == "delete":
-				return func(val): return store.erase(val)
+				return func(val): return store.erase(_col_key(val))
 			if sk == "clear":
 				return func(): store.clear()
 			if sk == "values":
 				return func(): return store.keys()
+		if d.has("__is_regex") and key is String:
+			var rkey := key as String
+			if rkey == "test":
+				return func(s_val):
+					var re := d["__re"] as RegEx
+					return re != null and re.search(js_str(s_val)) != null
+			if rkey == "exec":
+				return func(s_val):
+					var re := d["__re"] as RegEx
+					if re == null:
+						return null
+					var m := re.search(js_str(s_val))
+					return null if m == null else Array(m.strings)
+			if rkey == "source":
+				return d["__source"]
+			if rkey == "flags":
+				return d["__flags"]
 		var v: Variant = null
 		if d.has(key):
 			v = d[key]
@@ -322,11 +476,46 @@ static func get_prop(obj: Variant, key: Variant) -> Variant:
 			var arr := obj as Array
 			return arr[idx] if idx >= 0 and idx < arr.size() else null
 		return null
+	if typeof(obj) == TYPE_INT or typeof(obj) == TYPE_FLOAT:
+		if key is String and (key as String) == "toString":
+			return func(radix_val = 10): return num_to_radix(obj, radix_val)
+		return null
+	if typeof(obj) == TYPE_BOOL:
+		if key is String and (key as String) == "toString":
+			return func(): return "true" if (obj as bool) else "false"
+		return null
 	if obj is String:
+		if key is String:
+			var sk_str := key as String
+			if sk_str == "toString":
+				return func(): return obj as String
+			if sk_str == "localeCompare":
+				return func(other_val = ""):
+					var sa := obj as String
+					var sb := js_str(other_val)
+					return -1 if sa < sb else (1 if sa > sb else 0)
 		if typeof(key) == TYPE_INT or typeof(key) == TYPE_FLOAT or (key is String and (key as String).is_valid_int()):
 			var idx := int(key)
 			var s := obj as String
 			return s.substr(idx, 1) if idx >= 0 and idx < s.length() else null
+		return null
+	if obj is Vector2:
+		var v2 := obj as Vector2
+		var k2 := str(key)
+		if k2 == "x" or k2 == "width" or k2 == "0":
+			return v2.x
+		if k2 == "y" or k2 == "height" or k2 == "1":
+			return v2.y
+		return null
+	if obj is Vector3:
+		var v3 := obj as Vector3
+		var k3 := str(key)
+		if k3 == "x" or k3 == "0":
+			return v3.x
+		if k3 == "y" or k3 == "1":
+			return v3.y
+		if k3 == "z" or k3 == "2":
+			return v3.z
 		return null
 	if obj is Object:
 		var s := str(key)
@@ -418,6 +607,8 @@ static func _call_cb(cb: Callable, item: Variant, index: int, arr: Array) -> Var
 	return cb.call(item, index, arr)
 
 static func map(target: Variant, cb: Callable) -> Variant:
+	if target == null:
+		return null
 	if target is Dictionary and (target as Dictionary).has("map"):
 		return invoke((target as Dictionary)["map"], [cb])
 	var arr := target as Array
@@ -427,6 +618,8 @@ static func map(target: Variant, cb: Callable) -> Variant:
 	return out
 
 static func filter(target: Variant, cb: Callable) -> Variant:
+	if target == null:
+		return null
 	if target is Dictionary and (target as Dictionary).has("filter"):
 		return invoke((target as Dictionary)["filter"], [cb])
 	var arr := target as Array
@@ -437,6 +630,8 @@ static func filter(target: Variant, cb: Callable) -> Variant:
 	return out
 
 static func some(target: Variant, cb: Callable) -> Variant:
+	if target == null:
+		return null
 	if target is Dictionary and (target as Dictionary).has("some"):
 		return invoke((target as Dictionary)["some"], [cb])
 	var arr := target as Array
@@ -446,6 +641,8 @@ static func some(target: Variant, cb: Callable) -> Variant:
 	return false
 
 static func every(target: Variant, cb: Callable) -> Variant:
+	if target == null:
+		return null
 	if target is Dictionary and (target as Dictionary).has("every"):
 		return invoke((target as Dictionary)["every"], [cb])
 	var arr := target as Array
@@ -455,6 +652,8 @@ static func every(target: Variant, cb: Callable) -> Variant:
 	return true
 
 static func find(target: Variant, cb: Callable) -> Variant:
+	if target == null:
+		return null
 	if target is Dictionary and (target as Dictionary).has("find"):
 		return invoke((target as Dictionary)["find"], [cb])
 	var arr := target as Array
@@ -464,6 +663,8 @@ static func find(target: Variant, cb: Callable) -> Variant:
 	return null
 
 static func find_index(target: Variant, cb: Callable) -> Variant:
+	if target == null:
+		return null
 	if target is Dictionary and (target as Dictionary).has("findIndex"):
 		return invoke((target as Dictionary)["findIndex"], [cb])
 	var arr := target as Array
@@ -473,6 +674,8 @@ static func find_index(target: Variant, cb: Callable) -> Variant:
 	return -1
 
 static func for_each(target: Variant, cb: Callable) -> void:
+	if target == null:
+		return
 	if target is Dictionary:
 		var d := target as Dictionary
 		if d.has("__is_map"):
@@ -509,6 +712,8 @@ static func for_each(target: Variant, cb: Callable) -> void:
 		_call_cb(cb, arr[i], i, arr)
 
 static func reduce(target: Variant, cb: Callable, has_init: bool, init: Variant = null) -> Variant:
+	if target == null:
+		return null
 	if target is Dictionary and (target as Dictionary).has("reduce"):
 		return invoke((target as Dictionary)["reduce"], [cb, init] if has_init else [cb])
 	var arr := target as Array
@@ -531,6 +736,8 @@ static func reduce(target: Variant, cb: Callable, has_init: bool, init: Variant 
 	return acc
 
 static func slice(arr: Variant, start: Variant = 0, end_idx: Variant = null) -> Variant:
+	if arr == null:
+		return null
 	if arr is Dictionary and (arr as Dictionary).has("slice"):
 		return invoke((arr as Dictionary)["slice"], [start, end_idx] if end_idx != null else [start])
 	var s_raw := 0 if start == null else int(num(start))
@@ -673,6 +880,22 @@ static func str_split(raw_s: Variant, sep: Variant = null) -> Variant:
 	var s := js_str(raw_s)
 	if sep == null:
 		return [s]
+	if sep is Dictionary and (sep as Dictionary).has("__is_regex"):
+		var rd := sep as Dictionary
+		var re := rd["__re"] as RegEx
+		if re == null:
+			return [s]
+		var out_re: Array = []
+		var prev := 0
+		for m in re.search_all(s):
+			var st := m.get_start()
+			var en := m.get_end()
+			if en == st and st == prev:
+				continue
+			out_re.append(s.substr(prev, st - prev))
+			prev = en
+		out_re.append(s.substr(prev))
+		return out_re
 	var d := js_str(sep)
 	if d == "":
 		var chars: Array = []
@@ -715,17 +938,248 @@ static func assign(target: Dictionary, sources: Array) -> Dictionary:
 				target[k] = src[k]
 	return target
 
-static func obj_entries(d: Dictionary) -> Array:
+static func obj_keys(target: Variant) -> Array:
+	if target is Dictionary:
+		var out: Array = []
+		for k in (target as Dictionary).keys():
+			out.append(js_str(k))
+		return out
+	if target is Array:
+		var out: Array = []
+		for i in range((target as Array).size()):
+			out.append(str(i))
+		return out
+	return []
+
+static func obj_values(target: Variant) -> Array:
+	if target is Dictionary:
+		return (target as Dictionary).values()
+	if target is Array:
+		return (target as Array).duplicate()
+	return []
+
+static func obj_entries(target: Variant) -> Array:
 	var out: Array = []
-	for k in d.keys():
-		out.append([k, d[k]])
+	if target is Dictionary:
+		var d := target as Dictionary
+		for k in d.keys():
+			out.append([k, d[k]])
+	elif target is Array:
+		var a := target as Array
+		for i in range(a.size()):
+			out.append([str(i), a[i]])
 	return out
 
-static func from_entries(pairs: Array) -> Dictionary:
+static func from_entries(pairs: Variant) -> Dictionary:
 	var out: Dictionary = {}
-	for p in pairs:
-		out[p[0]] = p[1]
+	for p in iter(pairs):
+		if p is Array and (p as Array).size() >= 2:
+			out[norm_key(p[0])] = p[1]
 	return out
+
+static func last_index_of(container: Variant, value: Variant, from_idx: Variant = null) -> Variant:
+	if container is Dictionary and (container as Dictionary).has("lastIndexOf"):
+		return invoke((container as Dictionary)["lastIndexOf"], [value, from_idx] if from_idx != null else [value])
+	if container is Array:
+		var arr := container as Array
+		var n := arr.size()
+		if n == 0:
+			return -1
+		var start := n - 1 if from_idx == null else mini(n - 1, arr.size() + int(num(from_idx)) if int(num(from_idx)) < 0 else int(num(from_idx)))
+		for i in range(start, -1, -1):
+			if eq(arr[i], value):
+				return i
+		return -1
+	if container is String:
+		var s := container as String
+		return s.rfind(js_str(value)) if from_idx == null else s.rfind(js_str(value), maxi(0, int(num(from_idx))))
+	return -1
+
+static func unshift_many(target: Variant, items: Array) -> Variant:
+	if target is Dictionary and (target as Dictionary).has("unshift"):
+		return invoke((target as Dictionary)["unshift"], items)
+	var arr := target as Array
+	for i in range(items.size() - 1, -1, -1):
+		arr.push_front(items[i])
+	return arr.size()
+
+static func concat_arr(target: Variant, args: Array) -> Variant:
+	if target is Dictionary and (target as Dictionary).has("concat"):
+		return invoke((target as Dictionary)["concat"], args)
+	var out: Array = (target as Array).duplicate() if target is Array else [target]
+	for item in args:
+		if item is Array:
+			out.append_array(item as Array)
+		else:
+			out.append(item)
+	return out
+
+static func flat_arr(target: Variant, depth_val: Variant = 1) -> Variant:
+	if target is Dictionary and (target as Dictionary).has("flat"):
+		return invoke((target as Dictionary)["flat"], [depth_val])
+	var depth := 1 if depth_val == null else int(num(depth_val))
+	var arr := target as Array
+	if depth <= 0:
+		return arr.duplicate()
+	var out: Array = []
+	for item in arr:
+		if item is Array:
+			out.append_array(flat_arr(item, depth - 1) as Array)
+		else:
+			out.append(item)
+	return out
+
+static func fill_arr(target: Variant, val: Variant = null, start: Variant = 0, end_idx: Variant = null) -> Variant:
+	if target is Object and (target as Object).has_method("fill"):
+		return (target as Object).call("fill", val)
+	if target is Dictionary and (target as Dictionary).has("fill"):
+		return invoke((target as Dictionary)["fill"], [val, start, end_idx])
+	var arr := target as Array
+	var n := arr.size()
+	var s_raw := 0 if start == null else int(num(start))
+	var s := clampi(n + s_raw if s_raw < 0 else s_raw, 0, n)
+	var e := n if end_idx == null else clampi(n + int(num(end_idx)) if int(num(end_idx)) < 0 else int(num(end_idx)), 0, n)
+	for i in range(s, e):
+		arr[i] = val
+	return arr
+
+static func str_pad_end(raw_s: Variant, target_len: Variant = 0, raw_pad: Variant = " ") -> Variant:
+	if raw_s is Dictionary and (raw_s as Dictionary).has("padEnd"):
+		return invoke((raw_s as Dictionary)["padEnd"], [target_len, raw_pad])
+	var s := js_str(raw_s)
+	var tlen := 0 if target_len == null else int(num(target_len))
+	var pad := " " if raw_pad == null else js_str(raw_pad)
+	if s.length() >= tlen or pad.is_empty():
+		return s
+	var needed := tlen - s.length()
+	var suffix := ""
+	while suffix.length() < needed:
+		suffix += pad
+	return s + suffix.substr(0, needed)
+
+static func str_repeat(raw_s: Variant, count_val: Variant = 0) -> Variant:
+	if raw_s is Dictionary and (raw_s as Dictionary).has("repeat"):
+		return invoke((raw_s as Dictionary)["repeat"], [count_val])
+	var n := maxi(0, int(num(count_val)))
+	return js_str(raw_s).repeat(n)
+
+static func char_code_at(raw_s: Variant, idx_val: Variant = 0) -> Variant:
+	if raw_s is Dictionary and (raw_s as Dictionary).has("charCodeAt"):
+		return invoke((raw_s as Dictionary)["charCodeAt"], [idx_val])
+	var s := js_str(raw_s)
+	var idx := 0 if idx_val == null else int(num(idx_val))
+	if idx < 0 or idx >= s.length():
+		return NAN
+	return s.unicode_at(idx)
+
+static func char_at(raw_s: Variant, idx_val: Variant = 0) -> Variant:
+	if raw_s is Dictionary and (raw_s as Dictionary).has("charAt"):
+		return invoke((raw_s as Dictionary)["charAt"], [idx_val])
+	var s := js_str(raw_s)
+	var idx := 0 if idx_val == null else int(num(idx_val))
+	if idx < 0 or idx >= s.length():
+		return ""
+	return s.substr(idx, 1)
+
+static func str_substring(raw_s: Variant, start_val: Variant = 0, end_val: Variant = null) -> Variant:
+	if raw_s is Dictionary and (raw_s as Dictionary).has("substring"):
+		return invoke((raw_s as Dictionary)["substring"], [start_val, end_val] if end_val != null else [start_val])
+	var s := js_str(raw_s)
+	var n := s.length()
+	var a := clampi(0 if start_val == null else maxi(0, int(num(start_val))), 0, n)
+	var b := n if end_val == null else clampi(maxi(0, int(num(end_val))), 0, n)
+	var lo := mini(a, b)
+	var hi := maxi(a, b)
+	return s.substr(lo, hi - lo)
+
+static func make_regex(pattern_val: Variant, flags_val: Variant = "") -> Dictionary:
+	var pat := js_str(pattern_val)
+	var flags := "" if flags_val == null else js_str(flags_val)
+	var cache_key := flags + ":" + pat
+	var re: RegEx = null
+	if _regex_cache.has(cache_key):
+		re = _regex_cache[cache_key] as RegEx
+	else:
+		var prefix := ""
+		if flags.contains("i"):
+			prefix += "i"
+		if flags.contains("m"):
+			prefix += "m"
+		if flags.contains("s"):
+			prefix += "s"
+		var full_pat := ("(?" + prefix + ")" + pat) if prefix != "" else pat
+		re = RegEx.create_from_string(full_pat)
+		_regex_cache[cache_key] = re
+	return {
+		"__is_regex": true,
+		"__re": re,
+		"__global": flags.contains("g"),
+		"__source": pat,
+		"__flags": flags
+	}
+
+static func str_replace_once(raw_s: Variant, pat_val: Variant = "", rep_val: Variant = "") -> Variant:
+	if raw_s is Dictionary and (raw_s as Dictionary).has("replace"):
+		return invoke((raw_s as Dictionary)["replace"], [pat_val, rep_val])
+	var s := js_str(raw_s)
+	if pat_val is Dictionary and (pat_val as Dictionary).has("__is_regex"):
+		var rd := pat_val as Dictionary
+		var re := rd["__re"] as RegEx
+		if re == null:
+			return s
+		var is_global := bool(rd.get("__global", false))
+		if rep_val is Callable:
+			var cb := rep_val as Callable
+			if is_global:
+				var matches := re.search_all(s)
+				if matches.is_empty():
+					return s
+				var built := ""
+				var prev := 0
+				for m in matches:
+					built += s.substr(prev, m.get_start() - prev)
+					built += js_str(invoke(cb, [m.get_string()]))
+					prev = m.get_end()
+				built += s.substr(prev)
+				return built
+			var m1 := re.search(s)
+			if m1 == null:
+				return s
+			return s.substr(0, m1.get_start()) + js_str(invoke(cb, [m1.get_string()])) + s.substr(m1.get_end())
+		return re.sub(s, js_str(rep_val), is_global)
+	var pat := js_str(pat_val)
+	var rep := js_str(rep_val)
+	if pat == "":
+		return rep + s
+	var pos := s.find(pat)
+	if pos < 0:
+		return s
+	var rep_str := js_str(invoke(rep_val as Callable, [pat])) if rep_val is Callable else rep
+	return s.substr(0, pos) + rep_str + s.substr(pos + pat.length())
+
+static func from_char_code(codes: Array) -> String:
+	var out := ""
+	for c in codes:
+		out += String.chr(int(num(c)) & 0xFFFF)
+	return out
+
+static func console_log(args: Array) -> void:
+	var parts := PackedStringArray()
+	for a in args:
+		parts.append(js_str(a))
+	print(" ".join(parts))
+
+static func console_warn(args: Array) -> void:
+	var parts := PackedStringArray()
+	for a in args:
+		parts.append(js_str(a))
+	push_warning(" ".join(parts))
+
+static func console_error(args: Array) -> void:
+	var parts := PackedStringArray()
+	for a in args:
+		parts.append(js_str(a))
+	push_error(" ".join(parts))
 
 static func push_many(target: Variant, items: Array) -> Variant:
 	if target is Dictionary and (target as Dictionary).has("push"):
@@ -748,6 +1202,8 @@ static func call_set(target: Variant, args: Array) -> Variant:
 	return invoke(get_prop(target, "set"), args)
 
 static func flat_map(target: Variant, cb: Callable) -> Variant:
+	if target == null:
+		return null
 	if target is Dictionary and (target as Dictionary).has("flatMap"):
 		return invoke((target as Dictionary)["flatMap"], [cb])
 	var arr := target as Array
@@ -811,12 +1267,12 @@ static func make_map(init: Variant = null) -> Dictionary:
 	if init != null:
 		for pair in iter(init):
 			if pair is Array and (pair as Array).size() >= 2:
-				store[pair[0]] = pair[1]
+				store[_col_key(pair[0])] = pair[1]
 	return { "__is_map": true, "__store": store }
 
 static func make_set(init: Variant = null) -> Dictionary:
 	var store: Dictionary = {}
 	if init != null:
 		for item in iter(init):
-			store[item] = true
+			store[_col_key(item)] = true
 	return { "__is_set": true, "__store": store }

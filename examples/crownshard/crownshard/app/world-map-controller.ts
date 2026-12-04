@@ -53,8 +53,10 @@ import type { CrownshardSession } from './session-state.ts'
   }
 
   export function defaultWorldMapZoom(s: CrownshardSession): number {
-    const vw = s.renderer.canvas.clientWidth || window.innerWidth
-    const vh = s.renderer.canvas.clientHeight || window.innerHeight
+    const fallbackW = typeof window !== 'undefined' ? window.innerWidth : 1280
+    const fallbackH = typeof window !== 'undefined' ? window.innerHeight : 720
+    const vw = s.renderer.canvas.clientWidth || fallbackW
+    const vh = s.renderer.canvas.clientHeight || fallbackH
     if (vw < 900 || vh < 520) return 1.48
     if (vw < 1200 || vh < 700) return 1.18
     return 0.96
@@ -62,7 +64,8 @@ import type { CrownshardSession } from './session-state.ts'
 
   export function focusWorldMapOnPoint(s: CrownshardSession, mapX: number, mapY: number, instant = false, targetZoom?: number) {
     // Bias slightly right on desktop/landscape so the floating right-hand inspector never covers the selected 3D landmark
-    const vw = s.renderer.canvas.clientWidth || window.innerWidth
+    const fallbackW = typeof window !== 'undefined' ? window.innerWidth : 1280
+    const vw = s.renderer.canvas.clientWidth || fallbackW
     const mobile = vw < 780
     const z = Math.max(0.85, targetZoom ?? s.worldMap3DCam.goalZoom)
     const offsetX = mobile ? 0 : 0.11 / z

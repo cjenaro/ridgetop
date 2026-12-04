@@ -47,9 +47,19 @@ export function createEmitContext(analysis: ModuleAnalysis): GdEmitContext {
 
 const BUILTIN_METHODS: ReadonlySet<string> = new Set([
   'map', 'flatMap', 'filter', 'some', 'every', 'find', 'findIndex', 'forEach', 'reduce',
-  'slice', 'subarray', 'set', 'at', 'entries', 'includes', 'indexOf', 'push', 'pop',
-  'shift', 'splice', 'sort', 'reverse', 'join', 'toFixed', 'trim', 'toLowerCase', 'toUpperCase',
-  'startsWith', 'endsWith', 'split', 'padStart', 'replaceAll'
+  'slice', 'subarray', 'set', 'at', 'entries', 'includes', 'indexOf', 'lastIndexOf',
+  'push', 'pop', 'shift', 'unshift', 'splice', 'sort', 'reverse', 'join', 'concat', 'flat', 'fill',
+  'toFixed', 'trim', 'trimStart', 'trimEnd', 'toLowerCase', 'toUpperCase',
+  'startsWith', 'endsWith', 'split', 'padStart', 'padEnd', 'repeat', 'replace', 'replaceAll',
+  'charCodeAt', 'charAt', 'substring'
+])
+
+const HOST_UNDEFINED_GLOBALS: ReadonlySet<string> = new Set([
+  'window', 'document', 'navigator', 'localStorage', 'sessionStorage', 'location', 'history',
+  'screen', 'visualViewport', 'matchMedia', 'getComputedStyle', 'process',
+  'AbortController', 'ResizeObserver', 'MutationObserver', 'IntersectionObserver',
+  'AudioContext', 'webkitAudioContext', 'Image', 'OffscreenCanvas', 'HTMLCanvasElement', 'HTMLElement',
+  'Element', 'Event', 'PointerEvent', 'KeyboardEvent', 'MouseEvent'
 ])
 
 function nextTemp(ctx: GdEmitContext, prefix = '_t'): string {
@@ -210,7 +220,7 @@ function emitParams(ctx: GdEmitContext, params: readonly ts.ParameterDeclaration
         sigParts.push(`${tmp} = null`)
         prelude.push(...withHoist(ctx, bodyIndent, () => {
           const defVal = emitExpr(ctx, initializer, bodyIndent)
-          return [`${bodyIndent}var ${id} = ${defVal} if ${tmp} == null else ${tmp}`]
+          return [`${bodyIndent}var ${id} = ((${defVal}) if ${tmp} == null else ${tmp})`]
         }))
       } else {
         sigParts.push(`${id} = null`)
@@ -224,7 +234,7 @@ function emitParams(ctx: GdEmitContext, params: readonly ts.ParameterDeclaration
         const norm = nextTemp(ctx, '_pn')
         prelude.push(...withHoist(ctx, bodyIndent, () => {
           const defVal = emitExpr(ctx, initializer, bodyIndent)
-          return [`${bodyIndent}var ${norm} = ${defVal} if ${tmp} == null else ${tmp}`]
+          return [`${bodyIndent}var ${norm} = ((${defVal}) if ${tmp} == null else ${tmp})`]
         }))
         src = norm
       }
@@ -243,19 +253,19 @@ function emitLambda(ctx: GdEmitContext, params: readonly ts.ParameterDeclaration
     const { sig, prelude } = emitParams(ctx, params, innerIndent)
     let bodyLines: string[]
     if (!body) {
-      return `func(${sig}): return null`
+      return `(func(${sig}): return null)`
     } else if (!ts.isBlock(body)) {
       const exprFrame = makeHoistFrame(innerIndent)
       ctx.hoistStack.push(exprFrame)
       const exprText = emitExpr(ctx, body, innerIndent)
       ctx.hoistStack.pop()
       if (!prelude.length && !exprFrame.lines.length && !exprText.includes('\n')) {
-        return `func(${sig}): return ${exprText}`
+        return `(func(${sig}): return ${exprText})`
       }
       bodyLines = [...prelude, ...exprFrame.lines, `${innerIndent}return ${exprText}`]
     } else {
       const stmts = emitBlockStatements(ctx, body.statements, innerIndent)
-      if (!prelude.length && !stmts.length) return `func(${sig}): pass`
+      if (!prelude.length && !stmts.length) return `(func(${sig}): pass)`
       bodyLines = [...prelude, ...stmts]
     }
     const fnName = nextTemp(ctx, '_fn')
@@ -303,16 +313,48 @@ export function emitExpr(ctx: GdEmitContext, raw: ts.Expression, indent: string,
       if (node.text === 'Boolean') return 'Callable(RT, "truthy")'
       if (node.text === 'Number') return 'Callable(RT, "num")'
       if (node.text === 'String') return 'Callable(RT, "js_str")'
+      if (node.text === 'parseFloat') return 'Callable(RT, "parse_float")'
+      if (node.text === 'parseInt') return 'Callable(RT, "parse_int")'
       if (ctx.topFuncs.has(node.text)) {
         return `Callable(self, ${gdString(safeIdent(node.text))})`
       }
+      if (!ctx.topVars.has(node.text) && HOST_UNDEFINED_GLOBALS.has(node.text)) {
+        return 'null'
+      }
+    }
+    if (!local.isLocal && isCallee && !ctx.topFuncs.has(node.text) && !ctx.topVars.has(node.text) && HOST_UNDEFINED_GLOBALS.has(node.text)) {
+      return 'null'
     }
     return varRef(ctx, node.text)
   }
   if (ts.isParenthesizedExpression(node)) {
     return `(${emitExpr(ctx, node.expression, indent)})`
   }
+  if (ts.isRegularExpressionLiteral(node)) {
+    const raw = node.text
+    const lastSlash = raw.lastIndexOf('/')
+    const pat = lastSlash > 0 ? raw.slice(1, lastSlash) : raw
+    const flags = lastSlash > 0 ? raw.slice(lastSlash + 1) : ''
+    return `RT.make_regex(${gdString(pat)}, ${gdString(flags)})`
+  }
   if (ts.isTypeOfExpression(node)) {
+    const inner = unwrapTs(node.expression)
+    if (ts.isIdentifier(inner)) {
+      const id = inner.text
+      const local = resolveLocal(ctx, id)
+      if (!local.isLocal && !ctx.topVars.has(id) && !ctx.topFuncs.has(id)) {
+        if (id === 'undefined') return '"undefined"'
+        if (id === 'Boolean' || id === 'Number' || id === 'String' || id === 'Array' || id === 'Object' || id === 'Date' ||
+            id === 'Map' || id === 'Set' || id === 'WeakMap' || id === 'Error' || id === 'RangeError' || id === 'TypeError' ||
+            id === 'parseFloat' || id === 'parseInt' || id === 'isNaN' || id === 'isFinite') {
+          return '"function"'
+        }
+        if (id === 'Math' || id === 'JSON' || id === 'Reflect' || id === 'console' || id === 'globalThis' || id === 'performance') {
+          return '"object"'
+        }
+        return '"undefined"'
+      }
+    }
     return `RT.type_of(${emitExpr(ctx, node.expression, indent)})`
   }
   if (ts.isArrayLiteralExpression(node)) {
@@ -416,7 +458,13 @@ export function emitExpr(ctx: GdEmitContext, raw: ts.Expression, indent: string,
     }
     const inner = emitExpr(ctx, node.operand, indent)
     if (op === ts.SyntaxKind.ExclamationToken) return `(not RT.truthy(${inner}))`
-    if (op === ts.SyntaxKind.MinusToken) return `(-(${inner}))`
+    if (op === ts.SyntaxKind.MinusToken) {
+      const unwrapped = unwrapTs(node.operand)
+      if (ts.isNumericLiteral(unwrapped) && Number(unwrapped.text) !== 0) {
+        return `(-(${inner}))`
+      }
+      return `RT.neg(${inner})`
+    }
     if (op === ts.SyntaxKind.PlusToken) return `RT.num(${inner})`
     if (op === ts.SyntaxKind.TildeToken) return `(~int(${inner}))`
   }
@@ -471,6 +519,9 @@ export function emitExpr(ctx: GdEmitContext, raw: ts.Expression, indent: string,
       if (prop === 'isInteger') return 'Callable(RT, "is_int")'
       if (prop === 'isSafeInteger') return 'Callable(RT, "is_safe_int")'
       if (prop === 'isNaN') return 'Callable(RT, "is_nan_num")'
+      if (prop === 'parseFloat') return 'Callable(RT, "parse_float")'
+      if (prop === 'parseInt') return 'Callable(RT, "parse_int")'
+      if (prop === 'EPSILON') return '2.220446049250313e-16'
       if (prop === 'MAX_SAFE_INTEGER') return '9007199254740991'
       if (prop === 'MIN_SAFE_INTEGER') return '-9007199254740991'
       if (prop === 'POSITIVE_INFINITY') return 'INF'
@@ -503,6 +554,11 @@ export function emitExpr(ctx: GdEmitContext, raw: ts.Expression, indent: string,
       if (target.text === 'Set') {
         const arg = node.arguments?.[0] ? emitExpr(ctx, node.arguments[0], indent) : 'null'
         return `RT.make_set(${arg})`
+      }
+      if (target.text === 'RegExp') {
+        const pat = node.arguments?.[0] ? emitExpr(ctx, node.arguments[0], indent) : '""'
+        const flags = node.arguments?.[1] ? emitExpr(ctx, node.arguments[1], indent) : '""'
+        return `RT.make_regex(${pat}, ${flags})`
       }
       if (target.text === 'Float32Array' || target.text === 'Float64Array' || target.text === 'Int32Array' || target.text === 'Uint16Array' || target.text === 'Uint32Array' || target.text === 'Uint8Array' || target.text === 'Uint8ClampedArray') {
         const arg = node.arguments?.[0] ? emitExpr(ctx, node.arguments[0], indent) : '0'
@@ -600,6 +656,15 @@ function emitBinary(ctx: GdEmitContext, node: ts.BinaryExpression, indent: strin
   if (op === ts.SyntaxKind.GreaterThanGreaterThanToken) return `(RT.i32(${L}) >> (RT.i32(${R}) & 31))`
   if (op === ts.SyntaxKind.GreaterThanGreaterThanGreaterThanToken) return `((RT.i32(${L}) & 0xffffffff) >> (RT.i32(${R}) & 31))`
   if (op === ts.SyntaxKind.InKeyword) return `RT.has_prop(${R}, ${L})`
+  if (op === ts.SyntaxKind.InstanceOfKeyword) {
+    const rhsNode = unwrapTs(node.right)
+    if (ts.isIdentifier(rhsNode)) {
+      if (rhsNode.text === 'Array') return `(${L} is Array)`
+      if (rhsNode.text === 'Map') return `(${L} is Dictionary and (${L} as Dictionary).has("__is_map"))`
+      if (rhsNode.text === 'Set') return `(${L} is Dictionary and (${L} as Dictionary).has("__is_set"))`
+    }
+    return 'false'
+  }
   return `(${L})`
 }
 
@@ -660,7 +725,37 @@ function emitCall(ctx: GdEmitContext, node: ts.CallExpression, indent: string): 
       const { args } = emitArgs(indent)
       return `RT.js_str(${args[0] ?? '""'})`
     }
+    if (callee.text === 'parseFloat') {
+      const { args } = emitArgs(indent)
+      return `RT.parse_float(${args[0] ?? '""'})`
+    }
+    if (callee.text === 'parseInt') {
+      const { args } = emitArgs(indent)
+      return `RT.parse_int(${args[0] ?? '""'}, ${args[1] ?? '10'})`
+    }
+    if (callee.text === 'isFinite') {
+      const { args } = emitArgs(indent)
+      return `RT.is_finite_num(RT.num(${args[0] ?? 'NAN'}))`
+    }
+    if (callee.text === 'isNaN') {
+      const { args } = emitArgs(indent)
+      return `RT.is_nan_num(RT.num(${args[0] ?? 'NAN'}))`
+    }
     const local = resolveLocal(ctx, callee.text)
+    if (!local.isLocal && !ctx.topFuncs.has(callee.text) && !ctx.topVars.has(callee.text)) {
+      if (callee.text === 'setTimeout' || callee.text === 'requestAnimationFrame') {
+        emitArgs(indent)
+        return '0'
+      }
+      if (callee.text === 'clearTimeout' || callee.text === 'cancelAnimationFrame') {
+        emitArgs(indent)
+        return 'null'
+      }
+      if (HOST_UNDEFINED_GLOBALS.has(callee.text)) {
+        const { argsArr } = emitArgs(indent)
+        return `RT.invoke_opt(null, ${argsArr})`
+      }
+    }
     if (!local.isLocal && ctx.topFuncs.has(callee.text)) {
       const { args, argsArr } = emitArgs(indent)
       if (hasSpread) return `RT.invoke(Callable(self, ${gdString(safeIdent(callee.text))}), ${argsArr})`
@@ -722,6 +817,28 @@ function emitCall(ctx: GdEmitContext, node: ts.CallExpression, indent: string): 
       if (method === 'isInteger') return `RT.is_int(${args[0]})`
       if (method === 'isSafeInteger') return `RT.is_safe_int(${args[0]})`
       if (method === 'isNaN') return `RT.is_nan_num(${args[0]})`
+      if (method === 'parseFloat') return `RT.parse_float(${args[0] ?? '""'})`
+      if (method === 'parseInt') return `RT.parse_int(${args[0] ?? '""'}, ${args[1] ?? '10'})`
+    }
+
+    // String.*
+    if (ts.isIdentifier(objNode) && objNode.text === 'String') {
+      const { argsArr } = emitArgs(indent)
+      if (method === 'fromCharCode') return `RT.from_char_code(${argsArr})`
+    }
+
+    // Date.*
+    if (ts.isIdentifier(objNode) && objNode.text === 'Date') {
+      emitArgs(indent)
+      if (method === 'now') return 'floor(Time.get_unix_time_from_system() * 1000.0)'
+    }
+
+    // console.*
+    if (ts.isIdentifier(objNode) && objNode.text === 'console') {
+      const { argsArr } = emitArgs(indent)
+      if (method === 'warn') return `RT.console_warn(${argsArr})`
+      if (method === 'error') return `RT.console_error(${argsArr})`
+      return `RT.console_log(${argsArr})`
     }
 
     // JSON.*
@@ -734,13 +851,15 @@ function emitCall(ctx: GdEmitContext, node: ts.CallExpression, indent: string): 
     // Object.*
     if (ts.isIdentifier(objNode) && objNode.text === 'Object') {
       const { args, sliceArgsArr } = emitArgs(indent)
-      if (method === 'freeze') return args[0] ?? '{}'
+      if (method === 'freeze' || method === 'seal') return args[0] ?? '{}'
+      if (method === 'create') return '{}'
       if (method === 'assign') return `RT.assign(${args[0]}, ${sliceArgsArr(1)})`
-      if (method === 'keys') return `(${args[0]}).keys()`
-      if (method === 'values') return `(${args[0]}).values()`
-      if (method === 'entries') return `RT.obj_entries(${args[0]})`
-      if (method === 'fromEntries') return `RT.from_entries(${args[0]})`
+      if (method === 'keys') return `RT.obj_keys(${args[0] ?? 'null'})`
+      if (method === 'values') return `RT.obj_values(${args[0] ?? 'null'})`
+      if (method === 'entries') return `RT.obj_entries(${args[0] ?? 'null'})`
+      if (method === 'fromEntries') return `RT.from_entries(${args[0] ?? '[]'})`
       if (method === 'hasOwn') return `RT.has_prop(${args[0]}, ${args[1]})`
+      if (method === 'is') return `RT.object_is(${args[0] ?? 'null'}, ${args[1] ?? 'null'})`
     }
 
     // Array.*
@@ -756,6 +875,9 @@ function emitCall(ctx: GdEmitContext, node: ts.CallExpression, indent: string): 
       if (method === 'apply') return `RT.invoke(${args[0] ?? 'null'}, ${args[2] ?? '[]'})`
       if (method === 'get') return `RT.get_prop(${args[0] ?? 'null'}, ${args[1] ?? 'null'})`
       if (method === 'set') return `(RT.set_prop(${args[0] ?? 'null'}, ${args[1] ?? 'null'}, ${args[2] ?? 'null'}) != null or true)`
+      if (method === 'deleteProperty') return `RT.del_prop(${args[0] ?? 'null'}, ${args[1] ?? 'null'})`
+      if (method === 'has') return `RT.has_prop(${args[0] ?? 'null'}, ${args[1] ?? 'null'})`
+      if (method === 'ownKeys') return `RT.obj_keys(${args[0] ?? 'null'})`
     }
 
     // performance.now()
@@ -785,21 +907,34 @@ function emitCall(ctx: GdEmitContext, node: ts.CallExpression, indent: string): 
       if (method === 'entries') return `RT.entries(${o})`
       if (method === 'includes') return `RT.includes(${o}, ${args[0]})`
       if (method === 'indexOf') return `RT.index_of(${o}, ${args[0]}, ${args[1] ?? '0'})`
+      if (method === 'lastIndexOf') return `RT.last_index_of(${o}, ${args[0]}, ${args[1] ?? 'null'})`
       if (method === 'push') return `RT.push_many(${o}, ${argsArr})`
       if (method === 'pop') return `RT.pop_arr(${o})`
       if (method === 'shift') return `RT.shift_arr(${o})`
+      if (method === 'unshift') return `RT.unshift_many(${o}, ${argsArr})`
       if (method === 'splice') return `RT.splice_arr(${o}, ${args[0] ?? '0'}, ${args[1] ?? 'null'}, ${sliceArgsArr(2)})`
       if (method === 'sort') return `RT.sort_arr${formatList('(', [o, args[0] ?? 'null'], ')')}`
       if (method === 'reverse') return `RT.reverse_arr(${o})`
       if (method === 'join') return `RT.join_arr(${o}, ${args[0] ?? '","'})`
+      if (method === 'concat') return `RT.concat_arr(${o}, ${argsArr})`
+      if (method === 'flat') return `RT.flat_arr(${o}, ${args[0] ?? '1'})`
+      if (method === 'fill') return `RT.fill_arr(${o}, ${args[0] ?? 'null'}, ${args[1] ?? '0'}, ${args[2] ?? 'null'})`
       if (method === 'toFixed') return `("%." + str(int(${args[0] ?? '0'})) + "f") % RT.num(${o})`
       if (method === 'trim') return `RT.js_str(${o}).strip_edges()`
+      if (method === 'trimStart') return `RT.js_str(${o}).lstrip(" \\t\\r\\n")`
+      if (method === 'trimEnd') return `RT.js_str(${o}).rstrip(" \\t\\r\\n")`
       if (method === 'toLowerCase') return `RT.js_str(${o}).to_lower()`
       if (method === 'toUpperCase') return `RT.js_str(${o}).to_upper()`
       if (method === 'startsWith') return `RT.js_str(${o}).begins_with(RT.js_str(${args[0] ?? '""'}))`
       if (method === 'endsWith') return `RT.js_str(${o}).ends_with(RT.js_str(${args[0] ?? '""'}))`
       if (method === 'split') return `RT.str_split(${o}, ${args[0] ?? 'null'})`
       if (method === 'padStart') return `RT.str_pad_start(${o}, ${args[0] ?? '0'}, ${args[1] ?? '" "' })`
+      if (method === 'padEnd') return `RT.str_pad_end(${o}, ${args[0] ?? '0'}, ${args[1] ?? '" "' })`
+      if (method === 'repeat') return `RT.str_repeat(${o}, ${args[0] ?? '0'})`
+      if (method === 'charCodeAt') return `RT.char_code_at(${o}, ${args[0] ?? '0'})`
+      if (method === 'charAt') return `RT.char_at(${o}, ${args[0] ?? '0'})`
+      if (method === 'substring') return `RT.str_substring(${o}, ${args[0] ?? '0'}, ${args[1] ?? 'null'})`
+      if (method === 'replace') return `RT.str_replace_once(${o}, ${args[0] ?? '""'}, ${args[1] ?? '""'})`
       return `RT.js_str(${o}).replace(RT.js_str(${args[0] ?? '""'}), RT.js_str(${args[1] ?? '""'}))`
     }
 
@@ -1095,9 +1230,95 @@ function emitExprStmt(ctx: GdEmitContext, expr: ts.Expression, indent: string): 
   return [`${indent}${emitExpr(ctx, node, indent)}`]
 }
 
+function nodeRefsAnyName(node: ts.Node, names: ReadonlySet<string>): boolean {
+  if (!names.size) return false
+  let hit = false
+  const walk = (n: ts.Node) => {
+    if (hit) return
+    if (ts.isIdentifier(n) && names.has(n.text)) {
+      const p = n.parent
+      const isPropName = p && ((ts.isPropertyAccessExpression(p) && p.name === n) || (ts.isPropertyAssignment(p) && p.name === n))
+      if (!isPropName) {
+        hit = true
+        return
+      }
+    }
+    ts.forEachChild(n, walk)
+  }
+  walk(node)
+  return hit
+}
+
 function emitBlockStatements(ctx: GdEmitContext, stmts: readonly ts.Statement[], indent: string): string[] {
   const out: string[] = []
-  for (const stmt of stmts) out.push(...emitStmt(ctx, stmt, indent, false))
+  const predeclaredBoxedFuncs = new Map<ts.FunctionDeclaration, string>()
+  const hoistedAtTop = new Set<ts.FunctionDeclaration>()
+
+  // Collect block-level var names declared before each statement so pure local `function` declarations
+  // can hoist cleanly above forward calls while still seeing boxed slots for mutual/closure references.
+  const blockVarsSoFar = new Set<string>()
+  const earlyFuncInits: Array<{ decl: ts.FunctionDeclaration; rawName: string }> = []
+
+  for (const stmt of stmts) {
+    if (ts.isVariableStatement(stmt)) {
+      for (const d of stmt.declarationList.declarations) {
+        const collect = (b: ts.BindingName) => {
+          if (ts.isIdentifier(b)) blockVarsSoFar.add(b.text)
+          else if (ts.isObjectBindingPattern(b) || ts.isArrayBindingPattern(b)) {
+            for (const el of b.elements) {
+              if (ts.isBindingElement(el)) collect(el.name)
+            }
+          }
+        }
+        collect(d.name)
+      }
+    } else if (ts.isFunctionDeclaration(stmt) && stmt.name) {
+      const rawName = stmt.name.text
+      if (ctx.boxedVars.has(rawName)) {
+        const fnName = declareLocal(ctx, rawName)
+        predeclaredBoxedFuncs.set(stmt, fnName)
+        out.push(`${indent}var ${fnName} = [null]`)
+        if (stmt.body && !nodeRefsAnyName(stmt.body, blockVarsSoFar)) {
+          hoistedAtTop.add(stmt)
+          earlyFuncInits.push({ decl: stmt, rawName })
+        }
+      } else if (stmt.body && !nodeRefsAnyName(stmt.body, blockVarsSoFar)) {
+        hoistedAtTop.add(stmt)
+        earlyFuncInits.push({ decl: stmt, rawName })
+      }
+    }
+  }
+
+  for (const { decl, rawName } of earlyFuncInits) {
+    const preBox = predeclaredBoxedFuncs.get(decl)
+    if (preBox) {
+      out.push(...withHoist(ctx, indent, () => {
+        const lam = emitLambda(ctx, decl.parameters, decl.body)
+        return [`${indent}${preBox}[0] = ${lam}`]
+      }))
+    } else {
+      const fnName = declareLocal(ctx, rawName)
+      out.push(...withHoist(ctx, indent, () => {
+        const lam = emitLambda(ctx, decl.parameters, decl.body)
+        return [`${indent}var ${fnName} = ${lam}`]
+      }))
+    }
+  }
+
+  for (const stmt of stmts) {
+    if (ts.isFunctionDeclaration(stmt) && stmt.name) {
+      if (hoistedAtTop.has(stmt)) continue
+      const preBox = predeclaredBoxedFuncs.get(stmt)
+      if (preBox) {
+        out.push(...withHoist(ctx, indent, () => {
+          const lam = emitLambda(ctx, stmt.parameters, stmt.body)
+          return [`${indent}${preBox}[0] = ${lam}`]
+        }))
+        continue
+      }
+    }
+    out.push(...emitStmt(ctx, stmt, indent, false))
+  }
   return out
 }
 

@@ -8,7 +8,7 @@ import type { InstanceBatch } from './types.ts'
 
 export { bakeMotifWav, encodeGlb, encodeWav } from './binary-encoders.ts'
 
-export type GodotRuntimeTemplateName = 'ridgetop_ui.gd' | 'ridgetop_runtime.gd' | 'main.gd' | 'rt.gd'
+export type GodotRuntimeTemplateName = 'ridgetop_ui.gd' | 'ridgetop_canvas2d.gd' | 'ridgetop_runtime.gd' | 'main.gd' | 'rt.gd'
 
 export const MISSING_TYPESCRIPT_COMPILER_MESSAGE =
   'Godot TypeScript compilation requires the optional peer dependency "typescript". Install it with: npm install -D typescript'
@@ -154,23 +154,60 @@ export interface GodotExportOptions {
   slug: string
   models: Record<string, readonly InstanceBatch[]>
   audio?: Record<string, { notes: readonly (readonly [number, number, number, number?])[]; waveform?: 'sine' | 'triangle' | 'square' | 'sawtooth' }>
+  textures?: Readonly<Record<string, Uint8Array>>
+  shaders?: Readonly<Record<string, string>>
+  fonts?: Readonly<Record<string, Uint8Array>>
   gameData: Record<string, unknown>
   /** Optional project-supplied GDScript source written to `scripts/main.gd` instead of the generic host. */
   mainScript?: string
   iconPng: Buffer
 }
 
-/** Emit a complete Godot 4 project (GLB 3D models, WAV SFX, JSON data, Canvas UI renderer, Keyboard+Switch/Gamepad input map). */
+const DEFAULT_SYSTEM_FONTS: readonly { slot: string; candidates: readonly string[] }[] = [
+  {
+    slot: 'ui_bold',
+    candidates: [
+      '/usr/share/fonts/truetype/crosextra/Carlito-Bold.ttf',
+      '/usr/share/fonts/truetype/ubuntu/Ubuntu-B.ttf',
+      '/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf',
+      '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf'
+    ]
+  },
+  {
+    slot: 'ui_regular',
+    candidates: [
+      '/usr/share/fonts/truetype/crosextra/Carlito-Regular.ttf',
+      '/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf',
+      '/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf',
+      '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'
+    ]
+  },
+  {
+    slot: 'ui_symbols',
+    candidates: [
+      '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
+      '/usr/share/fonts/truetype/freefont/FreeSansBold.ttf'
+    ]
+  }
+]
+
+/** Emit a complete Godot 4 project (GLB 3D models, WAV SFX, PNG textures, gdshaders, TTF fonts, JSON data, Canvas UI renderer, Keyboard+Switch/Gamepad input map). */
 export async function exportGodotProject(options: GodotExportOptions) {
-  const { outDir, name, slug, models, audio = {}, gameData, mainScript, iconPng } = options
+  const { outDir, name, slug, models, audio = {}, textures = {}, shaders = {}, fonts = {}, gameData, mainScript, iconPng } = options
   const modelsDir = join(outDir, 'assets', 'models')
   const audioDir = join(outDir, 'assets', 'audio')
+  const texturesDir = join(outDir, 'assets', 'textures')
+  const shadersDir = join(outDir, 'assets', 'shaders')
+  const fontsDir = join(outDir, 'assets', 'fonts')
   const dataDir = join(outDir, 'data')
   const scenesDir = join(outDir, 'scenes')
   const scriptsDir = join(outDir, 'scripts')
   await Promise.all([
     mkdir(modelsDir, { recursive: true }),
     mkdir(audioDir, { recursive: true }),
+    mkdir(texturesDir, { recursive: true }),
+    mkdir(shadersDir, { recursive: true }),
+    mkdir(fontsDir, { recursive: true }),
     mkdir(dataDir, { recursive: true }),
     mkdir(scenesDir, { recursive: true }),
     mkdir(scriptsDir, { recursive: true })
@@ -190,12 +227,42 @@ export async function exportGodotProject(options: GodotExportOptions) {
     exportedAudio.push(safe)
   }
 
+  const exportedTextures: string[] = []
+  for (const [texName, bytes] of Object.entries(textures)) {
+    const safe = texName.replace(/[^a-zA-Z0-9_-]+/g, '-')
+    await writeFile(join(texturesDir, `${safe}.png`), bytes)
+    exportedTextures.push(safe)
+  }
+
+  const exportedShaders: string[] = []
+  for (const [shaderName, source] of Object.entries(shaders)) {
+    const safe = shaderName.replace(/[^a-zA-Z0-9_-]+/g, '-')
+    await writeFile(join(shadersDir, `${safe}.gdshader`), source)
+    exportedShaders.push(safe)
+  }
+
+  const exportedFonts: string[] = []
+  for (const [fontName, bytes] of Object.entries(fonts)) {
+    const safe = fontName.replace(/[^a-zA-Z0-9_-]+/g, '-')
+    await writeFile(join(fontsDir, `${safe}.ttf`), bytes)
+    exportedFonts.push(safe)
+  }
+  for (const def of DEFAULT_SYSTEM_FONTS) {
+    if (exportedFonts.includes(def.slot)) continue
+    const found = def.candidates.find(p => existsSync(p))
+    if (found) {
+      await writeFile(join(fontsDir, `${def.slot}.ttf`), readFileSync(found))
+      exportedFonts.push(def.slot)
+    }
+  }
+
   await writeFile(join(dataDir, 'game.json'), JSON.stringify({
-    name, slug, models: exportedModels, audio: exportedAudio, ...gameData
+    name, slug, models: exportedModels, audio: exportedAudio, textures: exportedTextures, shaders: exportedShaders, fonts: exportedFonts, ...gameData
   }, null, 2) + '\n')
   await writeFile(join(outDir, 'icon.png'), iconPng)
 
   await writeFile(join(scriptsDir, 'ridgetop_ui.gd'), readGodotRuntimeTemplate('ridgetop_ui.gd'))
+  await writeFile(join(scriptsDir, 'ridgetop_canvas2d.gd'), readGodotRuntimeTemplate('ridgetop_canvas2d.gd'))
   await writeFile(join(scriptsDir, 'ridgetop_runtime.gd'), readGodotRuntimeTemplate('ridgetop_runtime.gd'))
   await writeFile(join(scriptsDir, 'main.gd'), mainScript ?? renderMainGd(name))
   await writeFile(join(scenesDir, 'ui.tscn'), `[gd_scene load_steps=2 format=3]
@@ -219,10 +286,10 @@ script = ExtResource("1_ui")
 
 [sub_resource type="Environment" id="Environment_ridgetop"]
 background_mode = 1
-background_color = Color(0.129, 0.224, 0.243, 1)
+background_color = Color(0.086, 0.125, 0.188, 1)
 ambient_light_source = 2
-ambient_light_color = Color(0.86, 0.93, 0.94, 1)
-ambient_light_energy = 0.62
+ambient_light_color = Color(0.86, 0.91, 0.96, 1)
+ambient_light_energy = 0.50
 
 [node name="Main" type="Node3D"]
 script = ExtResource("1_main")
@@ -236,7 +303,11 @@ current = true
 
 [node name="DirectionalLight3D" type="DirectionalLight3D" parent="."]
 transform = Transform3D(0.848, -0.355, 0.393, 0, 0.742, 0.67, -0.53, -0.568, 0.629, 0, 6, 4)
-light_energy = 1.15
+light_energy = 0.92
+shadow_enabled = true
+shadow_opacity = 0.42
+directional_shadow_mode = 0
+directional_shadow_max_distance = 36.0
 
 [node name="UI" parent="." instance=ExtResource("2_ui")]
 `)
@@ -286,12 +357,50 @@ action_cancel={
 }
 action_pause={
 "deadzone": 0.5,
-"events": [Object(InputEventKey,"physical_keycode":4194305), Object(InputEventJoypadButton,"button_index":6,"pressed":true)]
+"events": [Object(InputEventKey,"physical_keycode":4194305), Object(InputEventJoypadButton,"button_index":6,"pressed":true), Object(InputEventJoypadButton,"button_index":4,"pressed":true)]
 }
+action_x={
+"deadzone": 0.5,
+"events": [Object(InputEventKey,"physical_keycode":70), Object(InputEventKey,"physical_keycode":88), Object(InputEventJoypadButton,"button_index":2,"pressed":true)]
+}
+action_y={
+"deadzone": 0.5,
+"events": [Object(InputEventKey,"physical_keycode":84), Object(InputEventKey,"physical_keycode":67), Object(InputEventJoypadButton,"button_index":3,"pressed":true)]
+}
+shoulder_prev={
+"deadzone": 0.5,
+"events": [Object(InputEventKey,"physical_keycode":81), Object(InputEventKey,"physical_keycode":91), Object(InputEventJoypadButton,"button_index":9,"pressed":true)]
+}
+shoulder_next={
+"deadzone": 0.5,
+"events": [Object(InputEventKey,"physical_keycode":69), Object(InputEventKey,"physical_keycode":93), Object(InputEventJoypadButton,"button_index":10,"pressed":true)]
+}
+cam_left={
+"deadzone": 0.25,
+"events": [Object(InputEventJoypadMotion,"axis":2,"axis_value":-1.0)]
+}
+cam_right={
+"deadzone": 0.25,
+"events": [Object(InputEventJoypadMotion,"axis":2,"axis_value":1.0)]
+}
+cam_up={
+"deadzone": 0.25,
+"events": [Object(InputEventJoypadMotion,"axis":3,"axis_value":-1.0)]
+}
+cam_down={
+"deadzone": 0.25,
+"events": [Object(InputEventJoypadMotion,"axis":3,"axis_value":1.0)]
+}
+
+[input_devices]
+
+pointing/emulate_mouse_from_touch=true
 
 [rendering]
 
 renderer/rendering_method="gl_compatibility"
+anti_aliasing/quality/msaa_3d=1
+lights_and_shadows/directional_shadow/size=2048
 `)
 
   await writeFile(join(outDir, 'README.md'), `# ${name} — Godot 4 Export (Nintendo Switch / Console Pipeline)

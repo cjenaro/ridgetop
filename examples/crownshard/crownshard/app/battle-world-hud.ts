@@ -1,6 +1,6 @@
 import type { HudPainter } from 'ridgetop'
 import { TACTIC_BY_ID } from '../data.ts'
-import { facingPickerAnchor } from '../scene.ts'
+import { facingPickerAnchor } from '../scene/camera-math.ts'
 import { computeDangerZone, computeEnemyThreat, computeZocPerimeterTiles, evaluateAllFacingExposures, formatCoverTooltip, formatOpportunityWarning, getCoverHp, getHeroSkill, getTacticByUid, getTelegraphsAtCell, getUnitByUid, isChestClaimed, isDeployTile, isDestructibleCover, isEnemyShrouded, unitAt } from '../simulation.ts'
 import { FACING_DIRS, cellHeightLevel, gridToWorld, isUnitDowned } from '../types.ts'
 import { COLOR, drawBattleObjectiveIntro } from '../ui-art.ts'

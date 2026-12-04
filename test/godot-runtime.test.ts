@@ -4,7 +4,7 @@ import { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:f
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { box, color, instances, octahedron } from '../packages/ridgetop/framework/index.ts'
+import { box, color, instances, mergeMeshes, octahedron } from '../packages/ridgetop/framework/index.ts'
 import {
   MISSING_TYPESCRIPT_COMPILER_MESSAGE,
   bakeIconPng,
@@ -486,4 +486,246 @@ test('live Godot 4 headless boots a zero-entry custom generic game cleanly with 
   const res = spawnSync(godot, ['--headless', '--path', outDir, '--quit-after', '5'], { encoding: 'utf8' })
   assert.equal(res.status, 0, `Generic game exited with status ${res.status}:\n${res.stderr}`)
   assert.equal(res.stderr.trim(), '', `Generic game emitted stderr:\n${res.stderr}`)
+})
+
+test('live Godot 4 verifies dynamic callv Array coercion, sky gradient preservation, vertex colors, and 2D UI spatial focus', async t => {
+  const godot = await findGodot()
+  if (!godot) {
+    t.skip('Godot 4 binary not found in PATH or ~/Applications')
+    return
+  }
+
+  const outDir = await mkdtemp(join(tmpdir(), 'ridgetop-godot-rt-callv-'))
+  t.after(() => rm(outDir, { recursive: true, force: true }))
+
+  const { models, audio, iconPng } = makeTestAssets()
+  const vcMesh = mergeMeshes([{ mesh: octahedron, color: color('f0b154') }])
+  const paintedBatch = instances(vcMesh, 1)
+  paintedBatch.add([0, 0.5, 0], [0.5, 0.5, 0.5], 0, [1, 1, 1, 1], 0)
+  await exportGodotProject({
+    outDir,
+    name: 'Callv Coercion Probe',
+    slug: 'callv-coercion-probe',
+    models: { ...models, painted: [paintedBatch] },
+    audio,
+    gameData: {
+      game: 'callv-coercion-probe',
+      entry: 'callv_probe.gd'
+    },
+    iconPng
+  })
+
+  await mkdir(join(outDir, 'scripts', 'compiled'), { recursive: true })
+  await writeFile(join(outDir, 'scripts', 'compiled', 'callv_probe.gd'), `extends RefCounted
+
+var _done := false
+var _report := {}
+
+func init_game(rt: Node3D, _gd: Dictionary) -> void:
+\t# 1. Dynamic callv with JS-style Array coords/colors (exactly as RT.invoke dispatches compiled TS)
+\tvar grp = Callable(rt, "create_group").callv(["ProbeGroup"])
+\tvar spawned = Callable(rt, "spawn_model").callv(["painted", [1.5, 0.25, -2.0], grp])
+\tCallable(rt, "set_node_transform").callv([spawned, [2.0, 0.5, -1.0], [1.2, 1.2, 1.2], 0.4])
+\tCallable(rt, "set_model_tint").callv([spawned, [1.0, 0.8, 0.4, 1.0], [1.0, 0.5, 0.2], 0.9])
+\tvar pool = Callable(rt, "create_mesh_pool").callv(["box", "alpha", 0.6, grp])
+\tCallable(pool, "begin_frame").callv([])
+\tvar pooled = Callable(pool, "acquire").callv([[0.5, 0.1, 0.5], [0.8, 0.05, 0.8], 0.0, [0.2, 0.8, 1.0, 0.5]])
+\tCallable(pool, "end_frame").callv([])
+
+\t# 2. Verify vertex_color_use_as_albedo is enabled on spawned GLB MeshInstance3D surfaces
+\tvar vc_ok := false
+\tif spawned != null:
+\t\tvc_ok = _check_vc(spawned)
+
+\t# 3. Verify set_sky_gradient is NOT overwritten when set_lighting passes hemisphere skyColor + groundColor
+\trt.set_sky_gradient([0.06, 0.10, 0.20], [0.16, 0.24, 0.38], [0.04, 0.06, 0.12])
+\trt.set_lighting({
+\t\t"direction": [-0.4, 0.8, 0.3],
+\t\t"ambient": 0.35,
+\t\t"skyColor": [0.5, 0.6, 0.8],
+\t\t"groundColor": [0.3, 0.25, 0.2]
+\t})
+\tvar sky_preserved: bool = rt.world_env != null and rt.world_env.environment != null and rt.world_env.environment.background_mode == Environment.BG_SKY
+
+\t# 4. Verify 2D UI spatial D-pad focus navigation (left/right/up/down across grid of buttons)
+\trt.ui.set_items([
+\t\t{ "type": "button", "id": "tl", "rect": [20, 20, 100, 40], "label": "TL", "defaultFocus": true },
+\t\t{ "type": "button", "id": "tr", "rect": [160, 20, 100, 40], "label": "TR" },
+\t\t{ "type": "button", "id": "bl", "rect": [20, 90, 100, 40], "label": "BL" },
+\t\t{ "type": "button", "id": "br", "rect": [160, 90, 100, 40], "label": "BR" }
+\t])
+\tvar f0: String = rt.ui.focused_id
+\trt.ui._move_focus_2d(Vector2(1.0, 0.0))
+\tvar f_right: String = rt.ui.focused_id
+\trt.ui._move_focus_2d(Vector2(0.0, 1.0))
+\tvar f_down: String = rt.ui.focused_id
+\trt.ui._move_focus_2d(Vector2(-1.0, 0.0))
+\tvar f_left: String = rt.ui.focused_id
+
+\t_report = {
+\t\t"spawned_ok": spawned != null and absf((spawned as Node3D).position.x - 2.0) < 0.01,
+\t\t"pooled_ok": pooled != null and absf((pooled as Node3D).position.x - 0.5) < 0.01,
+\t\t"vc_ok": vc_ok,
+\t\t"sky_preserved": sky_preserved,
+\t\t"focus_2d_ok": f0 == "tl" and f_right == "tr" and f_down == "br" and f_left == "bl"
+\t}
+
+func step_game(_dt: float, _inp: Dictionary, _rt: Node3D) -> void:
+\tif not _done:
+\t\t_done = true
+\t\tprint("CALLV_PROBE_JSON:" + JSON.stringify(_report))
+
+func _check_vc(n: Node) -> bool:
+\tif n is MeshInstance3D:
+\t\tvar mi := n as MeshInstance3D
+\t\tif mi.mesh != null and mi.mesh.get_surface_count() > 0:
+\t\t\tvar mat := mi.get_active_material(0) as BaseMaterial3D
+\t\t\tif mat != null and mat.vertex_color_use_as_albedo:
+\t\t\t\treturn true
+\tfor c in n.get_children():
+\t\tif _check_vc(c):
+\t\t\treturn true
+\treturn false
+`, 'utf8')
+
+  const res = spawnSync(godot, ['--headless', '--path', outDir, '--quit-after', '4'], { encoding: 'utf8' })
+  assert.equal(res.status, 0, `Godot exited with ${res.status}:\n${res.stdout}\n${res.stderr}`)
+  assert.equal(res.stderr.trim(), '', `Godot emitted stderr:\n${res.stderr}`)
+  const line = res.stdout.split('\n').find(l => l.includes('CALLV_PROBE_JSON:'))
+  assert.ok(line, `Missing CALLV_PROBE_JSON in:\n${res.stdout}`)
+  const parsed = JSON.parse(line.slice(line.indexOf('CALLV_PROBE_JSON:') + 'CALLV_PROBE_JSON:'.length))
+  assert.deepEqual(parsed, {
+    spawned_ok: true,
+    pooled_ok: true,
+    vc_ok: true,
+    sky_preserved: true,
+    focus_2d_ok: true
+  })
+})
+
+test('exportGodotProject bundles Canvas2D, textures, shaders, and fonts and executes Ridgetop ShaderMaterial + Canvas2D in Godot 4', async t => {
+  const outDir = await mkdtemp(join(tmpdir(), 'ridgetop-godot-c2d-shader-'))
+  t.after(() => rm(outDir, { recursive: true, force: true }))
+
+  const { models, audio, iconPng } = makeTestAssets()
+  await exportGodotProject({
+    outDir,
+    name: 'Canvas Shader Probe',
+    slug: 'canvas-shader-probe',
+    models,
+    audio,
+    textures: {
+      portrait_hero: iconPng
+    },
+    shaders: {
+      sky_bg: 'shader_type canvas_item;\nuniform float uShift = 0.0;\nvoid fragment() {\n  COLOR = vec4(0.08 + uShift * 0.1, 0.14, 0.28, 1.0);\n}\n',
+      vignette_post: 'shader_type canvas_item;\nuniform sampler2D uScene : hint_screen_texture, filter_linear_mipmap;\nvoid fragment() {\n  COLOR = texture(uScene, SCREEN_UV);\n}\n'
+    },
+    gameData: {
+      game: 'canvas-shader-probe',
+      entry: 'probe_c2d.gd'
+    },
+    iconPng
+  })
+
+  await access(join(outDir, 'scripts', 'ridgetop_canvas2d.gd'))
+  await access(join(outDir, 'assets', 'textures', 'portrait_hero.png'))
+  await access(join(outDir, 'assets', 'shaders', 'sky_bg.gdshader'))
+  await access(join(outDir, 'assets', 'shaders', 'vignette_post.gdshader'))
+  await access(join(outDir, 'assets', 'fonts', 'ui_bold.ttf'))
+
+  const c2dGd = await readFile(join(outDir, 'scripts', 'ridgetop_canvas2d.gd'), 'utf8')
+  assert.ok(!c2dGd.includes('\\t'), 'ridgetop_canvas2d.gd must use literal tabs')
+  assert.ok(!c2dGd.includes('.look_at('), 'ridgetop_canvas2d.gd must not call .look_at(')
+
+  const godot = await findGodot()
+  if (!godot) return
+
+  await mkdir(join(outDir, 'scripts', 'compiled'), { recursive: true })
+  await writeFile(join(outDir, 'scripts', 'compiled', 'rt.gd'), readGodotRuntimeTemplate('rt.gd'), 'utf8')
+  await writeFile(join(outDir, 'scripts', 'compiled', 'probe_c2d.gd'), `extends RefCounted
+var _layer: Control = null
+var _drew: bool = false
+var _reported: bool = false
+var _shader_ok: bool = false
+var _measure_w: float = 0.0
+
+func init_game(rt: Node3D, _gd: Dictionary) -> void:
+\trt.set_ridgetop_shader_enabled(true)
+\trt.set_backdrop_shader("sky_bg", { "uShift": 0.5 })
+\trt.set_post_shader("vignette_post", {})
+\tvar spawned = rt.callv("spawn_model", ["beacon", [0, 0, 0], null])
+\t_shader_ok = _has_shader_mat(spawned)
+\t_layer = rt.callv("create_canvas2d_layer", ["ProbeLayer", 5])
+\tvar ctx = _layer.get_context()
+\t_measure_w = float(ctx.measureText("Crown").get("width", 0.0))
+\t_layer.set_draw_callback(func(c):
+\t\tvar lg = c.createLinearGradient(0, 0, 120, 40)
+\t\tlg.addColorStop(0.0, "#f0c060")
+\t\tlg.addColorStop(1.0, "#b87a24")
+\t\tc.fillStyle = lg
+\t\tc.beginPath()
+\t\tc.moveTo(20, 10)
+\t\tc.arcTo(120, 10, 120, 50, 10)
+\t\tc.arcTo(120, 50, 10, 50, 10)
+\t\tc.arcTo(10, 50, 10, 10, 10)
+\t\tc.arcTo(10, 10, 120, 10, 10)
+\t\tc.closePath()
+\t\tc.fill()
+\t\tc.save()
+\t\tc.beginPath()
+\t\tc.rect(0, 0, 200, 100)
+\t\tc.clip()
+\t\tc.beginPath()
+\t\tc.rect(0, 0, 200, 100)
+\t\tc.rect(40, 20, 60, 30)
+\t\tc.fill("evenodd")
+\t\tc.drawImage({ "__rt_image": "portrait_hero", "width": 64, "height": 64 }, 12, 12, 32, 32)
+\t\tc.strokeStyle = "#080c18"
+\t\tc.lineWidth = 3.0
+\t\tc.strokeText("Play ★", 60, 30)
+\t\tc.fillStyle = "#ffffff"
+\t\tc.fillText("Play ★", 60, 30)
+\t\tc.restore()
+\t\t_drew = true
+\t)
+\t_layer.request_redraw()
+
+func build_ui(_vp: Vector2, _rt: Node3D) -> Variant:
+\treturn null
+
+func step_game(_dt: float, _inp: Dictionary, _rt: Node3D) -> void:
+\tif not _reported and _drew:
+\t\t_reported = true
+\t\tprint("C2D_SHADER_JSON:" + JSON.stringify({
+\t\t\t"shader_ok": _shader_ok,
+\t\t\t"drew": _drew,
+\t\t\t"measure_ok": _measure_w > 5.0
+\t\t}))
+
+func _has_shader_mat(n: Node) -> bool:
+\tif n == null:
+\t\treturn false
+\tif n is MeshInstance3D:
+\t\tvar mi := n as MeshInstance3D
+\t\tif mi.mesh != null and mi.mesh.get_surface_count() > 0:
+\t\t\tif mi.get_active_material(0) is ShaderMaterial:
+\t\t\t\treturn true
+\tfor c in n.get_children():
+\t\tif _has_shader_mat(c):
+\t\t\treturn true
+\treturn false
+`, 'utf8')
+
+  const res = spawnSync(godot, ['--headless', '--path', outDir, '--quit-after', '5'], { encoding: 'utf8' })
+  assert.equal(res.status, 0, `Godot exited with ${res.status}:\n${res.stdout}\n${res.stderr}`)
+  assert.equal(res.stderr.trim(), '', `Godot emitted stderr:\n${res.stderr}`)
+  const line = res.stdout.split('\n').find(l => l.includes('C2D_SHADER_JSON:'))
+  assert.ok(line, `Missing C2D_SHADER_JSON in:\n${res.stdout}`)
+  const parsed = JSON.parse(line.slice(line.indexOf('C2D_SHADER_JSON:') + 'C2D_SHADER_JSON:'.length))
+  assert.deepEqual(parsed, {
+    shader_ok: true,
+    drew: true,
+    measure_ok: true
+  })
 })

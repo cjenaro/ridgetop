@@ -92,7 +92,7 @@ export function switchHasOuterContinue(node: ts.Node): boolean {
  */
 export function findBoxedVars(root: ts.Node): Set<string> {
   const boxed = new Set<string>()
-  type Scope = { decls: Set<string>; localFuncs: Set<string>; captured: Set<string>; mutated: Set<string> }
+  type Scope = { decls: Set<string>; localFuncs: Set<string>; seenFuncDecls: Set<string>; captured: Set<string>; mutated: Set<string>; forwardCalledFuncs: Set<string> }
   const scopeOf = new Map<ts.Node, Scope>()
 
   function isFuncBoundary(node: ts.Node) {
@@ -107,7 +107,7 @@ export function findBoxedVars(root: ts.Node): Set<string> {
         current.decls.add(node.name.text)
         current.localFuncs.add(node.name.text)
       }
-      const next: Scope = { decls: new Set(), localFuncs: new Set(), captured: new Set(), mutated: new Set() }
+      const next: Scope = { decls: new Set(), localFuncs: new Set(), seenFuncDecls: new Set(), captured: new Set(), mutated: new Set(), forwardCalledFuncs: new Set() }
       scopeOf.set(node, next)
       if (ts.isFunctionLike(node)) {
         for (const p of node.parameters) collectBindingNames(p.name, next.decls)
@@ -128,7 +128,7 @@ export function findBoxedVars(root: ts.Node): Set<string> {
     ts.forEachChild(node, c => pass1(c, current))
   }
 
-  const rootScope: Scope = { decls: new Set(), localFuncs: new Set(), captured: new Set(), mutated: new Set() }
+  const rootScope: Scope = { decls: new Set(), localFuncs: new Set(), seenFuncDecls: new Set(), captured: new Set(), mutated: new Set(), forwardCalledFuncs: new Set() }
   scopeOf.set(root, rootScope)
   ts.forEachChild(root, c => pass1(c, rootScope))
 
@@ -140,6 +140,9 @@ export function findBoxedVars(root: ts.Node): Set<string> {
       if (stack[i].decls.has(name)) {
         if (isMut) stack[i].mutated.add(name)
         if (stack[i] !== inner) stack[i].captured.add(name)
+        else if (stack[i].localFuncs.has(name) && !stack[i].seenFuncDecls.has(name)) {
+          stack[i].forwardCalledFuncs.add(name)
+        }
         return
       }
     }
@@ -160,6 +163,9 @@ export function findBoxedVars(root: ts.Node): Set<string> {
   }
   function pass2(node: ts.Node) {
     if (isFuncBoundary(node)) {
+      if (ts.isFunctionDeclaration(node) && node.name && stack.length > 1) {
+        stack[stack.length - 1].seenFuncDecls.add(node.name.text)
+      }
       const sc = scopeOf.get(node)
       if (sc) {
         stack.push(sc)
@@ -187,6 +193,7 @@ export function findBoxedVars(root: ts.Node): Set<string> {
     for (const name of sc.captured) {
       if (sc.mutated.has(name) || sc.localFuncs.has(name)) boxed.add(name)
     }
+    for (const name of sc.forwardCalledFuncs) boxed.add(name)
   }
   return boxed
 }

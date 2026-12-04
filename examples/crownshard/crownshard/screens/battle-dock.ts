@@ -1,7 +1,7 @@
 import { boxNode, column, row, spacerNode } from 'ridgetop/ui'
 import type { CanvasWidgetDrawState, LayoutNode, LayoutRect } from 'ridgetop/ui'
 import { HERO_SPECS, RARITY_META, TACTIC_BY_ID } from '../data.ts'
-import { cameraCardinalHeading } from '../scene.ts'
+import { cameraCardinalHeading } from '../scene/camera-math.ts'
 import { armSkill, armTacticCard, canUndoMove, computeUnitBondAssist, effectiveSpeed, evaluateFacingExposure, formatBattleSpeedLabel, formatOpportunityWarning, getEffectiveHeroSkill, getEffectiveHeroTitle, getHeroByUid, getHeroPassive, getHeroSkill, getTacticByUid, getUnitByUid, heroLevelProgress } from '../simulation.ts'
 import { drawApMeter, drawButton, drawCameraCompassButton, drawCombatForecast, drawDeployHeroChip, drawEmptyNote, drawEndTurnButton, drawForecastAltChip, drawIconButton, drawLabel, drawPanel, drawSheet, drawSkillTile, drawTacticCard, drawText, drawUnitCard, COLOR, RADIUS, TIER_COLOR } from '../ui-art.ts'
 import { uiCopy } from '../viewport-profile.ts'

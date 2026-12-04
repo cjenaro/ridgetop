@@ -894,3 +894,238 @@ export function inc(a: number, b = 2) {
   assert.ok(rt.startsWith('extends RefCounted\n'))
   assert.ok(rt.includes('static func mod(res_path: String) -> Object:'))
 })
+
+test('TS -> GDScript compiler handles Reflect, Object.is, inline lambda defaults, forward local functions, host globals, Map/Set int-float parity, and RefCounted cycle cleanup in Godot 4', async t => {
+  const projectDir = await mkdtemp(join(tmpdir(), 'ridgetop-gd-reflect-'))
+  t.after(() => rm(projectDir, { recursive: true, force: true }))
+
+  const modTs = join(projectDir, 'reflect_cases.ts')
+  await writeFile(modTs, `
+declare const window: unknown
+declare const document: unknown
+
+// Top-level variable holding a module function reference (previously caused RefCounted self-cycle leak on exit)
+export function topHelper(x: number): number { return x * 3 }
+export const topTable = { fn: topHelper }
+
+export function runReflectAndRuntimeSuite(cb: () => number = () => 19) {
+  // 1. Forward-called local function declaration inside a function
+  const fVal = forwardLocal(7) + topTable.fn(2)
+  function forwardLocal(n: number): number {
+    return n + 5
+  }
+
+  // 2. Inline arrow function inside ternary & default parameter
+  const ternFn = (true ? (v: number) => v + 4 : (v: number) => v - 4)
+  const lambdaDefault = cb() + ternFn(6)
+
+  // 3. Reflect.has, Reflect.deleteProperty, Reflect.ownKeys
+  const rec: Record<string, number> = { alpha: 1, beta: 2, gamma: 3 }
+  const hadBeta = Reflect.has(rec, 'beta')
+  const deletedBeta = Reflect.deleteProperty(rec, 'beta')
+  const hasBetaAfter = Reflect.has(rec, 'beta')
+  const ownKeys = Reflect.ownKeys(rec)
+
+  // 4. Object.is (-0 vs +0, NaN vs NaN), parseFloat, parseInt, Date.now, String.fromCharCode
+  const negZeroDiff = Object.is(-0, 0)
+  const nanSame = Object.is(Number.NaN, Number.NaN)
+  const pf = Number.parseFloat('  3.5px ')
+  const piHex = Number.parseInt('0x2a', 16)
+  const nowOk = Date.now() > 1700000000000
+  const chA = String.fromCharCode(65, 66)
+
+  // 5. Safe typeof on undeclared browser globals + HOST_UNDEFINED_GLOBALS
+  const winType = typeof window
+  const docNull = document === null || document === undefined
+
+  // 6. Map / Set SameValueZero int vs float key parity (1 vs 1.0)
+  const mp = new Map<number, string>()
+  mp.set(1, 'one')
+  const floatKeyLookup = mp.get(1 / 2 + 0.5)
+  const st = new Set<number>([2])
+  const floatSetHas = st.has(4 / 2)
+
+  // 7. Extended array & string builtins
+  const arr = [2, 3]
+  const newLen = arr.unshift(1)
+  const flatArr = [[1, 2], [3]].flat()
+  const padded = '7'.padEnd(3, '0')
+  const rep = 'ab'.repeat(3)
+
+  return {
+    fVal,
+    lambdaDefault,
+    hadBeta,
+    deletedBeta,
+    hasBetaAfter,
+    ownKeys,
+    negZeroDiff,
+    nanSame,
+    pf,
+    piHex,
+    nowOk,
+    chA,
+    winType,
+    docNull,
+    floatKeyLookup,
+    floatSetHas,
+    arr,
+    newLen,
+    flatArr,
+    padded,
+    rep
+  }
+}
+`, 'utf8')
+
+  await compileTsProjectToGodot({
+    entries: [modTs],
+    rootDir: projectDir,
+    outDir: join(projectDir, 'scripts', 'compiled')
+  })
+
+  await writeFile(join(projectDir, 'project.godot'), `config_version=5\n[application]\nconfig/name="ReflectCheck"\n`, 'utf8')
+
+  const godot = await findGodot()
+  if (!godot) return
+
+  const gd = await runGodotHarness(godot, projectDir, `extends SceneTree
+const RT = preload("res://scripts/compiled/rt.gd")
+func _init() -> void:
+\tvar m = RT.mod("res://scripts/compiled/reflect_cases.gd")
+\tvar out = m.runReflectAndRuntimeSuite()
+\tprint("PARITY_JSON:" + JSON.stringify(out))
+\tRT.clear_modules()
+\tquit()
+`)
+
+  assert.equal(gd.fVal, 18)
+  assert.equal(gd.lambdaDefault, 29)
+  assert.equal(gd.hadBeta, true)
+  assert.equal(gd.deletedBeta, true)
+  assert.equal(gd.hasBetaAfter, false)
+  assert.deepEqual(gd.ownKeys, ['alpha', 'gamma'])
+  assert.equal(gd.negZeroDiff, false)
+  assert.equal(gd.nanSame, true)
+  assert.equal(gd.pf, 3.5)
+  assert.equal(gd.piHex, 42)
+  assert.equal(gd.nowOk, true)
+  assert.equal(gd.chA, 'AB')
+  assert.equal(gd.winType, 'undefined')
+  assert.equal(gd.docNull, true)
+  assert.equal(gd.floatKeyLookup, 'one')
+  assert.equal(gd.floatSetHas, true)
+  assert.deepEqual(gd.arr, [1, 2, 3])
+  assert.equal(gd.newLen, 3)
+  assert.deepEqual(gd.flatArr, [1, 2, 3])
+  assert.equal(gd.padded, '700')
+  assert.equal(gd.rep, 'ababab')
+})
+
+test('TS -> GDScript compiler compiles Crownshard godot-entry + full tactical simulation and runs Stage 1 combat in Godot 4', async t => {
+  const projectDir = await mkdtemp(join(tmpdir(), 'ridgetop-gd-crownshard-'))
+  t.after(() => rm(projectDir, { recursive: true, force: true }))
+
+  const crownshardRoot = join(repoRoot, 'examples', 'crownshard')
+  const entryTs = join(crownshardRoot, 'crownshard', 'godot-entry.ts')
+  const simTs = join(crownshardRoot, 'crownshard', 'simulation.ts')
+  const compiled = await compileTsProjectToGodot({
+    entries: [entryTs, simTs],
+    rootDir: crownshardRoot,
+    outDir: join(projectDir, 'scripts', 'compiled')
+  })
+  assert.ok(compiled.files.some(f => f.endsWith('crownshard/godot-entry.gd')))
+  assert.ok(compiled.files.some(f => f.endsWith('crownshard/simulation.gd')))
+
+  await writeFile(join(projectDir, 'project.godot'), `config_version=5\n[application]\nconfig/name="CrownshardSimParity"\n`, 'utf8')
+
+  const godot = await findGodot()
+  if (!godot) return
+
+  const gd = await runGodotHarness(godot, projectDir, `extends SceneTree
+const RT = preload("res://scripts/compiled/rt.gd")
+func _init() -> void:
+\tvar sim = RT.mod("res://scripts/compiled/crownshard/simulation.gd")
+\tvar state = sim.createInitialState.call(1337, null)
+\tsim.startChapterBattle.call(state, 0, 0, { "tier": "normal" })
+\tif state["battle"]["objectiveIntroTimer"] > 0:
+\t\tsim.dismissBattleObjectiveIntro.call(state)
+\tvar deploy_count = state["battle"]["deployTiles"].size()
+\tsim.confirmDeployment.call(state)
+\tvar phase_after_deploy = state["battle"]["phase"]
+\tsim.toggleAutoBattle.call(state)
+\tfor _i in range(420):
+\t\tsim.stepGame.call(state, 0.05)
+\t\tif state["battle"]["phase"] == "victory" or state["battle"]["phase"] == "defeat":
+\t\t\tbreak
+\tprint("PARITY_JSON:" + JSON.stringify({
+\t\t"deployCount": deploy_count,
+\t\t"phaseAfterDeploy": phase_after_deploy,
+\t\t"finalPhase": state["battle"]["phase"],
+\t\t"battlesWon": state["campaign"]["battlesWon"]
+\t}))
+\tRT.clear_modules()
+\tquit()
+`)
+
+  assert.ok(gd.deployCount >= 3)
+  assert.equal(gd.phaseAfterDeploy, 'player')
+  assert.equal(gd.finalPhase, 'victory')
+  assert.equal(gd.battlesWon, 1)
+})
+
+test('TS -> GDScript compiler supports RegExp literals, Number.toString(radix), localeCompare, and optional-chained array null guards', async t => {
+  const projectDir = await mkdtemp(join(tmpdir(), 'ridgetop-gd-regex-ui-'))
+  t.after(() => rm(projectDir, { recursive: true, force: true }))
+
+  const probeTs = join(projectDir, 'regex_ui.ts')
+  await writeFile(probeTs, `export function runRegexAndUiHelpers() {
+  const tokens = 'ATK +12 · CRIT +8%, DEF +3'.split(/[,·]+/).map(s => s.trim())
+  const isHeroKey = /^hero_(\\d+)$/i.test('HERO_42')
+  const execMatch = new RegExp('stage_(\\\\d+)').exec('world_stage_17_boss')
+  const snakeToTitle = 'frost_pass_ridge'.replace(/(^|_)([a-z])/g, m => m.replace('_', ' ').toUpperCase())
+  const hexAlpha = Math.round(52 + 0.5 * 44).toString(16).padStart(2, '0')
+  const sortedNames = ['vesper', 'aldric', 'lyra'].sort((a, b) => a.localeCompare(b))
+  const maybeDanger: { tiles: { col: number; row: number }[] } | null = null
+  const optFound = (maybeDanger as { tiles: { col: number; row: number }[] } | null)?.tiles.find(t => t.col === 1)
+  const optSome = (maybeDanger as { tiles: { col: number; row: number }[] } | null)?.tiles.some(t => t.row === 2)
+  return {
+    tokens,
+    isHeroKey,
+    execCap: execMatch ? execMatch[1] : null,
+    snakeToTitle,
+    hexAlpha,
+    sortedNames,
+    optFound: optFound ?? null,
+    optSome: optSome ?? null
+  }
+}
+`, 'utf8')
+
+  await compileTsProjectToGodot({
+    entries: [probeTs],
+    rootDir: projectDir,
+    outDir: join(projectDir, 'scripts', 'compiled')
+  })
+
+  const godot = await findGodot()
+  if (!godot) return
+
+  const gd = await runGodotHarness(godot, projectDir, `extends SceneTree
+const RT = preload("res://scripts/compiled/rt.gd")
+func _init() -> void:
+\tvar mod = RT.mod("res://scripts/compiled/regex_ui.gd")
+\tprint("PARITY_JSON:" + JSON.stringify(mod.runRegexAndUiHelpers.call()))
+\tRT.clear_modules()
+\tquit()
+`)
+
+  assert.deepEqual(gd.tokens, ['ATK +12', 'CRIT +8%', 'DEF +3'])
+  assert.equal(gd.isHeroKey, true)
+  assert.equal(gd.execCap, '17')
+  assert.equal(gd.snakeToTitle, 'Frost Pass Ridge')
+  assert.equal(gd.hexAlpha, '4a')
+  assert.deepEqual(gd.sortedNames, ['aldric', 'lyra', 'vesper'])
+  assert.equal(gd.optFound, null)
+  assert.equal(gd.optSome, null)
+})
