@@ -242,7 +242,7 @@ test('Rogue Shadow Step grants +20% Backstab crit chance on top of base Backstab
   placeUnit(battle, enemy, 3, 2)
   enemy.facing = 'e' // Facing east, so attacking from west (2, 2) is Backstab!
 
-  // Knight backstab: 0.25 base + 0.20 backstab = 0.45
+  // Knight backstab: 0.25 base + 0.15 backstab = 0.40
   placeUnit(battle, rogue, 0, 0)
   placeUnit(battle, knight, 2, 2)
   battle.phase = 'player'
@@ -251,9 +251,9 @@ test('Rogue Shadow Step grants +20% Backstab crit chance on top of base Backstab
   selectHeroByUid(state, knight.uid)
   const fcKnight = computeCombatForecast(state, 3, 2)!
   assert.equal(fcKnight.attackArc, 'back')
-  assert.ok(Math.abs(fcKnight.critChance - 0.45) < 1e-6, `Expected Knight backstab crit 0.45, got ${fcKnight.critChance}`)
+  assert.ok(Math.abs(fcKnight.critChance - 0.40) < 1e-6, `Expected Knight backstab crit 0.40, got ${fcKnight.critChance}`)
 
-  // Rogue backstab: 0.25 base + 0.20 backstab + 0.20 Shadow Step = 0.65!
+  // Rogue backstab: 0.25 base + 0.15 backstab + 0.12 Shadow Step = 0.52!
   placeUnit(battle, knight, 0, 0)
   placeUnit(battle, rogue, 2, 2)
   battle.activeUnitUid = rogue.uid
@@ -261,7 +261,7 @@ test('Rogue Shadow Step grants +20% Backstab crit chance on top of base Backstab
   selectHeroByUid(state, rogue.uid)
   const fcRogue = computeCombatForecast(state, 3, 2)!
   assert.equal(fcRogue.attackArc, 'back')
-  assert.ok(Math.abs(fcRogue.critChance - 0.65) < 1e-6, `Expected Rogue backstab crit 0.65, got ${fcRogue.critChance}`)
+  assert.ok(Math.abs(fcRogue.critChance - 0.52) < 1e-6, `Expected Rogue backstab crit 0.52, got ${fcRogue.critChance}`)
 })
 
 test('Cleric Overflowing Grace converts excess healing into Shield up to 50% target maxHp', () => {
@@ -279,8 +279,8 @@ test('Cleric Overflowing Grace converts excess healing into Shield up to 50% tar
   placeUnit(battle, cleric, 1, 2)
   placeUnit(battle, knight, 2, 2)
 
-  // Knight is at full HP (maxHp = 74 -> 50% cap = 37), 0 shield.
-  // Sunbeam Mend heals 28 + 8 base Shield -> 28 overheal converts into Shield -> total 8 + 28 = 36 (<= 37 cap)
+  // Knight is at full HP (maxHp = 78 -> 50% cap = 39), 0 shield.
+  // Sunbeam Mend heals 20 + round(14*0.4)=6 = 26 + 8 base Shield -> 26 overheal converts into Shield -> total 8 + 26 = 34 (<= 39 cap)
   knight.hp = knight.maxHp
   knight.shield = 0
   battle.phase = 'player'
@@ -292,10 +292,12 @@ test('Cleric Overflowing Grace converts excess healing into Shield up to 50% tar
 
   const fc = computeCombatForecast(state, 2, 2)!
   assert.ok(fc)
-  assert.equal(fc.shieldAmount, 36, 'Forecast must include 8 base Shield + 28 Overflowing Grace overheal Shield')
+  const expectedHeal = 20 + Math.round(cleric.atk * 0.4)
+  const expectedTotalShield = 8 + expectedHeal
+  assert.equal(fc.shieldAmount, expectedTotalShield, 'Forecast must include 8 base Shield + scaled Overflowing Grace overheal Shield')
 
   assert.equal(selectTile(state, 2, 2), true)
-  assert.equal(knight.shield, 36, 'Live Sunbeam Mend overheal must convert into Shield matching forecast')
+  assert.equal(knight.shield, expectedTotalShield, 'Live Sunbeam Mend overheal must convert into Shield matching forecast')
 
   // Casting again at 36 shield caps overheal conversion at 50% maxHp (37):
   // base shield (8) already pushes shield past 37 (36+8=44), so overheal adds 0 extra beyond base shield
@@ -540,7 +542,7 @@ test('Paladin Vengeful Aegis boosts frontal shielded Counter-Attack by +30% and 
   enemy.crit = 0
 
   const baseCounterDmg = computeCounterDamage(battle, paladin, enemy).normalDmg
-  const boostedCounterDmg = computeCounterDamage(battle, paladin, enemy, { counterMul: 1.30 }).normalDmg
+  const boostedCounterDmg = computeCounterDamage(battle, paladin, enemy, { counterMul: 1.20 }).normalDmg
   assert.ok(boostedCounterDmg > baseCounterDmg, `Vengeful Aegis counter (${boostedCounterDmg}) must exceed base (${baseCounterDmg})`)
 
   // Let enemy execute its frontal melee turn against shielded Paladin!
@@ -551,7 +553,7 @@ test('Paladin Vengeful Aegis boosts frontal shielded Counter-Attack by +30% and 
   const enemyHpBefore = enemy.hp
   for (let i = 0; i < 6; i++) stepGame(state, STEP)
 
-  assert.equal(enemyHpBefore - enemy.hp, boostedCounterDmg, 'Shielded Paladin must deal +30% Vengeful Aegis counter damage')
+  assert.equal(enemyHpBefore - enemy.hp, boostedCounterDmg, 'Shielded Paladin must deal +20% Vengeful Aegis counter damage')
   // Paladin had 20 shield, absorbed enemy hit (e.g. ~8), then gained +4 Shield on counter!
   assert.ok(paladin.shield > 20 - 14, 'Paladin must receive +4 bonus Shield on Vengeful Aegis counter')
 })
@@ -727,7 +729,7 @@ test('Equipment Special Effects trigger accurately in stats, movement, combat fo
   assert.equal(fcBasicRuned.normalDmg, fcBasicBare.normalDmg, 'Runed Chainmail must only reduce skill damage, not basic attacks')
 
   // 6. Sunsteel Blade (+15% vs Burn/Stun), Frostbite Staff (+15% vs Slow), Dragonfang Halberd (+10% pierce vs DEF >= 5), Solis Crownblade (+10% vs Boss & +1 AP on first KO)
-  Object.assign(foe2, { armorId: undefined, def: 8, isBoss: true, burnTurns: 0, slowTurns: 0, hp: 150, maxHp: 150 })
+  Object.assign(foe2, { armorId: undefined, def: 16, isBoss: true, burnTurns: 0, slowTurns: 0, hp: 150, maxHp: 150 })
   Object.assign(mage, { weaponId: undefined, relicId: undefined })
   const fcBase = computeCombatForecast(state, 5, 4)!
 

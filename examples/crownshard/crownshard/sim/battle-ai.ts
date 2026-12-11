@@ -12,12 +12,12 @@ import { chooseFrostwyrmSpecial, chooseLichVaelenSoulNova, closestFootprintCell,
 import { IGNIS_TITAN_GEYSER_IGNITE_RADIUS, igniteNearbyLavaGeysers } from '../expansion-endgame.ts'
 import { hasMutator } from '../mutators.ts'
 import { chooseBossTelegraphPlan, computeBossTelegraphCells, createBossTelegraphZone } from '../boss-telegraphs.ts'
-import { manhattan, addFloat, isBattleEnded, faceToward, computeTurnOrderPreview, unitAt, cellCentres } from './core.ts'
+import { manhattan, addFloat, isBattleEnded, faceToward, computeTurnOrderPreview, unitAt, cellCentres, computeMitigatedDamage } from './core.ts'
 import { effectiveAttackRange, hasLineOfSight, computeAttackArc, computeMoveTiles, findGridPath, getPatternCells } from './battle-grid.ts'
 import { interruptBossTelegraphsOnStun, applyHealAndShield, damageBarricade, handleUnitDefeat, triggerBossPhasesAfterCombo, applyDamage, applyStatus, triggerBossPhasesAfterDisplacement, checkTileObjectiveInteractions, checkBattleOutcome, telegraphBurstAccent } from './battle-effects.ts'
 import { detonateDueBossTelegraphs, executeBasicAttack } from './battle-actions.ts'
 
-/** Alive allies whose Taunt forces `enemy` to prioritize targeting them. */
+/** Alive allies whose Taunt forces `enemy` to prioritize targeting them (within TAUNT_RADIUS or immediate reach). */
 export function findProvokingTaunters(
   battle: BattleState,
   enemy: BattleUnit,
@@ -25,8 +25,107 @@ export function findProvokingTaunters(
 ): BattleUnit[] {
   const pool = allies ?? battle.units.filter(u => u.alive && u.team === 'ally')
   const moveBudget = Math.max(1, enemy.move - (enemy.slowTurns > 0 ? 1 : 0))
-  const reachRadius = Math.max(TAUNT_RADIUS, moveBudget + enemy.range)
-  return pool.filter(a => a.alive && a.tauntTurns > 0 && manhattan(enemy.col, enemy.row, a.col, a.row) <= reachRadius)
+  const reachRadius = Math.min(TAUNT_RADIUS + 1, Math.max(TAUNT_RADIUS, moveBudget + enemy.range))
+  return pool.filter(a => {
+    if (!a.alive || a.tauntTurns <= 0) return false
+    const origin = closestFootprintCell(a.col, a.row, enemy)
+    const d = manhattan(origin.col, origin.row, a.col, a.row)
+    if (d > reachRadius) return false
+    if (d <= enemy.range && (enemy.isBoss || hasLineOfSight(battle, origin.col, origin.row, a.col, a.row, false))) {
+      return true
+    }
+    return d <= TAUNT_RADIUS
+  })
+}
+
+function heroPriorityWeight(hero: BattleUnit): number {
+  if (hero.heroId === 'cleric') return 18
+  if (hero.heroId === 'archer') return 15
+  if (hero.heroId === 'mage' || hero.heroId === 'cryomancer') return 14
+  if (hero.heroId === 'rogue') return 10
+  return 0
+}
+
+function scoreEnemyTargetPriority(
+  battle: BattleState,
+  enemy: BattleUnit,
+  hero: BattleUnit,
+  inRangeNow: boolean,
+  exploitsChill: boolean
+): number {
+  const d = distanceBetweenUnits(enemy, hero)
+  const estDmg = computeMitigatedDamage(enemy.atk * 1.1, hero.def, 4)
+  const ehp = hero.hp + hero.shield
+  const hpRatio = hero.hp / Math.max(1, hero.maxHp)
+  let score = 0
+  if (inRangeNow) score += 45
+  if (estDmg >= ehp) score += inRangeNow ? 120 : 65
+  score += Math.round((1 - hpRatio) * 55)
+  score += heroPriorityWeight(hero)
+  if (exploitsChill && hero.slowTurns > 0) score += 28
+  const moveBudget = Math.max(1, enemy.move - (enemy.slowTurns > 0 ? 1 : 0))
+  if (d <= moveBudget + enemy.range) score += 22
+  score -= d * 9
+  return score
+}
+
+/** Pick the AoE center tile within range that catches the most living allies (defaulting to primary target). */
+function findBestAoeCenter(
+  battle: BattleState,
+  enemy: BattleUnit,
+  primaryTarget: BattleUnit,
+  pattern: 'single' | 'cross' | 'cross2' | 'area3' | 'aura'
+): { col: number; row: number } {
+  if (pattern === 'single' || pattern === 'aura') {
+    return { col: primaryTarget.col, row: primaryTarget.row }
+  }
+  const allies = battle.units.filter(u => u.alive && u.team === 'ally')
+  let bestCol = primaryTarget.col
+  let bestRow = primaryTarget.row
+  let bestScore = -9999
+
+  const candidates: { col: number; row: number }[] = [{ col: primaryTarget.col, row: primaryTarget.row }]
+  const seen = new Set<string>([`${primaryTarget.col},${primaryTarget.row}`])
+  const addCandidate = (c: number, r: number): void => {
+    if (c < 0 || c >= battle.cols || r < 0 || r >= battle.rows) return
+    const key = `${c},${r}`
+    if (seen.has(key)) return
+    seen.add(key)
+    const origin = closestFootprintCell(c, r, enemy)
+    const effR = effectiveAttackRange(battle, origin.col, origin.row, c, r, enemy.range)
+    if (manhattan(origin.col, origin.row, c, r) > effR) return
+    candidates.push({ col: c, row: r })
+  }
+
+  for (const a of allies) {
+    addCandidate(a.col, a.row)
+    addCandidate(a.col + 1, a.row)
+    addCandidate(a.col - 1, a.row)
+    addCandidate(a.col, a.row + 1)
+    addCandidate(a.col, a.row - 1)
+  }
+
+  for (const cand of candidates) {
+    const cells = pattern === 'cross2'
+      ? computeBossTelegraphCells(battle, cand.col, cand.row, 'cross2')
+      : getPatternCells(cand.col, cand.row, pattern, battle.cols, battle.rows)
+    let hitCount = 0
+    let weighted = 0
+    for (const c of cells) {
+      const u = unitAt(battle, c.col, c.row)
+      if (!u || u.team !== 'ally') continue
+      hitCount += 1
+      const hpRatio = u.hp / Math.max(1, u.maxHp)
+      weighted += 50 + Math.round((1 - hpRatio) * 30) + heroPriorityWeight(u)
+      if (u.uid === primaryTarget.uid) weighted += 10
+    }
+    if (hitCount > 0 && weighted > bestScore) {
+      bestScore = weighted
+      bestCol = cand.col
+      bestRow = cand.row
+    }
+  }
+  return { col: bestCol, row: bestRow }
 }
 
 interface HeroThreatSample {
@@ -88,17 +187,14 @@ export function chooseEnemyTarget(
   const pool = requireInRangeNow ? allies.filter(canHitNow) : allies.slice()
   if (pool.length === 0) return { target: null, provoked: false }
   const exploitsChill = enemy.enemyId === 'ice_wraith' || enemy.enemyId === 'frost_jarl'
-  const prefersLowHpInRange = ai === 'ranged' || ai === 'support' || (ai === 'boss' && enemy.range >= 3)
   const picked = pool.sort((a, b) => {
+    const sa = scoreEnemyTargetPriority(battle, enemy, a, canHitNow(a), exploitsChill)
+    const sb = scoreEnemyTargetPriority(battle, enemy, b, canHitNow(b), exploitsChill)
+    if (sb !== sa) return sb - sa
     const da = distanceBetweenUnits(enemy, a)
     const db = distanceBetweenUnits(enemy, b)
-    if (exploitsChill && da <= enemy.range && db <= enemy.range) {
-      const aSlow = a.slowTurns > 0 ? 1 : 0
-      const bSlow = b.slowTurns > 0 ? 1 : 0
-      if (aSlow !== bSlow) return bSlow - aSlow
-    }
-    if (prefersLowHpInRange && da <= enemy.range && db <= enemy.range) return a.hp - b.hp
-    return da - db
+    if (da !== db) return da - db
+    return a.hp - b.hp
   })[0]
   return { target: picked ?? null, provoked: false }
 }
@@ -127,8 +223,18 @@ export function executeEnemyUnitTurn(state: GameState, enemy: BattleUnit): void 
   const spec = enemy.enemyId ? ENEMY_SPECS[enemy.enemyId] : ENEMY_SPECS.goblin
   const { target, provoked } = chooseEnemyTarget(battle, enemy, allies, spec.ai, false)
 
+  // Check whether any hero is immediately killable in range before burning turn on summon/heal
+  const killableNow = allies.some(a => {
+    const origin = closestFootprintCell(a.col, a.row, enemy)
+    const d = manhattan(origin.col, origin.row, a.col, a.row)
+    const effR = effectiveAttackRange(battle, origin.col, origin.row, a.col, a.row, enemy.range)
+    if (d > effR) return false
+    if (!enemy.isBoss && !hasLineOfSight(battle, origin.col, origin.row, a.col, a.row, false)) return false
+    return computeMitigatedDamage(enemy.atk, a.def, 4) >= a.hp + a.shield
+  })
+
   // Crypt summoners (Bone Necromancer, Ash Inquisitor) raise a Bone Thrall onto an adjacent open tile
-  if (!provoked && canSummonerRaiseMinion(battle, enemy)) {
+  if (!provoked && !killableNow && canSummonerRaiseMinion(battle, enemy)) {
     const summonTile = findBestSummonTile(battle, enemy, target)
     if (summonTile) {
       const summoned = createSummonedEnemyUnit(battle, enemy, 'bone_thrall', summonTile.col, summonTile.row)
@@ -161,18 +267,25 @@ export function executeEnemyUnitTurn(state: GameState, enemy: BattleUnit): void 
     }
   }
 
-  // Support shaman / Mire Matriarch heals injured comrade if NOT provoked by a nearby Taunting tank
-  if ((spec.ai === 'support' || enemy.enemyId === 'mire_matriarch') && !isSummonerArchetype(enemy.enemyId) && !provoked) {
-    const hurt = battle.units
-      .filter(u => u.alive && u.team === 'enemy' && u.hp < u.maxHp * 0.8)
+  // Support shaman / Mire Matriarch heals the most wounded in-range comrade (scaled to maxHp!) unless a kill is open
+  if ((spec.ai === 'support' || enemy.enemyId === 'mire_matriarch') && !isSummonerArchetype(enemy.enemyId) && !provoked && !killableNow) {
+    const hurtInRange = battle.units
+      .filter(u =>
+        u.alive &&
+        u.team === 'enemy' &&
+        u.hp < u.maxHp * 0.72 &&
+        manhattan(enemy.col, enemy.row, u.col, u.row) <= enemy.range
+      )
       .sort((a, b) => (a.hp / a.maxHp) - (b.hp / b.maxHp))[0]
-    if (hurt && manhattan(enemy.col, enemy.row, hurt.col, hurt.row) <= enemy.range) {
-      faceToward(enemy, hurt.x, hurt.z)
+    if (hurtInRange) {
+      const healAmt = Math.max(20, Math.round(hurtInRange.maxHp * 0.25))
+      const shieldAmt = Math.max(8, Math.round(hurtInRange.maxHp * 0.10))
+      faceToward(enemy, hurtInRange.x, hurtInRange.z)
       enemy.animState = 'cast'
       enemy.animTimer = 0.42
       enemy.acted = true
-      state.vfx.push({ kind: 'special', uid: enemy.uid, move: 'shaman_mend', at: [hurt.x, hurt.y, hurt.z], cells: [[hurt.x, hurt.y, hurt.z]] })
-      applyHealAndShield(state, hurt, 22, 6, enemy, { sourceLabel: 'Totem Mend' })
+      state.vfx.push({ kind: 'special', uid: enemy.uid, move: 'shaman_mend', at: [hurtInRange.x, hurtInRange.y, hurtInRange.z], cells: [[hurtInRange.x, hurtInRange.y, hurtInRange.z]] })
+      applyHealAndShield(state, hurtInRange, healAmt, shieldAmt, enemy, { sourceLabel: 'Totem Mend' })
       return
     }
   }
@@ -214,41 +327,77 @@ export function executeEnemyUnitTurn(state: GameState, enemy: BattleUnit): void 
     }
   }
 
-  const scoreCandidateTile = (col: number, row: number): { score: number; canHit: boolean; isObjectiveBreach: boolean; threat: HeroThreatSample } => {
-    const d = manhattan(col, row, target.col, target.row)
+  const scoreCandidateTile = (col: number, row: number): { score: number; canHit: boolean; isObjectiveBreach: boolean; threat: HeroThreatSample; bestHitTarget: BattleUnit | null } => {
     const elev = cellHeightAt(battle, col, row)
-    const tileEffRange = effectiveAttackRange(battle, col, row, target.col, target.row, enemy.range)
-    const tileLoS = enemy.isBoss || hasLineOfSight(battle, col, row, target.col, target.row, false)
-    const canHit = d <= tileEffRange && tileLoS
     const tileCell = battle.cells[row][col]
     const threat = sampleHeroThreatsAtTile(allies, col, row)
+
+    // Evaluate all living heroes from (col, row) to find the strongest reachable attack/kill/flank opportunity
+    let bestHitTarget: BattleUnit | null = null
+    let bestHitBonus = -999
+    for (const hero of allies) {
+      if (provoked && hero.uid !== target.uid) continue
+      const hd = manhattan(col, row, hero.col, hero.row)
+      const hEffR = effectiveAttackRange(battle, col, row, hero.col, hero.row, enemy.range)
+      const hLoS = enemy.isBoss || hasLineOfSight(battle, col, row, hero.col, hero.row, false)
+      if (hd > hEffR || !hLoS) continue
+      const estDmg = computeMitigatedDamage(enemy.atk * 1.1, hero.def, 4)
+      let hitVal = 20 + heroPriorityWeight(hero) + Math.round((1 - hero.hp / Math.max(1, hero.maxHp)) * 40)
+      if (estDmg >= hero.hp + hero.shield) hitVal += 85
+      const arc = computeAttackArc(col, row, hero.col, hero.row, hero.facing)
+      if (arc === 'back') hitVal += 24
+      else if (arc === 'flank') hitVal += 14
+      else if (hd === 1 && hero.range === 1 && hero.stunTurns === 0 && !hero.counterUsedThisCycle) {
+        // Penalize walking into frontal melee counter-attacks (especially Paladin Vengeful Aegis)
+        hitVal -= hero.heroId === 'paladin' ? 18 : 10
+      }
+      // Enemy Pincer awareness: bonus if an allied enemy stands directly across the target
+      if (hd === 1) {
+        const oppC = hero.col + (hero.col - col)
+        const oppR = hero.row + (hero.row - row)
+        const oppUnit = unitAt(battle, oppC, oppR)
+        if (oppUnit && oppUnit.team === 'enemy' && oppUnit.uid !== enemy.uid && oppUnit.stunTurns === 0) {
+          hitVal += 16
+        }
+      }
+      if (hitVal > bestHitBonus) {
+        bestHitBonus = hitVal
+        bestHitTarget = hero
+      }
+    }
+
+    const d = manhattan(col, row, target.col, target.row)
+    const canHit = bestHitTarget !== null
 
     let score: number
     if (isKitingRole) {
       const preferredDist = Math.max(2, enemy.range)
-      if (canHit && d >= 2) {
-        score = 52 - Math.abs(d - preferredDist) * 3 + elev * 8 + terrainDefBonus(tileCell.terrain) * 3
-      } else if (canHit && d === 1) {
-        score = 18 + elev * 4 + terrainDefBonus(tileCell.terrain) * 2
+      const hitDist = bestHitTarget ? manhattan(col, row, bestHitTarget.col, bestHitTarget.row) : d
+      if (canHit && hitDist >= 2) {
+        score = 45 + bestHitBonus - Math.abs(hitDist - preferredDist) * 4 + elev * 8 + terrainDefBonus(tileCell.terrain) * 3
+      } else if (canHit && hitDist === 1) {
+        score = 12 + bestHitBonus * 0.6 + elev * 4 + terrainDefBonus(tileCell.terrain) * 2
       } else {
         score = -Math.abs(d - preferredDist) * 10 + elev * 4 + terrainDefBonus(tileCell.terrain) * 2
       }
-      if (tileCell.terrain === 'tall_grass') score += 4
-      if (tileCell.terrain === 'lava_geyser' && tileCell.geyserActive) score -= 28
+      if (tileCell.terrain === 'tall_grass') score += 5
+      if (tileCell.terrain === 'lava_geyser' && tileCell.geyserActive) score -= 65
+      if (tileCell.terrain === 'cursed_altar' && !tileCell.altarUsed) score -= 22
       if (spec.ai === 'support' && livingEnemyAllies.length > 0) {
-        const nearAlly = livingEnemyAllies.some(u => manhattan(col, row, u.col, u.row) <= enemy.range)
-        if (nearAlly) score += 12
+        const hurtAlly = livingEnemyAllies.find(u => u.hp < u.maxHp * 0.72)
+        if (hurtAlly && manhattan(col, row, hurtAlly.col, hurtAlly.row) <= enemy.range) score += 26
+        else if (livingEnemyAllies.some(u => manhattan(col, row, u.col, u.row) <= enemy.range)) score += 12
       }
     } else {
-      score = -d * 10 + elev * 5 + terrainDefBonus(tileCell.terrain) * 3
+      score = -d * 9 + elev * 5 + terrainDefBonus(tileCell.terrain) * 3
       if (tileCell.terrain === 'tall_grass') score += 4
-      if (tileCell.terrain === 'lava_geyser' && tileCell.geyserActive) score -= 28
+      if (tileCell.terrain === 'lava_geyser' && tileCell.geyserActive) score -= 65
+      if (tileCell.terrain === 'cursed_altar' && !tileCell.altarUsed) score -= 22
       if (canHit) {
-        score += 14
-        if (spec.ai === 'boss' && enemy.range === 2 && d === 2) score += 12
-        const arc = computeAttackArc(col, row, target.col, target.row, target.facing)
-        if (arc === 'back') score += 18
-        else if (arc === 'flank') score += 9
+        score += bestHitBonus
+        if (spec.ai === 'boss' && enemy.range === 2 && bestHitTarget && manhattan(col, row, bestHitTarget.col, bestHitTarget.row) === 2) {
+          score += 12
+        }
       }
     }
 
@@ -324,7 +473,7 @@ export function executeEnemyUnitTurn(state: GameState, enemy: BattleUnit): void 
       }
     }
 
-    return { score, canHit, isObjectiveBreach, threat }
+    return { score, canHit, isObjectiveBreach, threat, bestHitTarget }
   }
 
   const originNow = closestFootprintCell(target.col, target.row, enemy)
@@ -337,7 +486,18 @@ export function executeEnemyUnitTurn(state: GameState, enemy: BattleUnit): void 
     stayEval.threat.minHeroDist <= frontlineHeroDist ||
     (enemy.range >= 2 && distNow === 1)
   )
+  const stayCell = battle.cells[enemy.row]?.[enemy.col]
+  const onActiveHazard = Boolean(stayCell && stayCell.terrain === 'lava_geyser' && stayCell.geyserActive)
+  const bossSpecialReadyNow = Boolean(
+    enemy.isBoss &&
+    distNow <= effRangeNow &&
+    hasLoSNow &&
+    (chooseLichVaelenSoulNova(enemy) || chooseEnemySpecialMove(battle, enemy))
+  )
+  // Evaluate repositioning: close gap, kite from melee, escape hazards, or seek major flank/high-ground upgrades
   const wantMove = distNow > effRangeNow || !hasLoSNow || (isKitingRole && distNow === 1) || vipExposedNow ||
+    onActiveHazard ||
+    (!bossSpecialReadyNow && !isKitingRole) ||
     Boolean(defendTile && spec.ai === 'melee' && !unitAt(battle, defendTile.col, defendTile.row))
   if (wantMove) {
     const moveOptions = computeMoveTiles(battle, enemy)
@@ -349,10 +509,18 @@ export function executeEnemyUnitTurn(state: GameState, enemy: BattleUnit): void 
       const evalRes = scoreCandidateTile(tile.col, tile.row)
       let score = evalRes.score
       const candidatePath = findGridPath(battle, enemy, tile.col, tile.row)
+      // Penalize stepping through active hazards along intermediate path cells
+      for (const step of candidatePath) {
+        const sCell = battle.cells[step.row]?.[step.col]
+        if (sCell && sCell.terrain === 'lava_geyser' && sCell.geyserActive) {
+          score -= 55
+        }
+      }
       const oaPreview = previewPathOpportunityAttacks(battle, enemy, candidatePath)
       if (oaPreview.triggers.length > 0) {
-        const estDmg = Math.max(4, Math.round(enemy.atk * 1.15 - target.def * 0.72))
-        const isLethalTarget = evalRes.canHit && target.hp + target.shield <= estDmg
+        const hitTgt = evalRes.bestHitTarget ?? target
+        const estDmg = computeMitigatedDamage(enemy.atk * 1.15, hitTgt.def, 4)
+        const isLethalTarget = evalRes.canHit && hitTgt.hp + hitTgt.shield <= estDmg
         score -= computeAiOpportunityPenalty(oaPreview, isLethalTarget, evalRes.isObjectiveBreach)
       }
       if (score > bestScore) {
@@ -362,15 +530,11 @@ export function executeEnemyUnitTurn(state: GameState, enemy: BattleUnit): void 
         bestOaLethal = oaPreview.lethal
       }
     }
-    const canHoldGround = vipCautious ||
-      spec.ai === 'support' ||
-      Boolean(seizeTile && manhattan(enemy.col, enemy.row, seizeTile.col, seizeTile.row) <= 2)
-    const betterThanStaying = !canHoldGround || bestScore > stayEval.score + 2
-    const safeRangedRetreat = (isKitingRole || vipExposedNow) && (distNow === 1 || vipExposedNow) && !(hasLoSNow && bestOaLethal) && bestScore > stayEval.score + 2
-    const shouldTakeTile = bestTile && betterThanStaying && (
-      distNow > effRangeNow || !hasLoSNow || safeRangedRetreat ||
-      Boolean(defendTile && bestTile.col === defendTile.col && bestTile.row === defendTile.row)
-    )
+    const alreadyInGoodPos = distNow <= effRangeNow && hasLoSNow && stayEval.canHit && !onActiveHazard && !vipExposedNow
+    const betterThanStaying = alreadyInGoodPos
+      ? bestScore > stayEval.score + 20
+      : bestScore > stayEval.score + 2 || (!stayEval.canHit && !bestOaLethal)
+    const shouldTakeTile = bestTile && betterThanStaying && !(alreadyInGoodPos && bestOaLethal)
     if (shouldTakeTile && bestTile) {
       const path = bestPath.length > 0 ? bestPath : findGridPath(battle, enemy, bestTile.col, bestTile.row)
       if (path.length > 0) {
@@ -385,7 +549,7 @@ export function executeEnemyUnitTurn(state: GameState, enemy: BattleUnit): void 
     }
   }
 
-  performEnemyAttack(state, enemy, target)
+  performEnemyAttack(state, enemy, stayEval.bestHitTarget ?? target)
 }
 
 export function performEnemyAttack(state: GameState, enemy: BattleUnit, target: BattleUnit): void {
@@ -552,16 +716,21 @@ export function performEnemyAttack(state: GameState, enemy: BattleUnit, target: 
     }
   }
 
-  // Boss 1-turn-ahead AoE Telegraph: mark glowing danger tiles instead of instant un-telegraphed detonation!
+  // Boss 1-turn-ahead AoE Telegraph: mark optimal AoE danger tiles + apply channeling ward & pressure lash so telegraph turns still threaten!
   if (enemy.isBoss) {
     const telegraphPlan = chooseBossTelegraphPlan(battle, enemy, special)
     if (telegraphPlan) {
-      const telegraphCells = computeBossTelegraphCells(battle, target.col, target.row, telegraphPlan.pattern)
+      const bestTelegraphCenter = findBestAoeCenter(battle, enemy, target, telegraphPlan.pattern)
+      const telegraphCells = computeBossTelegraphCells(battle, bestTelegraphCenter.col, bestTelegraphCenter.row, telegraphPlan.pattern)
       if (telegraphCells.length > 0) {
         const zone = createBossTelegraphZone(battle, enemy, telegraphPlan, telegraphCells)
         battle.bossTelegraphs.push(zone)
         enemy.cooldowns[telegraphPlan.cooldownSlot] = telegraphPlan.cooldownTurns
-        faceToward(enemy, target.x, target.z)
+        const tgCenterCell = battle.cells[bestTelegraphCenter.row]?.[bestTelegraphCenter.col]
+        const [tgX, tgY, tgZ] = tgCenterCell
+          ? gridToWorld(bestTelegraphCenter.col, bestTelegraphCenter.row, tgCenterCell.elevation, battle.cols, battle.rows)
+          : [target.x, target.y, target.z]
+        faceToward(enemy, tgX, tgZ)
         enemy.animState = 'cast'
         enemy.animTimer = 0.52
         enemy.acted = true
@@ -573,14 +742,14 @@ export function performEnemyAttack(state: GameState, enemy: BattleUnit, target: 
         state.vfx.push({
           kind: 'burst',
           style: zone.element,
-          at: [target.x, target.y + 0.55, target.z],
+          at: [tgX, tgY + 0.55, tgZ],
           radius: 1.05,
           uid: enemy.uid
         })
         state.vfx.push({
           kind: 'camera_cue',
           cue: 'boss_special',
-          at: [(enemy.x + target.x) * 0.5, (enemy.y + target.y) * 0.5, (enemy.z + target.z) * 0.5]
+          at: [(enemy.x + tgX) * 0.5, (enemy.y + tgY) * 0.5, (enemy.z + tgZ) * 0.5]
         })
         appendCombatLog(
           battle,
@@ -588,13 +757,23 @@ export function performEnemyAttack(state: GameState, enemy: BattleUnit, target: 
           `⚠ ${enemy.name} telegraphs ${zone.label} across ${zone.cells.length} tiles — dodge before next boss turn!`,
           { accentHex: accent }
         )
+        // Channeling pressure: grant boss a ward shield, Empower, and +15 CT momentum while keeping dodgeable telegraph fair!
+        const wardShield = Math.min(55, Math.max(12, Math.round(enemy.maxHp * 0.10)))
+        applyHealAndShield(state, enemy, 0, wardShield, enemy, { sourceLabel: 'Channeling Ward', suppressLog: true })
+        enemy.empowerTurns = Math.max(enemy.empowerTurns, 2)
+        enemy.ct = Math.min(135, enemy.ct + 15)
         return
       }
     }
   }
 
   if (special) {
-    faceToward(enemy, target.x, target.z)
+    const aoeCenter = findBestAoeCenter(battle, enemy, target, special.pattern)
+    const centerCell = battle.cells[aoeCenter.row]?.[aoeCenter.col]
+    const [cx, _cy, cz] = centerCell
+      ? gridToWorld(aoeCenter.col, aoeCenter.row, centerCell.elevation, battle.cols, battle.rows)
+      : [target.x, target.y, target.z]
+    faceToward(enemy, cx, cz)
     enemy.animState = 'cast'
     enemy.animTimer = 0.50
     enemy.acted = true
@@ -603,9 +782,12 @@ export function performEnemyAttack(state: GameState, enemy: BattleUnit, target: 
     } else if (hasMutator(battle, 'arcane_surge') && enemy.isBoss) {
       enemy.cooldowns[0] = 2
     }
+    if (enemy.enemyId === 'crypt_knight') {
+      applyHealAndShield(state, enemy, 0, Math.max(12, Math.round(enemy.maxHp * 0.14)), enemy, { sourceLabel: 'Dread Guard', suppressLog: true })
+    }
     state.sounds.push({ kind: special.knockbackDistance ? 'slash' : 'magic', pitch: 0.78 })
     addFloat(battle, enemy.x, enemy.y + 0.52, enemy.z, special.label, '#ffd166')
-    const affectedCells = getPatternCells(target.col, target.row, special.pattern, battle.cols, battle.rows)
+    const affectedCells = getPatternCells(aoeCenter.col, aoeCenter.row, special.pattern, battle.cols, battle.rows)
     if (special.vfxMove === 'fire_nova') {
       state.vfx.push({
         kind: 'projectile',
@@ -651,7 +833,7 @@ export function performEnemyAttack(state: GameState, enemy: BattleUnit, target: 
       }
       if (victim.team === 'ally') {
         const archMul = computeEnemyArchetypeDamageMul(enemy, victim)
-        applyDamage(state, enemy, victim, enemy.atk * special.powerMul * archMul, special.ignoreArmor, false, true, { skillName: special.label }, false, special.element ?? null)
+        applyDamage(state, enemy, victim, enemy.atk * special.powerMul * archMul, special.ignoreArmor, true, true, { skillName: special.label }, false, special.element ?? null)
         if (special.element) {
           const comboRes = triggerElementalCombo(state, enemy, special.element, victim.alive ? victim : null, c.col, c.row, handleUnitDefeat)
           triggerBossPhasesAfterCombo(state, comboRes, victim)

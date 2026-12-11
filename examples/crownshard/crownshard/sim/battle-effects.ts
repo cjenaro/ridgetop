@@ -22,7 +22,7 @@ import { evaluateAndRecordBattleMastery } from '../mastery.ts'
 import { abandonEndlessRun, canTriggerPhoenixGrace, computeEndlessAttackerDamageMultiplier, computeEndlessBlessingModifiers, prepareEndlessVictoryDraft, shouldEndlessApplyBurnOnCrit } from '../endless-roguelite.ts'
 import { getWorldMapEventById, removeWorldMapEvent, resolveWorldEventVictoryReward, tickWorldMapEvents } from '../world-events.ts'
 import { applyBossPhaseShift, clearBossTelegraphsForCaster, shouldTriggerBossPhaseShift } from '../boss-telegraphs.ts'
-import { addFloat, clamp, manhattan, randFloat, computeReviveHp, isChestClaimed, isBattleEnded, computeTurnOrderPreview, allocUid, isCellInBounds, unitAt, getUnitByUid } from './core.ts'
+import { CRIT_DAMAGE_MULTIPLIER, MAX_COMBAT_CRIT_CHANCE, addFloat, allocUid, capOffensiveMultiplier, clamp, computeMitigatedDamage, computeReviveHp, computeTurnOrderPreview, computeUnitMaxShield, getUnitByUid, isBattleEnded, isCellInBounds, isChestClaimed, manhattan, randFloat, unitAt } from './core.ts'
 import { getHeroByUid, isStageCleared, maxSquadSize } from './campaign.ts'
 import { rollRarity, pickNearestByRarity } from './packs.ts'
 import { elevationDamageMultiplier, computeCoverBonus, computeAttackArc, attackArcModifiers, refreshHighlights } from './battle-grid.ts'
@@ -38,7 +38,15 @@ export function awardHeroBattleXp(
   const owned = getHeroByUid(state.campaign, heroUnit.uid)
   if (!owned) return
 
-  const res = grantHeroXp(owned, amount)
+  const expectedLevel = Math.max(1, battle.difficulty * 2)
+  const overLevel = battle.endlessWave === 0 ? (owned.level ?? 1) - expectedLevel : 0
+  const scaledAmount = overLevel >= 5
+    ? Math.max(1, Math.round(amount * 0.25))
+    : overLevel >= 3
+      ? Math.max(1, Math.round(amount * 0.5))
+      : amount
+
+  const res = grantHeroXp(owned, scaledAmount)
   if (res.xpGained <= 0) return
 
   battle.xpEarnedByHero[heroUnit.uid] = (battle.xpEarnedByHero[heroUnit.uid] ?? 0) + res.xpGained
@@ -55,8 +63,8 @@ export function awardHeroBattleXp(
     }
     heroUnit.atk += newBonus.atk - oldBonus.atk
     heroUnit.def += newBonus.def - oldBonus.def
-    heroUnit.speed = clamp(heroUnit.speed + (newBonus.speed - oldBonus.speed), 4, 24)
-    heroUnit.crit = clamp(heroUnit.crit + (newBonus.crit - oldBonus.crit), 0, 0.85)
+    heroUnit.speed = clamp(heroUnit.speed + (newBonus.speed - oldBonus.speed), 4, battle.endlessWave > 0 ? 30 : 20)
+    heroUnit.crit = clamp(heroUnit.crit + (newBonus.crit - oldBonus.crit), 0, battle.endlessWave > 0 ? 0.75 : 0.65)
     addFloat(battle, heroUnit.x, heroUnit.y + 1.08, heroUnit.z, `LEVEL UP! LV ${res.newLevel}`, '#ffe16b')
     state.vfx.push({ kind: 'levelup', at: [heroUnit.x, heroUnit.y + 0.5, heroUnit.z] })
   }
@@ -78,9 +86,10 @@ export function triggerOnKoEffects(
   const battle = state.battle
   if (!battle || !attacker || !attacker.alive || attacker.team === defeated.team) return
 
-  // Champion Innate Passive — Relentless Momentum: KO grants Empower & +25 CT
+  // Champion Innate Passive — Relentless Momentum: KO grants Empower & CT surge (max 1x/turn)
   // Uses 2 turns so start-of-next-turn decrement leaves 1 active Empower turn on Champion's next action.
-  if (attacker.heroId === 'champion') {
+  if (attacker.heroId === 'champion' && !attacker.momentumUsedThisTurn) {
+    attacker.momentumUsedThisTurn = true
     attacker.empowerTurns = Math.max(attacker.empowerTurns, 2)
     attacker.ct += CHAMPION_KO_CT_SURGE
     addFloat(battle, attacker.x, attacker.y + 0.62, attacker.z, `MOMENTUM! +${CHAMPION_KO_CT_SURGE} CT`, '#ff9c66')
@@ -100,9 +109,10 @@ export function triggerOnKoEffects(
     addFloat(battle, attacker.x, attacker.y + 0.85, attacker.z, 'CROWNBLADE +1 AP', '#ffe066')
   }
 
-  // Mage Innate Passive — Arcane Conduit: skill KO refunds +1 AP & 20% splash magic DMG to 1 adjacent enemy
+  // Mage Innate Passive — Arcane Conduit: skill KO refunds +1 AP (max 1x/turn) & splash magic DMG to 1 adjacent enemy
   if (opts.isSkillKill && attacker.heroId === 'mage') {
-    if (attacker.team === 'ally') {
+    if (attacker.team === 'ally' && !attacker.conduitUsedThisTurn) {
+      attacker.conduitUsedThisTurn = true
       battle.ap = Math.min(battle.maxAp, battle.ap + 1)
       addFloat(battle, attacker.x, attacker.y + 0.62, attacker.z, 'CONDUIT +1 AP', '#7ef2ff')
     }
@@ -185,7 +195,7 @@ export function applyDamageDetailed(
     return { hpDamage: 0, absorbed: 0, rolledDamage: 0, isCrit: false }
   }
 
-  let dmg = rawDamage
+  let offMul = 1
   let attackArc: AttackArc = 'front'
   let arcCritBonus = 0
   let coverBonus = 0
@@ -197,32 +207,39 @@ export function applyDamageDetailed(
   if (attacker) {
     const aLvl = cellHeightAt(battle, attacker.col, attacker.row)
     const dLvl = cellHeightAt(battle, hitCell.col, hitCell.row)
-    dmg *= elevationDamageMultiplier(aLvl, dLvl)
+    offMul *= elevationDamageMultiplier(aLvl, dLvl)
     coverBonus = hasPhalanxCoverIgnore(battle, attacker, defender, { campaignBonds: state.campaign.heroBonds })
       ? 0
       : computeCoverBonus(battle, attacker.col, attacker.row, hitCell.col, hitCell.row, attacker)
     attackArc = computeAttackArc(attacker.col, attacker.row, hitCell.col, hitCell.row, defender.facing)
     const arcMod = attackArcModifiers(attackArc)
-    dmg *= arcMod.dmgMul
+    offMul *= arcMod.dmgMul
     arcCritBonus = arcMod.critBonus + computeBackstabPassiveCritBonus(attacker, attackArc)
-    if (attacker.empowerTurns > 0) dmg *= 1.35
-    dmg *= computeAttackerDamageMultiplier(attacker, defender)
+    if (attacker.empowerTurns > 0) offMul *= 1.25
+    offMul *= computeAttackerDamageMultiplier(attacker, defender)
     const setCombat = computeGearSetCombatBonuses(attacker, defender, isSkillDamage, attackArc)
-    dmg *= setCombat.damageMul
+    offMul *= setCombat.damageMul
     setIgnoreArmor = setCombat.bonusIgnoreArmor
-    dmg *= mutatorDamageMultiplier(battle)
-    dmg *= computeEndlessAttackerDamageMultiplier(battle.endlessBlessings, attacker, defender)
-    if (attackerBond?.active) dmg *= attackerBond.atkMul
+    offMul *= mutatorDamageMultiplier(battle)
+    offMul *= computeEndlessAttackerDamageMultiplier(battle.endlessBlessings, attacker, defender)
+    if (attackerBond?.active) offMul *= attackerBond.atkMul
+    // Point-blank bow weakness: Archers firing at adjacent foes (dist 1) suffer -28% damage
+    if (attacker.heroId === 'archer' && manhattan(attacker.col, attacker.row, hitCell.col, hitCell.row) === 1) {
+      offMul *= 0.72
+    }
   }
   const weatherMod = computeWeatherCombatModifiers(battle.weather, element, attackArc)
-  dmg *= weatherMod.damageMul
-  dmg *= computeDefenderIncomingDamageMultiplier(defender, isSkillDamage)
+  offMul *= weatherMod.damageMul
+  const dmg = rawDamage * capOffensiveMultiplier(offMul) * computeDefenderIncomingDamageMultiplier(defender, isSkillDamage)
 
-  const totalIgnoreArmor = clamp(ignoreArmor + computeBonusIgnoreArmor(attacker, defender.def) + setIgnoreArmor, 0, 1)
+  const totalIgnoreArmor =
+    attacker === null && ignoreArmor >= 1
+      ? 1
+      : clamp(ignoreArmor + computeBonusIgnoreArmor(attacker, defender.def) + setIgnoreArmor, 0, 0.75)
   const shieldWallDef = computeShieldWallDefBonus(battle, defender)
   const bondedBaseDef = defender.def * (defenderBond.active ? defenderBond.defMul : 1)
   const effDef = Math.max(0, (bondedBaseDef + shieldWallDef) * (1 - totalIgnoreArmor) + terrainDef + coverBonus)
-  let finalDmg = Math.max(4, Math.round(dmg - effDef * 0.72))
+  let finalDmg = computeMitigatedDamage(dmg, effDef, 4)
 
   let isCrit = false
   const rangedTallGrass = attacker !== null &&
@@ -230,9 +247,9 @@ export function applyDamageDetailed(
     battle.cells[hitCell.row][hitCell.col].terrain === 'tall_grass'
   const grassCritPenalty = rangedTallGrass ? TALL_GRASS_RANGED_CRIT_REDUCTION : 0
   const bondCritBonus = canCrit && attackerBond?.active ? attackerBond.critBonus : 0
-  if (canCrit && attacker && randFloat(state.campaign) < clamp(attacker.crit + arcCritBonus + weatherMod.critBonus + bondCritBonus - grassCritPenalty, 0, 0.95)) {
+  if (canCrit && attacker && randFloat(state.campaign) < clamp(attacker.crit + arcCritBonus + weatherMod.critBonus + bondCritBonus - grassCritPenalty, 0, MAX_COMBAT_CRIT_CHANCE)) {
     isCrit = true
-    finalDmg = Math.round(finalDmg * 1.55)
+    finalDmg = Math.round(finalDmg * CRIT_DAMAGE_MULTIPLIER)
   }
   const rolledDamage = finalDmg
 
@@ -243,7 +260,14 @@ export function applyDamageDetailed(
     finalDmg -= absorbed
   }
 
-  defender.hp = Math.max(0, defender.hp - finalDmg)
+  // Boss Phase II HP gate: prevent single-hit burst from skipping Phase II awakening
+  const wasBossPhase1 = defender.isBoss && (defender.bossPhase ?? 1) < 2 && defender.hp > Math.floor(defender.maxHp * 0.5)
+  let nextHp = Math.max(0, defender.hp - finalDmg)
+  if (wasBossPhase1 && nextHp <= 0) {
+    nextHp = Math.max(1, Math.floor(defender.maxHp * 0.35))
+    finalDmg = Math.max(0, defender.hp - nextHp)
+  }
+  defender.hp = nextHp
   state.vfx.push({
     kind: 'impact',
     uid: defender.uid,
@@ -300,9 +324,9 @@ export function applyDamageDetailed(
       isCrit ? '#ffe16b' : '#ff7b6b'
     )
     if (attackArc === 'back') {
-      addFloat(battle, defender.x, defender.y + 0.42, defender.z, 'BACKSTAB +30%!', '#ff9cf0')
+      addFloat(battle, defender.x, defender.y + 0.42, defender.z, 'BACKSTAB +25%!', '#ff9cf0')
     } else if (attackArc === 'flank') {
-      addFloat(battle, defender.x, defender.y + 0.42, defender.z, 'FLANK +15%', '#ffd166')
+      addFloat(battle, defender.x, defender.y + 0.42, defender.z, 'FLANK +12%', '#ffd166')
     }
     if (friendlyFire) {
       addFloat(battle, defender.x, defender.y + 0.76, defender.z, 'ALLY HIT!', '#ff66a8')
@@ -412,7 +436,7 @@ export function handleUnitDefeat(state: GameState, unit: BattleUnit): void {
       unit.downed = false
       unit.koCountdown = 0
       unit.hp = Math.max(1, Math.round(unit.maxHp * MIRACLE_TETHER_HP_RATIO))
-      unit.shield += MIRACLE_TETHER_SHIELD
+      unit.shield = Math.min(computeUnitMaxShield(unit), unit.shield + MIRACLE_TETHER_SHIELD)
       unit.path = []
       unit.moveProgress = 0
       unit.burnTurns = 0
@@ -569,13 +593,20 @@ export function applyHealAndShield(
   }
   const totalShield = shieldAmount + overhealShield
   if (totalShield > 0) {
-    target.shield += totalShield
+    const maxShield = computeUnitMaxShield(target)
+    const beforeShield = target.shield
+    target.shield = Math.min(maxShield, target.shield + totalShield)
+    const appliedShield = Math.max(0, target.shield - beforeShield)
     addFloat(
       battle,
       target.x,
       target.y + 0.35,
       target.z,
-      overhealShield > 0 && shieldAmount === 0 ? `GRACE +${overhealShield} SHD` : `+${totalShield} SHD`,
+      overhealShield > 0 && shieldAmount === 0
+        ? `GRACE +${appliedShield} SHD`
+        : appliedShield > 0
+          ? `+${appliedShield} SHD`
+          : 'MAX SHD',
       '#7ed9ff'
     )
     state.vfx.push({ kind: 'shield', at: [target.x, target.y + 0.5, target.z] })
@@ -659,6 +690,10 @@ export function applyStatus(
     target.slowTurns = Math.max(target.slowTurns, slowDuration)
     addFloat(battle, target.x, target.y + 0.55, target.z, 'SLOW', '#7fdfff')
   } else if (status === 'stun') {
+    if ((target.stunImmuneTurns ?? 0) > 0) {
+      addFloat(battle, target.x, target.y + 0.55, target.z, 'UNSTOPPABLE', '#c8d6f0')
+      return
+    }
     target.stunTurns = Math.max(target.stunTurns, 1)
     addFloat(battle, target.x, target.y + 0.55, target.z, 'STUN!', '#ffdf59')
   } else if (status === 'empower') {
@@ -672,7 +707,8 @@ export function applyStatus(
     addFloat(battle, target.x, target.y + 0.55, target.z, 'HASTE!', '#5cf2d6')
   } else if (status === 'poison') {
     const add = Math.max(1, Math.round(stacks))
-    target.poisonStacks = Math.min(MAX_POISON_STACKS, target.poisonStacks + add)
+    const poisonCap = target.isBoss ? 3 : MAX_POISON_STACKS
+    target.poisonStacks = Math.min(poisonCap, target.poisonStacks + add)
     addFloat(battle, target.x, target.y + 0.55, target.z, `POISON x${target.poisonStacks}`, '#8dff4f')
   }
   appendCombatLog(
@@ -698,7 +734,7 @@ export function checkTileObjectiveInteractions(state: GameState, unit: BattleUni
       obj.claimedChests.push({ col: chest.col, row: chest.row })
       battle.moveUndo = null
       const bonusGold = 25
-      state.campaign.gold += bonusGold
+      battle.pendingChestGold = (battle.pendingChestGold ?? 0) + bonusGold
       addFloat(battle, unit.x, unit.y + 0.5, unit.z, `CHEST +${bonusGold}g!`, '#ffe16b')
       state.sounds.push({ kind: 'coin', pitch: 1.15 })
       state.vfx.push({ kind: 'burst', style: 'gold', at: [unit.x, unit.y + 0.6, unit.z], radius: 1.1 })
@@ -898,17 +934,18 @@ function awardBattleVictory(state: GameState): void {
     ? getStarfallFirstClearBonus(chapter.id, firstClear)
     : { bonusDust: 0, bonusShards: 0 }
   const baseReplayGold = challengeRewards?.replayGold ?? chapter.replayGold
-  const gold = worldEventPlan
+  const chestGold = battle.pendingChestGold ?? 0
+  const gold = (worldEventPlan
     ? worldEventPlan.gold
     : battle.endlessWave > 0
-      ? 130 + battle.endlessWave * 35
+      ? 95 + Math.min(20, battle.endlessWave) * 20
       : abyssPlan
         ? abyssPlan.gold
         : firstClear
           ? chapter.rewardGold
           : bossRematch
             ? Math.round(baseReplayGold * BOSS_REMATCH_REWARD_SCALE)
-            : baseReplayGold
+            : baseReplayGold) + chestGold
   const bonusDust = worldEventPlan
     ? worldEventPlan.bonusDust
     : (abyssPlan?.bonusDust ?? 0) + (challengeRewards?.bonusDust ?? 0) + starfallBonus.bonusDust

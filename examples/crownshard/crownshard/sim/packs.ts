@@ -73,8 +73,9 @@ export function buyPack(state: GameState, packId: PackId): PackRevealItem[] | nu
   campaign.gold -= pack.cost
   campaign.packsOpened += 1
 
-  const nextSinceEpic = Math.max(0, campaign.packsSinceEpic) + 1
-  const nextSinceLegendary = Math.max(0, campaign.packsSinceLegendary) + 1
+  const pityStep = packId === 'sovereign' ? 4 : packId === 'vanguard' ? 2 : 1
+  const nextSinceEpic = Math.max(0, campaign.packsSinceEpic) + pityStep
+  const nextSinceLegendary = Math.max(0, campaign.packsSinceLegendary) + pityStep
   campaign.packsSinceEpic = nextSinceEpic
   campaign.packsSinceLegendary = nextSinceLegendary
   const pityGuarantee = resolvePackPityFloor(nextSinceEpic, nextSinceLegendary)
@@ -94,9 +95,11 @@ export function buyPack(state: GameState, packId: PackId): PackRevealItem[] | nu
     const rollWeights = i === 0 && pack.featuredWeights ? pack.featuredWeights : pack.weights
     const rarity = rollRarity(campaign, rollWeights, floor)
 
-    // Card 1 or ~48% Hero, ~32% Equipment, ~20% Tactic
+    // Recruit packs don't guarantee a Hero slot (prevents cheap Common star-merge flooding);
+    // Vanguard & Sovereign keep guaranteed slot 1 Hero + balanced gear/tactic split.
     const kindRoll = randFloat(campaign)
-    if (i === 1 || kindRoll < 0.48) {
+    const isHeroCard = packId === 'recruit' ? kindRoll < 0.40 : (i === 1 || kindRoll < 0.45)
+    if (isHeroCard) {
       const heroPool = getNearestByRarityPool(HERO_LIST, rarity, floor)
       const heroSpec = selectProtectedHero(heroPool, campaign, randFloat(campaign))
       if (rarityRank(heroSpec.rarity) > rarityRank(bestRarity)) bestRarity = heroSpec.rarity

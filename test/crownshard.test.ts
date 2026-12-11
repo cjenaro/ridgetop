@@ -25,6 +25,7 @@ test('Crownshard starts with Knight, Archer, Mage, starter equipment, and tactic
 
 test('3-of-a-kind hero merging upgrades 1* -> 2* and 2* -> 3*, unlocking skills and boosting stats', () => {
   const state = createInitialState(42)
+  state.campaign.gold = 1000
   const knight = state.campaign.heroes[0]
   assert.equal(knight.heroId, 'knight')
   assert.equal(knight.stars, 1)
@@ -44,8 +45,8 @@ test('3-of-a-kind hero merging upgrades 1* -> 2* and 2* -> 3*, unlocking skills 
   assert.equal(state.campaign.heroes.filter(h => h.heroId === 'knight').length, 1)
 
   const stats2 = computeHeroStats(state.campaign, knight)
-  assert.ok(stats2.maxHp > stats1.maxHp * 1.25, 'Upgrading to 2* should substantially boost HP')
-  assert.ok(stats2.atk > stats1.atk * 1.15, 'Upgrading to 2* should substantially boost ATK')
+  assert.ok(stats2.maxHp > stats1.maxHp * 1.15, 'Upgrading to 2* should substantially boost HP')
+  assert.ok(stats2.atk > stats1.atk * 1.10, 'Upgrading to 2* should substantially boost ATK')
 
   // Verify Skill 2 is now unlocked in battle while Skill 3 remains locked
   const battle = startChapterBattle(state, 0)
@@ -165,8 +166,8 @@ test('Speed-based CT initiative turn order, movement, skills, tactic cards, vict
   const state = createInitialState(2026)
   const battle = startChapterBattle(state, 0)
   assert.equal(battle.phase, 'player')
-  assert.equal(battle.ap, 3)
-  assert.equal(battle.hand.length, 4)
+  assert.equal(battle.ap, 2)
+  assert.equal(battle.hand.length, 3)
   assert.equal(battle.turnOrder.length, 8, 'Turn order timeline must preview 8 upcoming turns')
 
   // Fastest unit (Lyra with Yew Longbow = 14 SPD) acts first!
@@ -193,10 +194,10 @@ test('Speed-based CT initiative turn order, movement, skills, tactic cards, vict
     assert.equal(battle.hand.includes(handCardUid), false, 'Played card must move to discard pile')
   }
 
-  // End active hero's turn -> only moved (didn't attack), so Wait bonus saves 20 CT (plus any CT ticks elapsed)
+  // End active hero's turn -> only moved (didn't attack), so Wait bonus saves 10 CT (plus any CT ticks elapsed)
   const ctBeforeEnd = firstUnit.ct
   endPlayerTurn(state)
-  assert.ok(firstUnit.ct >= Math.max(0, ctBeforeEnd - 80), 'Ending turn without attacking should grant +20 CT wait bonus')
+  assert.ok(firstUnit.ct >= Math.max(0, ctBeforeEnd - 90), 'Ending turn without attacking should grant +10 CT wait bonus')
 
   // Step through interleaved enemy/ally CT turns until another player unit acts
   const currentPhase = (): string => battle.phase
@@ -379,6 +380,7 @@ test('World Map enforces prerequisite locks, bifurcations, coming-soon gating, a
     }
     const last = enemies[enemies.length - 1]
     last.hp = 4
+    last.shield = 0
     active.col = Math.max(0, last.col - 1)
     active.row = last.row
     active.acted = false

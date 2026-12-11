@@ -197,6 +197,7 @@ export function armTacticCard(state: GameState, tacticUid: string | null): boole
     refreshHighlights(battle, state.campaign)
     return true
   }
+  if (battle.tacticPlayedThisTurn) return false
   const owned = getTacticByUid(state.campaign, tacticUid)
   if (!owned) return false
   const spec = TACTIC_BY_ID[owned.tacticId]
@@ -507,6 +508,19 @@ function applyRoundBoundaryFrontierHazards(state: GameState): void {
   checkBattleOutcome(state)
 }
 
+/** Advance the full-squad round counter; increments roundsElapsed once all living allies have completed a turn. */
+function advanceAllyRoundCounter(state: GameState): void {
+  const battle = state.battle
+  if (!battle || isBattleEnded(battle)) return
+  battle.allyTurnsInRound = (battle.allyTurnsInRound ?? 0) + 1
+  const livingAllies = Math.max(1, battle.units.filter(u => u.alive && u.team === 'ally').length)
+  if (battle.allyTurnsInRound >= livingAllies) {
+    battle.allyTurnsInRound = 0
+    battle.objective.roundsElapsed += 1
+    applyRoundBoundaryMutators(state)
+  }
+}
+
 /** Apply round-boundary stage mechanics, frontier hazards & tactical mutator effects. */
 function applyRoundBoundaryMutators(state: GameState): void {
   const battle = state.battle
@@ -609,6 +623,14 @@ function advanceToNextUnitTurn(state: GameState, initial = false): void {
     battle.facingPicker = null
     next.moved = false
     next.acted = false
+    next.counterUsedThisCycle = false
+    next.pincerUsedThisCycle = false
+    next.bondFollowUpUsedThisCycle = false
+    next.conduitUsedThisTurn = false
+    next.momentumUsedThisTurn = false
+    if ((next.stunImmuneTurns ?? 0) > 0) {
+      next.stunImmuneTurns = Math.max(0, (next.stunImmuneTurns ?? 0) - 1)
+    }
 
     // Start-of-unit-turn ticks (cooldowns, burn, poison, active lava geyser, slow, haste, empower, taunt, shrine heal)
     const cdTick = next.team === 'ally' ? cooldownTickStep(battle) : 1
@@ -700,10 +722,12 @@ function advanceToNextUnitTurn(state: GameState, initial = false): void {
 
     if (next.stunTurns > 0) {
       next.stunTurns -= 1
+      if (next.stunTurns === 0) {
+        next.stunImmuneTurns = next.isBoss ? 2 : 1
+      }
       next.ct = Math.max(0, next.ct - 100)
       if (next.team === 'ally') {
-        battle.objective.roundsElapsed += 1
-        applyRoundBoundaryMutators(state)
+        advanceAllyRoundCounter(state)
       } else if (next.isBoss) {
         interruptBossTelegraphsOnStun(state, next)
       }
@@ -714,9 +738,10 @@ function advanceToNextUnitTurn(state: GameState, initial = false): void {
 
     if (next.team === 'ally') {
       battle.phase = 'player'
+      battle.tacticPlayedThisTurn = false
       battle.autoBattleDelay = AUTO_BATTLE_THINK_DELAY
-      battle.ap = Math.min(battle.maxAp, battle.ap + (initial ? 1 : 2))
-      drawTacticCards(battle, state.campaign, 4)
+      battle.ap = Math.min(battle.maxAp, battle.ap + 1)
+      drawTacticCards(battle, state.campaign, initial ? 3 : Math.min(4, battle.hand.length + 1))
       if (!initial) {
         battle.bannerText = `${next.name.toUpperCase()}'S TURN`
         battle.bannerTimer = 1.05
@@ -749,15 +774,14 @@ export function endPlayerTurn(state: GameState): void {
   battle.facingPicker = null
   const active = getUnitByUid(battle, battle.activeUnitUid)
   if (active) {
-    // Classic Tactics CT Wait Bonus: waiting or only moving recovers CT faster!
-    const ctCost = active.moved && active.acted ? 100 : (active.moved || active.acted) ? 80 : 60
+    // Classic Tactics CT Wait Bonus: waiting or only moving recovers CT faster (moderated to prevent Wait-spam)
+    const ctCost = active.moved && active.acted ? 100 : (active.moved || active.acted) ? 90 : 75
     active.ct = Math.max(0, active.ct - ctCost)
     if (ctCost < 100) {
       addFloat(battle, active.x, active.y, active.z, `WAIT +${100 - ctCost} CT`, '#8ce8ff')
     }
   }
-  battle.objective.roundsElapsed += 1
-  applyRoundBoundaryMutators(state)
+  advanceAllyRoundCounter(state)
   advanceToNextUnitTurn(state)
 }
 
@@ -1062,8 +1086,7 @@ export function stepGame(state: GameState, dt: number): void {
             battle.oaTriggeredUids = []
             battle.facingPicker = null
             if (battle.phase === 'player') {
-              battle.objective.roundsElapsed += 1
-              applyRoundBoundaryMutators(state)
+              advanceAllyRoundCounter(state)
             }
             advanceToNextUnitTurn(state)
             break
@@ -1078,11 +1101,22 @@ export function stepGame(state: GameState, dt: number): void {
 
       u.moveProgress += battleDt * 5.2
       if (u.moveProgress >= 1) {
+        const revealedBeforeMove = u.team === 'ally' && hasMutator(battle, 'fog_of_war')
+          ? new Set(battle.units.filter(e => e.alive && e.team === 'enemy' && !isEnemyShrouded(battle, e)).map(e => e.uid))
+          : null
         u.col = next.col
         u.row = next.row
         u.x = tx
         u.y = ty
         u.z = tz
+        if (revealedBeforeMove && battle.moveUndo && battle.moveUndo.uid === u.uid) {
+          for (const e of battle.units) {
+            if (e.alive && e.team === 'enemy' && !revealedBeforeMove.has(e.uid) && !isEnemyShrouded(battle, e)) {
+              battle.moveUndo = null
+              break
+            }
+          }
+        }
         u.path.shift()
         u.moveProgress = 0
         const hadMoreStepsBeforeHazard = u.path.length > 0
@@ -1101,8 +1135,7 @@ export function stepGame(state: GameState, dt: number): void {
             battle.moveUndo = null
             battle.facingPicker = null
             if (battle.phase === 'player') {
-              battle.objective.roundsElapsed += 1
-              applyRoundBoundaryMutators(state)
+              advanceAllyRoundCounter(state)
             }
             advanceToNextUnitTurn(state)
             break
@@ -1200,7 +1233,8 @@ export function stepGame(state: GameState, dt: number): void {
         if (enemy.stunTurns === 0) {
           setUnitFacing(enemy, chooseOptimalTurnEndFacing(battle, enemy))
         }
-        enemy.ct = Math.max(0, enemy.ct - 100)
+        const enemyCtCost = enemy.acted ? 100 : enemy.moved ? 90 : 80
+        enemy.ct = Math.max(0, enemy.ct - enemyCtCost)
         advanceToNextUnitTurn(state)
       }
     }

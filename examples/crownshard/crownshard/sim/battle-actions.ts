@@ -16,7 +16,7 @@ import { computeEnemyArchetypeDamageMul, getEnemyAttackElement, getEnemyBasicAtt
 import { closestFootprintCell, distanceBetweenUnits } from '../expansion-act2.ts'
 import { mutatorMeleeDrainBonus } from '../mutators.ts'
 import { collectDueBossTelegraphs, telegraphElementToComboElement } from '../boss-telegraphs.ts'
-import { getUnitByUid, isCellInBounds, faceToward, addFloat, inferBasicAttackElement, getHeroSkill, cellCentres, downedHeroAt, computeReviveHp, unitAt, unitOrDownedAt, manhattan, isBattleEnded } from './core.ts'
+import { getUnitByUid, isCellInBounds, faceToward, addFloat, inferBasicAttackElement, getHeroSkill, cellCentres, downedHeroAt, computeReviveHp, computeScaledSkillHeal, computeUnitMaxShield, unitAt, unitOrDownedAt, manhattan, isBattleEnded } from './core.ts'
 import { getTacticByUid } from './campaign.ts'
 import { computeAttackArc, getPatternCells } from './battle-grid.ts'
 import { damageBarricade, handleUnitDefeat, triggerOnKoEffects, triggerFrontierBossPhaseIfReady, awardHeroBattleXp, applyStatus, triggerBossPhasesAfterCombo, checkBattleOutcome, applyDamageDetailed, applyEquipmentOnHitStatus, reviveHero, isBeneficialStatus, applyHealAndShield, triggerBossPhasesAfterDisplacement, checkTileObjectiveInteractions, applyDamage, telegraphBurstAccent, telegraphVfxMove } from './battle-effects.ts'
@@ -77,6 +77,7 @@ function executePincerFollowUp(state: GameState, attacker: BattleUnit, target: B
   let totalDealt = 0
   for (const assister of assisters) {
     if (!target.alive) break
+    assister.pincerUsedThisCycle = true
     const rawDmg = computePincerAssistDamage(battle, assister, target, attacker)
     if (attacker.team === 'ally' && assister.team === 'ally') {
       recordBattleBondSpark(battle, attacker.heroId, assister.heroId, 1)
@@ -179,7 +180,8 @@ function executeBondedTacticFollowUp(
   })
   if (!combo) return
   const partner = getUnitByUid(battle, combo.partnerUid)
-  if (!partner || !partner.alive) return
+  if (!partner || !partner.alive || partner.bondFollowUpUsedThisCycle) return
+  partner.bondFollowUpUsedThisCycle = true
 
   recordBattleBondSpark(battle, actor.heroId, partner.heroId, 1)
 
@@ -193,7 +195,7 @@ function executeBondedTacticFollowUp(
       else if (tgt.poisonStacks > 0) tgt.poisonStacks = 0
     }
     if (combo.bonusShield > 0) {
-      tgt.shield += combo.bonusShield
+      tgt.shield = Math.min(computeUnitMaxShield(tgt), tgt.shield + combo.bonusShield)
       addFloat(battle, tgt.x, tgt.y + 0.52, tgt.z, `♥ ${combo.label.toUpperCase()} +${combo.bonusShield} SHD`, '#ffe378')
     }
     if (combo.ctGain > 0) {
@@ -217,7 +219,7 @@ function executeBondedTacticFollowUp(
   if (opts.actionKind === 'guard') {
     if (combo.id === 'anvil_hammer') {
       if (combo.bonusShield > 0) {
-        partner.shield += combo.bonusShield
+        partner.shield = Math.min(computeUnitMaxShield(partner), partner.shield + combo.bonusShield)
         addFloat(battle, partner.x, partner.y + 0.55, partner.z, `♥ ${combo.label.toUpperCase()} +${combo.bonusShield} SHD`, '#7ed9ff')
         state.vfx.push({ kind: 'shield', at: [partner.x, partner.y + 0.55, partner.z] })
         state.sounds.push({ kind: 'shield' })
@@ -410,7 +412,8 @@ function executeCounterAttack(
   isDualCounter = false
 ): number {
   const battle = state.battle
-  if (!battle || !defender.alive || !attacker.alive) return 0
+  if (!battle || !defender.alive || !attacker.alive || defender.counterUsedThisCycle) return 0
+  defender.counterUsedThisCycle = true
 
   faceToward(defender, attacker.x, attacker.z)
   defender.animState = 'attack'
@@ -431,7 +434,7 @@ function executeCounterAttack(
   })
 
   if (paladinBonus && paladinBonus.shieldGain > 0) {
-    defender.shield += paladinBonus.shieldGain
+    defender.shield = Math.min(computeUnitMaxShield(defender), defender.shield + paladinBonus.shieldGain)
     addFloat(battle, defender.x, defender.y + 0.68, defender.z, `AEGIS +${paladinBonus.shieldGain} SHD`, '#ffd15c')
     state.vfx.push({ kind: 'shield', at: [defender.x, defender.y + 0.5, defender.z] })
   }
@@ -522,7 +525,7 @@ export function executeBasicAttack(state: GameState, attacker: BattleUnit, targe
   battle.moveUndo = null
   const hitCell = closestFootprintCell(attacker.col, attacker.row, target)
   const attackArc = computeAttackArc(attacker.col, attacker.row, hitCell.col, hitCell.row, target.facing)
-  const isRanged = attacker.range > 1 || distanceBetweenUnits(attacker, target) !== 1
+  const isRanged = distanceBetweenUnits(attacker, target) >= 2
   faceToward(attacker, target.x, target.z)
   attacker.animState = 'attack'
   attacker.animTimer = 0.36
@@ -648,6 +651,8 @@ export function executeHeroSkill(
   }
   let hitAny = false
   let supportXp = 0
+  let supportActionAwarded = false
+  const scaledHeal = computeScaledSkillHeal(caster.atk, skill.healAmount)
 
   if (skill.target === 'self') {
     for (const c of affected) {
@@ -662,8 +667,12 @@ export function executeHeroSkill(
       }
       const ally = unitAt(battle, c.col, c.row)
       if (!ally || ally.team !== caster.team) continue
-      applyHealAndShield(state, ally, skill.healAmount, skill.shieldAmount, caster, { sourceLabel: skill.name })
-      if (skill.healAmount > 0 || skill.shieldAmount > 0) supportXp += XP_ACTION_SUPPORT
+      const neededHelp = (scaledHeal > 0 && ally.hp < ally.maxHp) || (skill.shieldAmount > 0 && ally.shield < computeUnitMaxShield(ally))
+      applyHealAndShield(state, ally, scaledHeal, skill.shieldAmount, caster, { sourceLabel: skill.name })
+      if (neededHelp && !supportActionAwarded) {
+        supportActionAwarded = true
+        supportXp += XP_ACTION_SUPPORT
+      }
       if (skill.status && isBeneficialStatus(skill.status)) applyStatus(battle, ally, skill.status, skill.statusStacks)
       hitAny = true
     }
@@ -694,9 +703,13 @@ export function executeHeroSkill(
       }
       const unit = unitAt(battle, c.col, c.row)
       if (!unit) continue
-      applyHealAndShield(state, unit, skill.healAmount, skill.shieldAmount, caster, { sourceLabel: skill.name })
-      if (unit.team === caster.team && (skill.healAmount > 0 || skill.shieldAmount > 0)) {
-        supportXp += XP_ACTION_SUPPORT
+      const neededHelp = unit.team === caster.team && ((scaledHeal > 0 && unit.hp < unit.maxHp) || (skill.shieldAmount > 0 && unit.shield < computeUnitMaxShield(unit)))
+      applyHealAndShield(state, unit, scaledHeal, skill.shieldAmount, caster, { sourceLabel: skill.name })
+      if (unit.team === caster.team && (scaledHeal > 0 || skill.shieldAmount > 0)) {
+        if (neededHelp && !supportActionAwarded) {
+          supportActionAwarded = true
+          supportXp += XP_ACTION_SUPPORT
+        }
         executeBondedTacticFollowUp(state, caster, {
           actionKind: 'heal',
           target: unit,
@@ -717,20 +730,24 @@ export function executeHeroSkill(
     if (skill.shieldAmount > 0 && skill.pattern !== 'aura') {
       applyHealAndShield(state, caster, 0, skill.shieldAmount, caster, { sourceLabel: skill.name })
     }
-    if (skill.healAmount > 0 && !isHybridAllySafe && !skill.allyAuraHeal && skill.pattern !== 'aura') {
-      applyHealAndShield(state, caster, skill.healAmount, 0, caster, { sourceLabel: skill.name })
+    if (scaledHeal > 0 && !isHybridAllySafe && !skill.allyAuraHeal && skill.pattern !== 'aura') {
+      applyHealAndShield(state, caster, scaledHeal, 0, caster, { sourceLabel: skill.name })
     }
     if (skill.allyAuraHeal || skill.allyAuraShield) {
       for (const ally of battle.units) {
         if (!ally.alive || ally.team !== caster.team) continue
         if (manhattan(caster.col, caster.row, ally.col, ally.row) > 1) continue
-        const hAmt = skill.allyAuraHeal ?? 0
+        const hAmt = skill.allyAuraHeal ? skill.allyAuraHeal + Math.round(caster.atk * 0.25) : 0
         const sAmt = ally.uid === caster.uid
           ? (skill.shieldAmount > 0 ? 0 : (skill.allyAuraShield ?? 0))
           : (skill.allyAuraShield ?? 0)
         if (hAmt > 0 || sAmt > 0) {
+          const neededHelp = (hAmt > 0 && ally.hp < ally.maxHp) || (sAmt > 0 && ally.shield < computeUnitMaxShield(ally))
           applyHealAndShield(state, ally, hAmt, sAmt, caster, { sourceLabel: skill.name })
-          supportXp += XP_ACTION_SUPPORT
+          if (neededHelp && !supportActionAwarded) {
+            supportActionAwarded = true
+            supportXp += XP_ACTION_SUPPORT
+          }
           hitAny = true
         }
       }
@@ -771,8 +788,12 @@ export function executeHeroSkill(
       // Don't self-hit from splash around an adjacent tile unless caster directly targeted own space
       if (target.uid === caster.uid && !(col === caster.col && row === caster.row)) continue
       if (isDawnsJudgmentSafe && target.team === caster.team) {
-        applyHealAndShield(state, target, skill.healAmount, skill.shieldAmount, caster, { sourceLabel: skill.name })
-        if (skill.healAmount > 0 || skill.shieldAmount > 0) supportXp += XP_ACTION_SUPPORT
+        const neededHelp = (scaledHeal > 0 && target.hp < target.maxHp) || (skill.shieldAmount > 0 && target.shield < computeUnitMaxShield(target))
+        applyHealAndShield(state, target, scaledHeal, skill.shieldAmount, caster, { sourceLabel: skill.name })
+        if (neededHelp && !supportActionAwarded) {
+          supportActionAwarded = true
+          supportXp += XP_ACTION_SUPPORT
+        }
         hitAny = true
         continue
       }
@@ -879,6 +900,7 @@ export function executeHeroSkill(
 export function executeTacticCard(state: GameState, tacticUid: string, col: number, row: number): boolean {
   const battle = state.battle
   if (!battle) return false
+  if (battle.tacticPlayedThisTurn) return false
   const handIdx = battle.hand.indexOf(tacticUid)
   if (handIdx < 0) return false
   const owned = getTacticByUid(state.campaign, tacticUid)
@@ -890,10 +912,11 @@ export function executeTacticCard(state: GameState, tacticUid: string, col: numb
   if (!valid) return false
 
   battle.ap -= spec.cost
-  if (spec.apGain > 0) battle.ap += spec.apGain
+  if (spec.apGain > 0) battle.ap = Math.min(battle.maxAp, battle.ap + spec.apGain)
   battle.hand.splice(handIdx, 1)
   battle.discardPile.push(tacticUid)
   battle.tacticsPlayed += 1
+  battle.tacticPlayedThisTurn = true
   battle.armedTacticUid = null
   battle.moveUndo = null
   state.sounds.push({ kind: 'card' })

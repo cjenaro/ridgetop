@@ -861,6 +861,14 @@ export interface BattleUnit {
   lungeX: number
   lungeZ: number
   crownbladeKoUsed?: boolean
+  /** Turns of Stun immunity remaining after recovering from Stun (prevents perma-stunlock). */
+  stunImmuneTurns?: number
+  /** Reaction caps reset at the start of each unit's own turn. */
+  counterUsedThisCycle?: boolean
+  pincerUsedThisCycle?: boolean
+  bondFollowUpUsedThisCycle?: boolean
+  conduitUsedThisTurn?: boolean
+  momentumUsedThisTurn?: boolean
 }
 
 export interface FloatingNumber {
@@ -1373,6 +1381,12 @@ export interface BattleState {
   hand: string[]
   discardPile: string[]
   tacticsPlayed: number
+  /** Limits player tactic card plays to 1 per ally turn to prevent zero-action deck dumps. */
+  tacticPlayedThisTurn?: boolean
+  /** Counts ally turns within the current squad round; increments objective.roundsElapsed on full cycle. */
+  allyTurnsInRound?: number
+  /** Gold collected from chests during this battle, committed to campaign on Victory. */
+  pendingChestGold?: number
   moveTiles: { col: number; row: number }[]
   targetTiles: { col: number; row: number }[]
   moveAttackTiles: MoveAttackTile[]
@@ -1471,6 +1485,12 @@ export interface BattleUnitSnapshot {
   readonly tauntTurns?: number
   readonly hasteTurns?: number
   readonly poisonStacks?: number
+  readonly stunImmuneTurns?: number
+  readonly counterUsedThisCycle?: boolean
+  readonly pincerUsedThisCycle?: boolean
+  readonly bondFollowUpUsedThisCycle?: boolean
+  readonly conduitUsedThisTurn?: boolean
+  readonly momentumUsedThisTurn?: boolean
   readonly cooldowns: readonly [number, number, number]
   readonly crownbladeKoUsed?: boolean
 }
@@ -1508,6 +1528,9 @@ export interface BattleSaveSnapshot {
   readonly hand: readonly string[]
   readonly discardPile: readonly string[]
   readonly tacticsPlayed: number
+  readonly tacticPlayedThisTurn?: boolean
+  readonly allyTurnsInRound?: number
+  readonly pendingChestGold?: number
   readonly enemyDelay: number
   readonly enemyActedThisTurn: boolean
   readonly battleSpeed?: BattleSpeedMultiplier

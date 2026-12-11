@@ -167,8 +167,8 @@ function attackArc(
 }
 
 function arcDmgMul(arc: AttackArc): number {
-  if (arc === 'back') return 1.3
-  if (arc === 'flank') return 1.15
+  if (arc === 'back') return 1.25
+  if (arc === 'flank') return 1.12
   return 1.0
 }
 
@@ -185,9 +185,13 @@ function effectiveRange(
   const attackerLvl = cellHeightAt(battle, fromCol, fromRow)
   const diff = attackerLvl - cellHeightAt(battle, toCol, toRow)
   let eff = baseRange
-  if (diff >= 1) eff += 1
-  else if (diff <= -2) eff = Math.max(1, eff - 1)
-  eff += computePassiveRangeBonus(attacker, attackerLvl, baseRange)
+  const elevBonus = diff >= 1 ? 1 : 0
+  const passiveBonus = computePassiveRangeBonus(attacker, attackerLvl, baseRange)
+  if (diff <= -2) {
+    eff = Math.max(1, eff - 1) + passiveBonus
+  } else {
+    eff += Math.min(1, elevBonus + passiveBonus)
+  }
   return eff
 }
 
@@ -661,21 +665,23 @@ function estimateStrikeDamage(
   const aMul = arcDmgMul(arc)
   const cover = isRangedOrIndirect ? coverBonusFor(battle, fromCol, fromRow, target.col, target.row, attacker) : 0
   const setCombat = computeGearSetCombatBonuses(attacker, target, isSkill, arc)
-  const totalIgnore = Math.min(1, ignoreArmor + computeBonusIgnoreArmor(attacker, target.def) + setCombat.bonusIgnoreArmor)
+  const totalIgnore = Math.min(0.75, ignoreArmor + computeBonusIgnoreArmor(attacker, target.def) + setCombat.bonusIgnoreArmor)
   const effDef = Math.max(
     0,
     (target.def + computeShieldWallDefBonus(battle, target)) * (1 - totalIgnore) +
       terrainDefBonus(defCell.terrain) +
       cover
   )
-  const empowerMul = attacker.empowerTurns > 0 ? 1.35 : 1.0
+  const empowerMul = attacker.empowerTurns > 0 ? 1.25 : 1.0
   const passiveAtkMul = computeAttackerDamageMultiplier(attacker, target)
   const endlessMul = computeEndlessAttackerDamageMultiplier(battle.endlessBlessings, attacker, target)
   const mutMul = mutatorDamageMultiplier(battle)
   const passiveDefMul = computeDefenderIncomingDamageMultiplier(target, isSkill)
+  const rawOffMul = empowerMul * elevMul * aMul * passiveAtkMul * setCombat.damageMul * endlessMul * mutMul
+  const cappedOffMul = rawOffMul <= 1.7 ? rawOffMul : Math.min(2.2, 1.7 + (rawOffMul - 1.7) * 0.45)
   const dmg = Math.max(
     4,
-    Math.round((rawPower * empowerMul * elevMul * aMul * passiveAtkMul * setCombat.damageMul * endlessMul * mutMul - effDef * 0.72) * passiveDefMul)
+    Math.round(rawPower * cappedOffMul * passiveDefMul * (24 / (24 + effDef)))
   )
   return {
     damage: dmg,
@@ -847,7 +853,7 @@ function planBestTacticCard(
   provokingTaunters: readonly BattleUnit[]
 ): AutoBattleActionPlan | null {
   const battle = state.battle
-  if (!battle || battle.hand.length === 0) return null
+  if (!battle || battle.hand.length === 0 || battle.tacticPlayedThisTurn) return null
 
   const allies = battle.units.filter(u => u.team === 'ally' && u.alive)
   const downedAllies = battle.units.filter(u => u.team === 'ally' && isUnitDowned(u))
@@ -1027,7 +1033,7 @@ function planBestTacticCard(
           hitCount += 1
           if (provokingTaunters.some(t => t.uid === u.uid)) hitTaunter = true
           const effDef = Math.max(0, u.def * 0.4 + terrainDefBonus(battle.cells[u.row][u.col].terrain))
-          const estDmg = Math.max(4, Math.round(spec.damage - effDef * 0.72))
+          const estDmg = Math.max(4, Math.round(spec.damage * (24 / (24 + effDef))))
           const combo = tacticElem ? previewElementalCombo(battle, tacticElem, u, c.col, c.row) : null
           const totalDmg = estDmg + (combo ? combo.bonusDamage : 0)
           const lethal = totalDmg >= u.hp + u.shield

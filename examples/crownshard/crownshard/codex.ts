@@ -413,7 +413,7 @@ export const HERO_CODEX_META: Record<HeroClassId, HeroCodexMeta> = {
     id: 'knight',
     role: 'Vanguard Tank · ZoC Sentinel',
     lore: HERO_SPECS.knight.lore,
-    playStyleTip: 'Park Sir Aldric beside allies to project +3 DEF Shield Wall and pull enemy casters off-script with Taunt.',
+    playStyleTip: 'Park Sir Aldric beside allies to project +4 DEF Shield Wall and pull enemy casters off-script with Taunt.',
     starterHero: true
   },
   archer: {
@@ -441,28 +441,28 @@ export const HERO_CODEX_META: Record<HeroClassId, HeroCodexMeta> = {
     id: 'rogue',
     role: 'Skirmisher & Backstab Assassin',
     lore: HERO_SPECS.rogue.lore,
-    playStyleTip: 'Slip past enemy Zones of Control with Shadow Step and line up backstabs for massive +20% crit bursts.',
+    playStyleTip: 'Slip past enemy Zones of Control with Shadow Step and line up backstabs for sharp +12% crit bursts.',
     starterHero: false
   },
   paladin: {
     id: 'paladin',
     role: 'Radiant Bruiser & Counter Tank',
     lore: HERO_SPECS.paladin.lore,
-    playStyleTip: 'Keep Shield active facing melee enemies to fuel Vengeful Aegis (+30% Counter DMG & +4 Shield on block).',
+    playStyleTip: 'Keep Shield active facing melee enemies to fuel Vengeful Aegis (+20% Counter DMG & +4 Shield on block).',
     starterHero: false
   },
   cryomancer: {
     id: 'cryomancer',
     role: 'Glacial Controller & Puller',
     lore: HERO_SPECS.cryomancer.lore,
-    playStyleTip: 'Yank priority foes off ridges with Frost Lance, glide over Snow for 1 Move, and shatter Slowed targets (+20% DMG).',
+    playStyleTip: 'Yank priority foes off ridges with Frost Lance, glide over Snow for 1 Move, and shatter Slowed targets (+15% DMG).',
     starterHero: false
   },
   champion: {
     id: 'champion',
     role: 'Mythic Sunblade Sweeper',
     lore: HERO_SPECS.champion.lore,
-    playStyleTip: 'Chain KOs to keep Relentless Momentum rolling—each kill grants Empower and surges +25 CT.',
+    playStyleTip: 'Chain KOs to keep Relentless Momentum rolling—each kill grants Empower and surges +15 CT (once per turn).',
     starterHero: false
   }
 }

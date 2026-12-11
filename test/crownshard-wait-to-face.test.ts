@@ -238,14 +238,14 @@ test('Wait-to-Face picker state machine: enter, preview all 4 directions, cancel
   assert.equal(active.facing, 's')
   assert.equal(active.yaw, facingToYaw('s'))
   assert.equal(battle.turn, turnBefore + 1)
-  // Unmoved + unacted Wait costs 60 CT (saving +40 CT), plus any CT ticks until next unit reaches 100
+  // Unmoved + unacted Wait costs 75 CT (saving +25 CT), plus any CT ticks until next unit reaches 100
   assert.ok(
-    active.ct >= ctBefore - 60,
-    `Wait CT bonus should preserve at least 40 CT (got ${active.ct} from ${ctBefore})`
+    active.ct >= ctBefore - 75,
+    `Wait CT bonus should preserve at least 25 CT (got ${active.ct} from ${ctBefore})`
   )
   assert.ok(
-    battle.floatingNumbers.some(fn => fn.text === 'WAIT +40 CT'),
-    'Confirming Wait-to-Face without moving/acting should emit WAIT +40 CT float'
+    battle.floatingNumbers.some(fn => fn.text === 'WAIT +25 CT'),
+    'Confirming Wait-to-Face without moving/acting should emit WAIT +25 CT float'
   )
 })
 
@@ -261,8 +261,8 @@ test('Wait-to-Face confirm preserves +20 CT bonus when hero moved only', () => {
   assert.equal(confirmWaitFacingPicker(state, 'n'), true)
   assert.equal(active.facing, 'n')
   assert.ok(
-    battle.floatingNumbers.some(fn => fn.text === 'WAIT +20 CT'),
-    'Confirming Wait-to-Face after moving only should emit WAIT +20 CT float'
+    battle.floatingNumbers.some(fn => fn.text === 'WAIT +10 CT'),
+    'Confirming Wait-to-Face after moving only should emit WAIT +10 CT float'
   )
 })
 

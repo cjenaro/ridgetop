@@ -1,4 +1,4 @@
-import { CHAPTERS, CHAPTER_BY_ID, EQUIPMENT_BY_ID, HERO_SPECS, MERGE_COPIES_REQUIRED, PLAYABLE_CHAPTERS, RARITY_META, TACTIC_BY_ID } from '../data.ts'
+import { CHAPTERS, CHAPTER_BY_ID, EQUIPMENT_BY_ID, HERO_MERGE_GOLD_COST, HERO_SPECS, MERGE_COPIES_REQUIRED, PLAYABLE_CHAPTERS, RARITY_META, TACTIC_BY_ID } from '../data.ts'
 import { canHeroEquipItem } from '../equip-families.ts'
 import { computeUpgradedEquipStats, getUpgradedEquipSalvageYield } from '../gear-upgrade.ts'
 import { getHeroSalvageShards } from '../forge.ts'
@@ -106,15 +106,15 @@ export function findEquipOwner(campaign: CampaignState, equipUid: string): Owned
 
 export function computeHeroStats(campaign: CampaignState, hero: OwnedHeroCard): ComputedHeroStats {
   const spec = HERO_SPECS[hero.heroId]
-  const hpMul = hero.stars === 4 ? 2.15 : hero.stars === 3 ? 1.68 : hero.stars === 2 ? 1.32 : 1.0
-  const atkMul = hero.stars === 4 ? 1.95 : hero.stars === 3 ? 1.56 : hero.stars === 2 ? 1.26 : 1.0
-  const defBonus = hero.stars === 4 ? 7 : hero.stars === 3 ? 4 : hero.stars === 2 ? 2 : 0
+  const hpMul = hero.stars === 4 ? 1.72 : hero.stars === 3 ? 1.45 : hero.stars === 2 ? 1.22 : 1.0
+  const atkMul = hero.stars === 4 ? 1.60 : hero.stars === 3 ? 1.38 : hero.stars === 2 ? 1.18 : 1.0
+  const defBonus = hero.stars === 4 ? 5 : hero.stars === 3 ? 3 : hero.stars === 2 ? 1 : 0
   const lvlBonus = levelStatBonuses(hero.heroId, hero.level ?? 1)
 
   let maxHp = Math.round(spec.maxHp * hpMul) + lvlBonus.hp
   let atk = Math.round(spec.atk * atkMul) + lvlBonus.atk
   let def = spec.def + defBonus + lvlBonus.def
-  let speed = spec.speed + (hero.stars - 1) + lvlBonus.speed
+  let speed = spec.speed + (hero.stars >= 4 ? 2 : hero.stars >= 2 ? 1 : 0) + lvlBonus.speed
   let move = spec.move
   let jump = spec.jump
   let range = spec.range
@@ -184,12 +184,12 @@ export function computeHeroStats(campaign: CampaignState, hero: OwnedHeroCard): 
   lifesteal += setBonus.lifesteal
   shieldStart += setBonus.shieldStart
 
-  crit = clamp(crit, 0, 0.85)
-  lifesteal = clamp(lifesteal, 0, 0.75)
-  speed = clamp(speed, 4, 24)
+  crit = clamp(crit, 0, 0.65)
+  lifesteal = clamp(lifesteal, 0, 0.45)
+  speed = clamp(speed, 4, 20)
   move = clamp(move, 2, 6)
   jump = clamp(jump, 1, 4)
-  range = clamp(range, 1, 7)
+  range = clamp(range, 1, 5)
   const powerScore = Math.round(maxHp * 0.6 + atk * 3.2 + def * 2.5 + speed * 4 + move * 6 + range * 5 + crit * 40 + hero.stars * 25)
   return { maxHp, atk, def, speed, move, jump, range, crit, lifesteal, shieldStart, powerScore }
 }
@@ -245,7 +245,8 @@ export function canMergeHero(campaign: CampaignState, heroUid: string): boolean 
   if (!target || target.stars === 4) return false
   if (target.stars === 3 && !isValidSubSpecForHero(target.heroId, target.subSpecId)) return false
   const required = MERGE_COPIES_REQUIRED[target.stars]
-  return getMergeCandidates(campaign, heroUid).length >= required
+  const goldCost = HERO_MERGE_GOLD_COST[target.stars]
+  return campaign.gold >= goldCost && getMergeCandidates(campaign, heroUid).length >= required
 }
 
 export function mergeHero(state: GameState, heroUid: string): boolean {
@@ -254,8 +255,11 @@ export function mergeHero(state: GameState, heroUid: string): boolean {
   if (!target || target.stars === 4) return false
   if (target.stars === 3 && !isValidSubSpecForHero(target.heroId, target.subSpecId)) return false
   const required = MERGE_COPIES_REQUIRED[target.stars]
+  const goldCost = HERO_MERGE_GOLD_COST[target.stars]
+  if (campaign.gold < goldCost) return false
   const candidates = getMergeCandidates(campaign, heroUid)
   if (candidates.length < required) return false
+  campaign.gold -= goldCost
 
   const sacrifices = candidates.slice(1, required)
   const sacrificeSet = new Set(sacrifices.map(s => s.uid))
@@ -602,6 +606,9 @@ export function toggleSquadMember(state: GameState, heroUid: string): boolean {
     return true
   }
   if (campaign.squadUids.length >= maxSquadSize(campaign)) return false
+  // Prevent duplicate copies of the same hero class from being deployed simultaneously
+  const hasSameClass = campaign.squadUids.some(uid => getHeroByUid(campaign, uid)?.heroId === hero.heroId)
+  if (hasSameClass) return false
   campaign.squadUids.push(heroUid)
   state.sounds.push({ kind: 'equip' })
   return true

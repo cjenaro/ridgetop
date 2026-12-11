@@ -341,7 +341,9 @@ export function applyFrontierBossPhaseTransition(unit: BattleUnit): FrontierBoss
 
   const cfg = getUnbrokenCrownPhase2Config()
   unit.bossPhase = cfg.phase
-  unit.shield += cfg.shieldGain
+  const maxBossShield = Math.max(45, Math.round(unit.maxHp * 0.85))
+  unit.shield = Math.min(maxBossShield, unit.shield + cfg.shieldGain)
+  unit.stunImmuneTurns = Math.max(unit.stunImmuneTurns ?? 0, 2)
   unit.atk += cfg.atkBonus
   unit.burnTurns = 0
   unit.slowTurns = 0

@@ -5,7 +5,7 @@ import { CHAPTER_BY_ID, ENEMY_SPECS, EQUIPMENT_LIST } from './data.ts'
 import { selectProtectedEquipment } from './forge.ts'
 import { applyDisplacement } from './forced-movement.ts'
 import { normalizeHeroLevel } from './leveling.ts'
-import { computeScaledEnemyStats } from './mutators.ts'
+import { computeScaledEnemyStats, getCampaignDifficultyScaling } from './mutators.ts'
 import {
   cellHeightLevel,
   facingToYaw,
@@ -70,7 +70,7 @@ export const OAKHAVEN_EXCHANGE_DEALS: readonly OakhavenExchangeDealSpec[] = [
     name: 'Arcane Dust Satchel',
     shortLabel: '+45 Dust',
     desc: 'Trade Gold for +45 Arcane Dust to forge gear at Camp.',
-    baseCost: 95,
+    baseCost: 130,
     dustReward: 45,
     shardsReward: 0,
     grantsRelic: false,
@@ -79,11 +79,11 @@ export const OAKHAVEN_EXCHANGE_DEALS: readonly OakhavenExchangeDealSpec[] = [
   {
     id: 'hero_shard_crate',
     name: 'Vanguard Shard Crate',
-    shortLabel: '+60 Shards',
-    desc: 'Trade Gold for +60 Hero Shards toward recruiting heroes.',
-    baseCost: 120,
+    shortLabel: '+45 Shards',
+    desc: 'Trade Gold for +45 Hero Shards toward recruiting heroes.',
+    baseCost: 180,
     dustReward: 0,
-    shardsReward: 60,
+    shardsReward: 45,
     grantsRelic: false,
     accentHex: '#c88cff'
   },
@@ -91,8 +91,8 @@ export const OAKHAVEN_EXCHANGE_DEALS: readonly OakhavenExchangeDealSpec[] = [
     id: 'relic_caravan_bundle',
     name: 'Relic Caravan Cache',
     shortLabel: 'Relic Pack',
-    desc: 'Purchase an Uncommon+ duplicate-protected Relic card.',
-    baseCost: 175,
+    desc: 'Purchase an Uncommon or Rare duplicate-protected Relic card.',
+    baseCost: 280,
     dustReward: 0,
     shardsReward: 0,
     grantsRelic: true,
@@ -401,7 +401,7 @@ export function buyOakhavenDeal(
     shardsGained = deal.shardsReward
   }
   if (deal.grantsRelic) {
-    const relicPool = EQUIPMENT_LIST.filter(e => e.slot === 'relic' && e.rarity !== 'common')
+    const relicPool = EQUIPMENT_LIST.filter(e => e.slot === 'relic' && (e.rarity === 'uncommon' || e.rarity === 'rare'))
     const pool = relicPool.length > 0 ? relicPool : EQUIPMENT_LIST.filter(e => e.slot === 'relic')
     const step = nextRandom(campaign.seed)
     campaign.seed = step.seed
@@ -853,13 +853,15 @@ export function spawnMonasteryReinforcements(state: GameState): MonasteryWaveRes
     if (!tile) break
 
     const spec = ENEMY_SPECS[sp.enemyId]
+    const diffScale = getCampaignDifficultyScaling(battle.difficulty)
+    const rawHp = Math.round(spec.maxHp * sp.levelScale * diffScale.hpMul)
     const scaled = computeScaledEnemyStats(
       {
-        maxHp: Math.round(spec.maxHp * sp.levelScale),
-        atk: Math.round(spec.atk * sp.levelScale),
-        def: Math.round(spec.def * (1 + (sp.levelScale - 1) * 0.5)),
-        speed: spec.speed,
-        baseShield: spec.isBoss ? 25 : 0
+        maxHp: rawHp,
+        atk: Math.round(spec.atk * sp.levelScale * diffScale.atkMul),
+        def: Math.round(spec.def * (1 + (sp.levelScale - 1) * 0.5)) + diffScale.defBonus,
+        speed: spec.speed + diffScale.speedBonus,
+        baseShield: spec.isBoss ? Math.max(25, Math.round(rawHp * 0.16)) : 0
       },
       battle.difficultyTier,
       battle.mutators

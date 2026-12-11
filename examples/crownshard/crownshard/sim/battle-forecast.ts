@@ -14,7 +14,7 @@ import { computeWeatherCombatModifiers } from '../weather.ts'
 import { closestFootprintCell } from '../expansion-act2.ts'
 import { isEnemyShrouded, mutatorDamageMultiplier, mutatorMeleeDrainBonus } from '../mutators.ts'
 import { computeEndlessAttackerDamageMultiplier } from '../endless-roguelite.ts'
-import { clamp, manhattan, isCellInBounds, unitAt, getUnitByUid, downedHeroAt, computeReviveHp, getHeroSkill, inferBasicAttackElement } from './core.ts'
+import { CRIT_DAMAGE_MULTIPLIER, MAX_COMBAT_CRIT_CHANCE, capOffensiveMultiplier, clamp, computeMitigatedDamage, computeReviveHp, computeScaledSkillHeal, downedHeroAt, getHeroSkill, getUnitByUid, inferBasicAttackElement, isCellInBounds, manhattan, unitAt } from './core.ts'
 import { getTacticByUid } from './campaign.ts'
 import { elevationDamageMultiplier, computeCoverBonus, computeAttackArc, attackArcModifiers, getPatternCells, findGridPath, effectiveAttackRange, hasLineOfSight, pickBestApproachTile, isIndirectSkill } from './battle-grid.ts'
 
@@ -45,7 +45,7 @@ function previewDamageMath(
   hpAfterNormal: number
   hpAfterCrit: number
 } {
-  let dmg = rawDamage
+  let offMul = 1
   let highGround = false
   let elevationDiff = 0
   let coverBonus = 0
@@ -61,35 +61,39 @@ function previewDamageMath(
     const aLvl = cellHeightAt(battle, fromCol, fromRow)
     const dLvl = cellHeightAt(battle, hitCell.col, hitCell.row)
     elevationDiff = aLvl - dLvl
-    dmg *= elevationDamageMultiplier(aLvl, dLvl)
+    offMul *= elevationDamageMultiplier(aLvl, dLvl)
     highGround = elevationDiff > 0
     coverBonus = hasPhalanxCoverIgnore(battle, attacker, defender, { col: fromCol, row: fromRow })
       ? 0
       : computeCoverBonus(battle, fromCol, fromRow, hitCell.col, hitCell.row, attacker)
     attackArc = computeAttackArc(fromCol, fromRow, hitCell.col, hitCell.row, defender.facing)
     const arcMod = attackArcModifiers(attackArc)
-    dmg *= arcMod.dmgMul
+    offMul *= arcMod.dmgMul
     arcCritBonus = arcMod.critBonus + computeBackstabPassiveCritBonus(attacker, attackArc)
     if (attacker.empowerTurns > 0) {
-      dmg *= 1.35
+      offMul *= 1.25
       empowered = true
     }
-    dmg *= computeAttackerDamageMultiplier(attacker, defender)
+    offMul *= computeAttackerDamageMultiplier(attacker, defender)
     const setCombat = computeGearSetCombatBonuses(attacker, defender, isSkillDamage, attackArc)
-    dmg *= setCombat.damageMul
+    offMul *= setCombat.damageMul
     setIgnoreArmor = setCombat.bonusIgnoreArmor
-    dmg *= mutatorDamageMultiplier(battle)
-    dmg *= computeEndlessAttackerDamageMultiplier(battle.endlessBlessings, attacker, defender)
-    if (attackerBond?.active) dmg *= attackerBond.atkMul
+    offMul *= mutatorDamageMultiplier(battle)
+    offMul *= computeEndlessAttackerDamageMultiplier(battle.endlessBlessings, attacker, defender)
+    if (attackerBond?.active) offMul *= attackerBond.atkMul
+    // Point-blank bow weakness: Archers firing at adjacent foes (dist 1) suffer -28% damage
+    if (attacker.heroId === 'archer' && manhattan(fromCol, fromRow, hitCell.col, hitCell.row) === 1) {
+      offMul *= 0.72
+    }
   }
   const weatherMod = computeWeatherCombatModifiers(battle.weather, element, attackArc)
-  dmg *= weatherMod.damageMul
-  dmg *= computeDefenderIncomingDamageMultiplier(defender, isSkillDamage)
-  const totalIgnoreArmor = clamp(ignoreArmor + computeBonusIgnoreArmor(attacker, defender.def) + setIgnoreArmor, 0, 1)
+  offMul *= weatherMod.damageMul
+  const dmg = rawDamage * capOffensiveMultiplier(offMul) * computeDefenderIncomingDamageMultiplier(defender, isSkillDamage)
+  const totalIgnoreArmor = clamp(ignoreArmor + computeBonusIgnoreArmor(attacker, defender.def) + setIgnoreArmor, 0, 0.75)
   const shieldWallDef = computeShieldWallDefBonus(battle, defender)
   const bondedBaseDef = defender.def * (defenderBond.active ? defenderBond.defMul : 1)
   const effDef = Math.max(0, (bondedBaseDef + shieldWallDef) * (1 - totalIgnoreArmor) + terrainDef + coverBonus)
-  const baseDmg = Math.max(4, Math.round(dmg - effDef * 0.72))
+  const baseDmg = computeMitigatedDamage(dmg, effDef, 4)
   const rangedTallGrass = attacker !== null &&
     manhattan(fromCol, fromRow, hitCell.col, hitCell.row) >= 2 &&
     battle.cells[hitCell.row][hitCell.col].terrain === 'tall_grass'
@@ -97,11 +101,17 @@ function previewDamageMath(
   const effectiveWeatherCrit = canCrit && attacker ? weatherMod.critBonus : 0
   const bondCritBonus = canCrit && attackerBond?.active ? attackerBond.critBonus : 0
   const critChance = canCrit && attacker
-    ? clamp(attacker.crit + arcCritBonus + effectiveWeatherCrit + bondCritBonus - grassCritPenalty, 0, 0.95)
+    ? clamp(attacker.crit + arcCritBonus + effectiveWeatherCrit + bondCritBonus - grassCritPenalty, 0, MAX_COMBAT_CRIT_CHANCE)
     : 0
-  const critRaw = critChance > 0 ? Math.round(baseDmg * 1.55) : baseDmg
+  const critRaw = critChance > 0 ? Math.round(baseDmg * CRIT_DAMAGE_MULTIPLIER) : baseDmg
   const normalAfterShield = Math.max(0, baseDmg - defender.shield)
   const critAfterShield = Math.max(0, critRaw - defender.shield)
+  const bossPhaseGate = defender.isBoss && (defender.bossPhase ?? 1) < 2 && defender.hp > Math.floor(defender.maxHp * 0.5)
+  const phaseFloor = bossPhaseGate ? Math.max(1, Math.floor(defender.maxHp * 0.35)) : 0
+  const rawHpAfterNormal = Math.max(0, defender.hp - normalAfterShield)
+  const rawHpAfterCrit = Math.max(0, defender.hp - critAfterShield)
+  const hpAfterNormal = bossPhaseGate && rawHpAfterNormal <= 0 ? phaseFloor : rawHpAfterNormal
+  const hpAfterCrit = bossPhaseGate && rawHpAfterCrit <= 0 ? phaseFloor : rawHpAfterCrit
   return {
     normalDmg: baseDmg,
     critDmg: critRaw,
@@ -115,8 +125,8 @@ function previewDamageMath(
     weatherNote: (weatherMod.damageMul !== 1 || effectiveWeatherCrit > 0) ? weatherMod.note : null,
     weatherDamageMul: weatherMod.damageMul,
     weatherCritBonus: effectiveWeatherCrit,
-    hpAfterNormal: Math.max(0, defender.hp - normalAfterShield),
-    hpAfterCrit: Math.max(0, defender.hp - critAfterShield)
+    hpAfterNormal,
+    hpAfterCrit
   }
 }
 
@@ -541,7 +551,7 @@ export function computeCombatForecast(state: GameState, col: number, row: number
       hpAfterNormal = healAmount
       hpAfterCrit = healAmount
     } else if (armedSkill.target === 'ally' || armedSkill.target === 'self') {
-      healAmount = armedSkill.healAmount
+      healAmount = computeScaledSkillHeal(active.atk, armedSkill.healAmount)
       shieldAmount = armedSkill.shieldAmount + computeOverhealShield(active, primary, healAmount, armedSkill.shieldAmount)
       hpAfterNormal = Math.min(primary.maxHp, primary.hp + healAmount)
       hpAfterCrit = hpAfterNormal
@@ -549,12 +559,12 @@ export function computeCombatForecast(state: GameState, col: number, row: number
       selfShield = armedSkill.shieldAmount
       const healsAlly = isDawnsJudgmentSafe && primary.team === active.team
       if (healsAlly) {
-        healAmount = armedSkill.healAmount
+        healAmount = computeScaledSkillHeal(active.atk, armedSkill.healAmount)
         shieldAmount = armedSkill.shieldAmount + computeOverhealShield(active, primary, healAmount, armedSkill.shieldAmount)
         hpAfterNormal = Math.min(primary.maxHp, primary.hp + healAmount)
         hpAfterCrit = hpAfterNormal
       } else if (armedSkill.powerMul > 0) {
-        ignoreArmor = clamp(armedSkill.ignoreArmor + computeBonusIgnoreArmor(active, primary.def), 0, 1)
+        ignoreArmor = clamp(armedSkill.ignoreArmor + computeBonusIgnoreArmor(active, primary.def), 0, 0.75)
         const raw = active.atk * armedSkill.powerMul + armedSkill.flatBonus
         const skillElement = classifyElement(armedSkill)
         const m = previewDamageMath(battle, active, primary, approachCol, approachRow, raw, armedSkill.ignoreArmor, true, true, skillElement)
@@ -768,8 +778,8 @@ export function computeCombatForecast(state: GameState, col: number, row: number
         normalDmg: 0,
         critDmg: 0,
         critChance: 0,
-        healAmount: sk.healAmount,
-        selfShield: sk.shieldAmount + computeOverhealShield(active, primary, sk.healAmount, sk.shieldAmount),
+        healAmount: computeScaledSkillHeal(active.atk, sk.healAmount),
+        selfShield: sk.shieldAmount + computeOverhealShield(active, primary, computeScaledSkillHeal(active.atk, sk.healAmount), sk.shieldAmount),
         status: sk.status,
         selfStatus: sk.selfStatus,
         lethalNormal: false,
@@ -815,7 +825,7 @@ export function computeCombatForecast(state: GameState, col: number, row: number
       const skDrain = active.lifesteal + mutatorMeleeDrainBonus(battle, skIsMelee)
       const skLifesteal = skDrain > 0 && skHitHp > 0 ? Math.max(2, Math.round(skHitHp * skDrain)) : 0
       const skHybridSafe = Boolean(sk.canRevive && sk.healAmount > 0 && sk.powerMul > 0)
-      const skSelfHeal = sk.healAmount > 0 && !skHybridSafe && !sk.allyAuraHeal && sk.pattern !== 'aura' ? sk.healAmount : 0
+      const skSelfHeal = sk.healAmount > 0 && !skHybridSafe && !sk.allyAuraHeal && sk.pattern !== 'aura' ? computeScaledSkillHeal(active.atk, sk.healAmount) : 0
       const skSelfShield = sk.shieldAmount > 0 && sk.pattern !== 'aura' ? sk.shieldAmount : 0
       const skPalBonus = computePaladinCounterBonus(primary, m.attackArc, Math.min(primary.shield, m.normalDmg))
       const skCounter = skCanCounter
@@ -896,7 +906,7 @@ export function computeCombatForecast(state: GameState, col: number, row: number
     )
     const isRangedOrSkill = armedSkill
       ? (!isMeleeSkillEligibleForCounter(armedSkill) || pushedOutOfMelee)
-      : (active.range > 1 || primaryDist !== 1)
+      : primaryDist !== 1
     const incomingStun = armedSkill?.status === 'stun' || elementalCombo?.extraStatus === 'stun' || Boolean(displacementPreview?.causesStun) || equipInflictsStun
     const counterOpts = {
       attackerCol: approachCol,
@@ -918,7 +928,7 @@ export function computeCombatForecast(state: GameState, col: number, row: number
       const primaryHybridSafe = Boolean(armedSkill && armedSkill.canRevive && armedSkill.healAmount > 0 && armedSkill.powerMul > 0)
       const primarySelfHeal = armedSkill && armedSkill.healAmount > 0 && !primaryHybridSafe && !armedSkill.allyAuraHeal && armedSkill.pattern !== 'aura'
         && armedSkill.target !== 'ally' && armedSkill.target !== 'self'
-        ? armedSkill.healAmount
+        ? computeScaledSkillHeal(active.atk, armedSkill.healAmount)
         : 0
       const primaryPalBonus = computePaladinCounterBonus(primary, attackArc, Math.min(primary.shield, normalDmg))
       const cCalc = computeCounterDamage(battle, primary, active, {

@@ -236,9 +236,9 @@ test('computePincerAssistDamage scales with ATK, DEF, elevation, empower, and en
   assister.atk = 30
   assister.empowerTurns = 0
   target.def = 10
-  // Basic dmg = round(30 - 10 * 0.72) = 23 -> 50% = round(11.5) = 12
+  // Basic dmg = round(30 * 24 / (24 + 10)) = 21 -> 40% = round(8.4) = 8
   const baseDmg = computePincerAssistDamage(battle, assister, target)
-  assert.equal(baseDmg, 12)
+  assert.equal(baseDmg, 8)
 
   // Empower (+35%) boosts pincer damage
   assister.empowerTurns = 2
@@ -385,8 +385,9 @@ test('Executing a Pincer strike deals main + bonus damage, emits PINCER! float &
   assert.equal(pincerEv.targetUid, enemy.uid)
   assert.equal(pincerEv.damage, fc.pincerDmg)
 
-  // Now test follow-up KO triggering victory!
+  // Now test follow-up KO triggering victory on a fresh cycle!
   makeActiveHero(battle, knight)
+  archer.pincerUsedThisCycle = false
   enemy.hp = fc.normalDmg + Math.max(1, fc.pincerDmg! - 1)
   refreshHighlights(battle, state.campaign)
   state.vfx.length = 0

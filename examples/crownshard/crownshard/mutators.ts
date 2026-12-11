@@ -321,6 +321,24 @@ export function computeIronVanguardShield(maxHp: number): number {
   return Math.max(1, Math.round(Math.max(1, maxHp) * IRON_VANGUARD_SHIELD_RATIO))
 }
 
+/** Progressive campaign enemy stat scaling by stage difficulty (1..8). */
+export function getCampaignDifficultyScaling(difficulty: number): {
+  readonly hpMul: number
+  readonly atkMul: number
+  readonly defBonus: number
+  readonly speedBonus: number
+} {
+  const d = Math.max(1, Math.min(8, Math.round(difficulty || 1)))
+  if (d <= 1) return { hpMul: 1.0, atkMul: 1.0, defBonus: 0, speedBonus: 0 }
+  if (d === 2) return { hpMul: 1.08, atkMul: 1.06, defBonus: 0, speedBonus: 0 }
+  if (d === 3) return { hpMul: 1.18, atkMul: 1.14, defBonus: 1, speedBonus: 0 }
+  if (d === 4) return { hpMul: 1.32, atkMul: 1.24, defBonus: 2, speedBonus: 1 }
+  if (d === 5) return { hpMul: 1.48, atkMul: 1.35, defBonus: 3, speedBonus: 1 }
+  if (d === 6) return { hpMul: 1.66, atkMul: 1.48, defBonus: 4, speedBonus: 2 }
+  if (d === 7) return { hpMul: 1.86, atkMul: 1.62, defBonus: 5, speedBonus: 2 }
+  return { hpMul: 2.10, atkMul: 1.78, defBonus: 6, speedBonus: 3 }
+}
+
 /**
  * Pure deterministic enemy stat scaling for StageDifficultyTier + Iron Vanguard mutator.
  * Normal tier with no mutators returns exact unchanged base stats.

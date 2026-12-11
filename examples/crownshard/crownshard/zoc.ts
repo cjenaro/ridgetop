@@ -71,8 +71,8 @@ function attackArcFor(
 }
 
 function arcDamageMultiplier(arc: AttackArc): number {
-  if (arc === 'back') return 1.30
-  if (arc === 'flank') return 1.15
+  if (arc === 'back') return 1.25
+  if (arc === 'flank') return 1.12
   return 1.0
 }
 
@@ -171,14 +171,15 @@ export function computeOpportunityAttackDamage(
   readonly shieldAbsorbed: number
   readonly attackArc: AttackArc
 } {
-  let dmg = attacker.atk * OPPORTUNITY_ATTACK_DAMAGE_MUL
+  const rawBase = attacker.atk * OPPORTUNITY_ATTACK_DAMAGE_MUL
+  let offMul = 1
   const aLvl = cellHeightAt(battle, attacker.col, attacker.row)
   const dLvl = cellHeightAt(battle, defenderCol, defenderRow)
-  dmg *= elevationMultiplier(aLvl, dLvl)
+  offMul *= elevationMultiplier(aLvl, dLvl)
   const attackArc = attackArcFor(attacker.col, attacker.row, defenderCol, defenderRow, defenderFacing)
-  dmg *= arcDamageMultiplier(attackArc)
-  if (attacker.empowerTurns > 0) dmg *= 1.35
-  dmg *= computeAttackerDamageMultiplier(attacker, {
+  offMul *= arcDamageMultiplier(attackArc)
+  if (attacker.empowerTurns > 0) offMul *= 1.25
+  offMul *= computeAttackerDamageMultiplier(attacker, {
     slowTurns: defender.slowTurns ?? 0,
     burnTurns: defender.burnTurns ?? 0,
     stunTurns: defender.stunTurns ?? 0,
@@ -195,13 +196,13 @@ export function computeOpportunityAttackDamage(
     false,
     attackArc
   )
-  dmg *= setCombat.damageMul
-  dmg *= computeEndlessAttackerDamageMultiplier(
+  offMul *= setCombat.damageMul
+  offMul *= computeEndlessAttackerDamageMultiplier(
     battle.endlessBlessings,
     { team: attacker.team ?? 'enemy' },
     { slowTurns: defender.slowTurns ?? 0, stunTurns: defender.stunTurns ?? 0 }
   )
-  dmg *= mutatorDamageMultiplier(battle)
+  offMul *= mutatorDamageMultiplier(battle)
   if (battle.units && attacker.uid && attacker.team) {
     const attackerBond = computeUnitBondAssist(
       { units: battle.units, bondPairsActive: battle.bondPairsActive },
@@ -215,8 +216,10 @@ export function computeOpportunityAttackDamage(
         downed: attacker.downed
       }
     )
-    if (attackerBond.active) dmg *= attackerBond.atkMul
+    if (attackerBond.active) offMul *= attackerBond.atkMul
   }
+  const cappedOffMul = offMul <= 1.7 ? offMul : Math.min(2.2, 1.7 + (offMul - 1.7) * 0.45)
+  const dmg = rawBase * cappedOffMul
 
   const cell = battle.cells[defenderRow]?.[defenderCol]
   const terrainDef = cell ? terrainDefBonus(cell.terrain) : 0
@@ -243,9 +246,9 @@ export function computeOpportunityAttackDamage(
     )
     if (defenderBond.active) bondedDefenderDef *= defenderBond.defMul
   }
-  const bonusIgnoreArmor = clamp(computeBonusIgnoreArmor(attacker, defender.def), 0, 1)
+  const bonusIgnoreArmor = clamp(computeBonusIgnoreArmor(attacker, defender.def) + setCombat.bonusIgnoreArmor, 0, 0.75)
   const effDef = Math.max(0, (bondedDefenderDef + shieldWallDef) * (1 - bonusIgnoreArmor) + terrainDef)
-  const damage = Math.max(4, Math.round(dmg - effDef * 0.72))
+  const damage = Math.max(4, Math.round(dmg * (24 / (24 + effDef))))
   const shieldPool = Math.max(0, remainingShield)
   const shieldAbsorbed = Math.min(shieldPool, damage)
   const hpLoss = damage - shieldAbsorbed

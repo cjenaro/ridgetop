@@ -195,6 +195,7 @@ test('selectHeroSubSpec rejects 1-star, 2-star, unknown UID, and mismatched clas
 
 test('ascending to 3-star via 3x 2-star mergeHero locks chosen branch permanently and updates stats, title, and Skill 3', () => {
   const state = createInitialState(202)
+  state.campaign.gold = 1000
   const knight = state.campaign.heroes.find(h => h.heroId === 'knight')!
   knight.weaponUid = null
   knight.armorUid = null
@@ -850,6 +851,7 @@ test('all 16 Tier-3 branches define exactly 2 unique Tier-4 capstones (32 total)
 test('3x exact-branch 3-star merge ascends to 4-star, locks capstone permanently, stacks bonuses, and round-trips saves', () => {
   const storage = createMemoryStorage()
   const state = createInitialState(1111)
+  state.campaign.gold = 2000
   const archer = state.campaign.heroes.find(h => h.heroId === 'archer')!
   archer.weaponUid = null
   archer.armorUid = null
@@ -897,7 +899,8 @@ test('3x exact-branch 3-star merge ascends to 4-star, locks capstone permanently
 
   const sniperStats = computeHeroStats(state.campaign, archer)
   assert.equal(sniperStats.atk, preCapstoneStats.atk + 5)
-  assert.equal(sniperStats.range, preCapstoneStats.range + 1)
+  assert.equal(sniperStats.range, preCapstoneStats.range)
+  assert.ok(sniperStats.crit > preCapstoneStats.crit)
   assert.equal(getEffectiveHeroSkill('archer', 2, archer.subSpecId, archer.tier4SpecId)?.id, 'deadeye_execution')
 
   // Battle unit + save/load round-trip preserves 4★ & tier4SpecId

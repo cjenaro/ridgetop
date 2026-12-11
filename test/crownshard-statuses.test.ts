@@ -376,11 +376,13 @@ test('Hero skills, enemy Bog Shaman, tactic cards, and equipment hooks apply Tau
 
   enemy.poisonStacks = 0
   enemy.hp = 90
+  battle.tacticPlayedThisTurn = false
   assert.equal(armTacticCard(state, 'tac_venom'), true)
   assert.equal(selectTile(state, enemy.col, enemy.row), true)
   assert.equal(enemy.poisonStacks, 2, 'Venom Flask tactic must inflict Poison x2')
 
   cleric.hasteTurns = 0
+  battle.tacticPlayedThisTurn = false
   assert.equal(armTacticCard(state, 'tac_gale'), true)
   assert.equal(selectTile(state, cleric.col, cleric.row), true)
   assert.equal(cleric.hasteTurns, 2, 'Gale Step tactic must grant Haste')

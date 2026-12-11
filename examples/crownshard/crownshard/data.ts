@@ -57,11 +57,11 @@ export const RARITY_META: Record<Rarity, {
   readonly value: number
   readonly salvage: number
 }> = {
-  common: { label: 'Common', short: 'COM', hex: '#9fb4c2', bgHex: '#1b2836e8', value: 40, salvage: 15 },
-  uncommon: { label: 'Uncommon', short: 'UNC', hex: '#4cd48c', bgHex: '#152e2be8', value: 90, salvage: 35 },
-  rare: { label: 'Rare', short: 'RARE', hex: '#5ca8ff', bgHex: '#152742e8', value: 185, salvage: 80 },
-  epic: { label: 'Epic', short: 'EPIC', hex: '#c87dff', bgHex: '#291b3ee8', value: 360, salvage: 175 },
-  legendary: { label: 'Legendary', short: 'LEG', hex: '#ffcb57', bgHex: '#382a14e8', value: 720, salvage: 350 }
+  common: { label: 'Common', short: 'COM', hex: '#9fb4c2', bgHex: '#1b2836e8', value: 40, salvage: 10 },
+  uncommon: { label: 'Uncommon', short: 'UNC', hex: '#4cd48c', bgHex: '#152e2be8', value: 90, salvage: 22 },
+  rare: { label: 'Rare', short: 'RARE', hex: '#5ca8ff', bgHex: '#152742e8', value: 185, salvage: 50 },
+  epic: { label: 'Epic', short: 'EPIC', hex: '#c87dff', bgHex: '#291b3ee8', value: 360, salvage: 115 },
+  legendary: { label: 'Legendary', short: 'LEG', hex: '#ffcb57', bgHex: '#382a14e8', value: 720, salvage: 230 }
 }
 
 export const MERGE_COPIES_REQUIRED: Record<1 | 2 | 3, number> = {
@@ -70,15 +70,21 @@ export const MERGE_COPIES_REQUIRED: Record<1 | 2 | 3, number> = {
   3: 3  // 3 identical same-branch 3* heroes -> 4* hero (unlocks 2nd permanent capstone split!)
 }
 
+export const HERO_MERGE_GOLD_COST: Record<1 | 2 | 3, number> = {
+  1: 80,  // 1* -> 2* ascension cost
+  2: 240, // 2* -> 3* ascension cost
+  3: 600  // 3* -> 4* ascension cost
+}
+
 export const HERO_SPECS: Record<HeroClassId, HeroSpec> = {
   knight: {
     id: 'knight',
     name: 'Sir Aldric',
     title: 'Knight',
     rarity: 'common',
-    maxHp: 74,
+    maxHp: 78,
     atk: 15,
-    def: 6,
+    def: 7,
     speed: 8,
     move: 4,
     jump: 1,
@@ -89,23 +95,23 @@ export const HERO_SPECS: Record<HeroClassId, HeroSpec> = {
     skills: [
       {
         id: 'shield_bash', name: 'Shield Bash', tier: 1,
-        desc: 'Strike adjacent foe (125% ATK), Push 1 tile, +12 Shield & Taunt 2 turns.',
+        desc: 'Strike adjacent foe (118% ATK), Push 1 tile, +12 Shield & Taunt 2 turns.',
         range: 1, cooldown: 2, target: 'enemy', pattern: 'single',
-        powerMul: 1.25, flatBonus: 4, healAmount: 0, shieldAmount: 12, ignoreArmor: 0.2,
+        powerMul: 1.18, flatBonus: 3, healAmount: 0, shieldAmount: 12, ignoreArmor: 0.15,
         selfStatus: 'taunt', displacement: { kind: 'knockback', distance: 1 }, vfx: 'slash'
       },
       {
         id: 'bulwark_aura', name: 'Bulwark Aura', tier: 2,
-        desc: 'Grant +20 Shield to self & adjacent allies, & Taunt nearby foes.',
+        desc: 'Grant +20 Shield & minor heal to self & adjacent allies, & Taunt nearby foes.',
         range: 0, cooldown: 3, target: 'self', pattern: 'aura',
-        powerMul: 0, flatBonus: 0, healAmount: 6, shieldAmount: 20, ignoreArmor: 0,
+        powerMul: 0, flatBonus: 0, healAmount: 8, shieldAmount: 20, ignoreArmor: 0,
         selfStatus: 'taunt', vfx: 'holy'
       },
       {
         id: 'solar_cleave', name: 'Crown Cleave', tier: 3,
-        desc: 'Shatter all nearby enemies (165% ATK) & stun 1 turn.',
-        range: 1, cooldown: 3, target: 'enemy', pattern: 'cross',
-        powerMul: 1.65, flatBonus: 8, healAmount: 0, shieldAmount: 14, ignoreArmor: 0.35,
+        desc: 'Shatter nearby enemies (142% ATK), +14 Shield & stun 1 turn.',
+        range: 1, cooldown: 4, target: 'enemy', pattern: 'cross',
+        powerMul: 1.42, flatBonus: 6, healAmount: 0, shieldAmount: 14, ignoreArmor: 0.30,
         status: 'stun', vfx: 'holy'
       }
     ]
@@ -115,36 +121,36 @@ export const HERO_SPECS: Record<HeroClassId, HeroSpec> = {
     name: 'Lyra',
     title: 'Archer',
     rarity: 'common',
-    maxHp: 50,
-    atk: 16,
-    def: 3,
+    maxHp: 44,
+    atk: 13,
+    def: 2,
     speed: 13,
     move: 4,
     jump: 2,
     range: 3,
-    crit: 0.22,
+    crit: 0.12,
     zoc: false,
     lore: 'Highland scout whose fletched arrows strike true from every ridge and tower.',
     skills: [
       {
         id: 'piercing_arrow', name: 'Piercing Shot', tier: 1,
-        desc: 'Long shot (135% ATK, ignores 60% DEF) & Push 1 tile.',
-        range: 4, cooldown: 2, target: 'enemy', pattern: 'single',
-        powerMul: 1.35, flatBonus: 4, healAmount: 0, shieldAmount: 0, ignoreArmor: 0.6,
+        desc: 'Long shot (112% ATK, ignores 30% DEF) & Push 1 tile.',
+        range: 4, cooldown: 4, target: 'enemy', pattern: 'single',
+        powerMul: 1.12, flatBonus: 2, healAmount: 0, shieldAmount: 0, ignoreArmor: 0.30,
         displacement: { kind: 'knockback', distance: 1 }, vfx: 'arrow'
       },
       {
         id: 'volley_rain', name: 'Volley Rain', tier: 2,
-        desc: 'Rain arrows in a 3x3 area (115% ATK to all foes).',
-        range: 4, cooldown: 3, target: 'tile', pattern: 'area3',
-        powerMul: 1.15, flatBonus: 3, healAmount: 0, shieldAmount: 0, ignoreArmor: 0.25,
-        vfx: 'arrow'
+        desc: 'Rain arrows in a 3x3 area (92% ATK & Slows foes).',
+        range: 4, cooldown: 4, target: 'tile', pattern: 'area3',
+        powerMul: 0.92, flatBonus: 2, healAmount: 0, shieldAmount: 0, ignoreArmor: 0.15,
+        status: 'slow', vfx: 'arrow'
       },
       {
         id: 'hawks_snipe', name: 'Hawk Snipe', tier: 3,
-        desc: 'Cross-field lethal shot (210% ATK, ignores all armor).',
-        range: 6, cooldown: 3, target: 'enemy', pattern: 'single',
-        powerMul: 2.1, flatBonus: 10, healAmount: 0, shieldAmount: 0, ignoreArmor: 1.0,
+        desc: 'Long-range precision shot (150% ATK, ignores 50% armor).',
+        range: 6, cooldown: 4, target: 'enemy', pattern: 'single',
+        powerMul: 1.50, flatBonus: 6, healAmount: 0, shieldAmount: 0, ignoreArmor: 0.50,
         vfx: 'arrow'
       }
     ]
@@ -155,35 +161,35 @@ export const HERO_SPECS: Record<HeroClassId, HeroSpec> = {
     title: 'Mage',
     rarity: 'common',
     maxHp: 46,
-    atk: 18,
+    atk: 17,
     def: 2,
     speed: 11,
     move: 4,
     jump: 2,
     range: 3,
-    crit: 0.16,
+    crit: 0.14,
     zoc: false,
     lore: 'Keeper of the Solis Lantern who channels raw starfire into tactical bursts.',
     skills: [
       {
         id: 'arcane_bolt', name: 'Arcane Bolt', tier: 1,
-        desc: 'Unerring arcane lance (130% ATK, ignores 75% DEF).',
+        desc: 'Focused arcane lance (120% ATK, ignores 45% DEF).',
         range: 3, cooldown: 2, target: 'enemy', pattern: 'single',
-        powerMul: 1.3, flatBonus: 5, healAmount: 0, shieldAmount: 0, ignoreArmor: 0.75,
+        powerMul: 1.20, flatBonus: 4, healAmount: 0, shieldAmount: 0, ignoreArmor: 0.45,
         vfx: 'arcane'
       },
       {
         id: 'ember_nova', name: 'Ember Nova', tier: 2,
-        desc: 'Cross-shaped flame blast (125% ATK) & inflicts Burn.',
+        desc: 'Cross-shaped flame blast (115% ATK) & inflicts Burn.',
         range: 3, cooldown: 3, target: 'tile', pattern: 'cross',
-        powerMul: 1.25, flatBonus: 5, healAmount: 0, shieldAmount: 0, ignoreArmor: 0.5,
+        powerMul: 1.15, flatBonus: 4, healAmount: 0, shieldAmount: 0, ignoreArmor: 0.35,
         status: 'burn', vfx: 'fire'
       },
       {
         id: 'starfall', name: 'Starfall Storm', tier: 3,
-        desc: '3x3 meteor tempest (175% ATK, ignores 80% DEF, Burn).',
-        range: 4, cooldown: 3, target: 'tile', pattern: 'area3',
-        powerMul: 1.75, flatBonus: 8, healAmount: 0, shieldAmount: 0, ignoreArmor: 0.8,
+        desc: '3x3 meteor tempest (145% ATK, ignores 55% DEF, Burn).',
+        range: 4, cooldown: 4, target: 'tile', pattern: 'area3',
+        powerMul: 1.45, flatBonus: 6, healAmount: 0, shieldAmount: 0, ignoreArmor: 0.55,
         status: 'burn', vfx: 'fire'
       }
     ]
@@ -193,38 +199,38 @@ export const HERO_SPECS: Record<HeroClassId, HeroSpec> = {
     name: 'Sera',
     title: 'Cleric',
     rarity: 'uncommon',
-    maxHp: 56,
+    maxHp: 58,
     atk: 14,
     def: 4,
     speed: 10,
     move: 4,
     jump: 2,
     range: 3,
-    crit: 0.12,
+    crit: 0.10,
     zoc: false,
     lore: 'Sun-order healer who mends shattered bones and burns shadow creatures.',
     skills: [
       {
         id: 'sun_mend', name: 'Sunbeam Mend', tier: 1,
-        desc: 'Heal an ally 28 HP (+8 Shield & Haste), or Revive a downed hero (50% HP).',
+        desc: 'Heal an ally (scales with ATK, +8 Shield & Haste), or Revive a downed hero (50% HP).',
         range: 3, cooldown: 2, target: 'ally', pattern: 'single',
-        powerMul: 0, flatBonus: 0, healAmount: 28, shieldAmount: 8, ignoreArmor: 0,
+        powerMul: 0, flatBonus: 0, healAmount: 20, shieldAmount: 8, ignoreArmor: 0,
         canRevive: true, reviveHpRatio: 0.5, status: 'haste',
         vfx: 'holy'
       },
       {
         id: 'sanctuary_wave', name: 'Sanctuary Wave', tier: 2,
-        desc: 'Heal self & adjacent allies 24 HP + 14 Shield; revives adjacent downed allies.',
+        desc: 'Heal self & adjacent allies (scales with ATK, +12 Shield); revives adjacent downed allies.',
         range: 0, cooldown: 3, target: 'self', pattern: 'aura',
-        powerMul: 0, flatBonus: 0, healAmount: 24, shieldAmount: 14, ignoreArmor: 0,
+        powerMul: 0, flatBonus: 0, healAmount: 18, shieldAmount: 12, ignoreArmor: 0,
         canRevive: true, reviveHpRatio: 0.45,
         vfx: 'holy'
       },
       {
         id: 'dawns_judgment', name: 'Dawn Judgment', tier: 3,
-        desc: 'Smite 3x3 enemies (155% ATK) & heal or revive nearby allies.',
-        range: 3, cooldown: 3, target: 'tile', pattern: 'area3',
-        powerMul: 1.55, flatBonus: 8, healAmount: 22, shieldAmount: 10, ignoreArmor: 0.7,
+        desc: 'Smite 3x3 enemies (135% ATK) & heal or revive nearby allies.',
+        range: 3, cooldown: 4, target: 'tile', pattern: 'area3',
+        powerMul: 1.35, flatBonus: 6, healAmount: 16, shieldAmount: 10, ignoreArmor: 0.45,
         canRevive: true, reviveHpRatio: 0.55,
         vfx: 'holy'
       }
@@ -236,36 +242,36 @@ export const HERO_SPECS: Record<HeroClassId, HeroSpec> = {
     title: 'Rogue',
     rarity: 'uncommon',
     maxHp: 54,
-    atk: 19,
+    atk: 18,
     def: 3,
-    speed: 15,
+    speed: 14,
     move: 5,
     jump: 3,
     range: 1,
-    crit: 0.32,
+    crit: 0.24,
     zoc: true,
     evadeZoc: true,
     lore: 'Swift twilight duelist who vaults across battle lines to sever enemy casters.',
     skills: [
       {
         id: 'shadowstep', name: 'Shadow Strike', tier: 1,
-        desc: 'Vault up to 3 tiles to ambush foe (145% ATK), Swap positions & inflict Poison x2.',
-        range: 3, cooldown: 2, target: 'enemy', pattern: 'single',
-        powerMul: 1.45, flatBonus: 5, healAmount: 0, shieldAmount: 0, ignoreArmor: 0.4,
+        desc: 'Vault up to 3 tiles to ambush foe (125% ATK), Swap positions & inflict Poison x2.',
+        range: 3, cooldown: 3, target: 'enemy', pattern: 'single',
+        powerMul: 1.25, flatBonus: 4, healAmount: 0, shieldAmount: 0, ignoreArmor: 0.30,
         status: 'poison', statusStacks: 2, displacement: { kind: 'swap', distance: 1 }, vfx: 'shadow'
       },
       {
         id: 'fan_blades', name: 'Fan of Blades', tier: 2,
-        desc: 'Slash all enemies in a cross (135% ATK) & inflict Poison.',
-        range: 1, cooldown: 2, target: 'enemy', pattern: 'cross',
-        powerMul: 1.35, flatBonus: 4, healAmount: 0, shieldAmount: 10, ignoreArmor: 0.35,
+        desc: 'Slash nearby enemies in a cross (115% ATK) & inflict Poison.',
+        range: 1, cooldown: 3, target: 'enemy', pattern: 'cross',
+        powerMul: 1.15, flatBonus: 3, healAmount: 0, shieldAmount: 8, ignoreArmor: 0.25,
         status: 'poison', statusStacks: 1, vfx: 'shadow'
       },
       {
         id: 'phantom_exec', name: 'Phantom Finisher', tier: 3,
-        desc: 'Devastating 225% ATK strike & gain Empower.',
-        range: 3, cooldown: 3, target: 'enemy', pattern: 'single',
-        powerMul: 2.25, flatBonus: 12, healAmount: 14, shieldAmount: 0, ignoreArmor: 0.85,
+        desc: 'Precise 175% ATK strike (ignores 60% DEF) & gain Empower.',
+        range: 3, cooldown: 4, target: 'enemy', pattern: 'single',
+        powerMul: 1.75, flatBonus: 8, healAmount: 12, shieldAmount: 0, ignoreArmor: 0.60,
         status: 'empower', vfx: 'shadow'
       }
     ]
@@ -275,36 +281,36 @@ export const HERO_SPECS: Record<HeroClassId, HeroSpec> = {
     name: 'Dame Isolde',
     title: 'Paladin',
     rarity: 'rare',
-    maxHp: 88,
-    atk: 18,
+    maxHp: 86,
+    atk: 17,
     def: 8,
     speed: 9,
     move: 4,
     jump: 1,
     range: 1,
-    crit: 0.15,
+    crit: 0.13,
     zoc: true,
     lore: 'Gilded champion of the High Bastion, armored in sun-forged plate.',
     skills: [
       {
         id: 'radiant_cleave', name: 'Radiant Smite', tier: 1,
-        desc: 'Strike enemy (145% ATK) & heal self for 16 HP.',
+        desc: 'Strike enemy (125% ATK) & heal self for 14 HP.',
         range: 1, cooldown: 2, target: 'enemy', pattern: 'single',
-        powerMul: 1.45, flatBonus: 6, healAmount: 16, shieldAmount: 8, ignoreArmor: 0.35,
+        powerMul: 1.25, flatBonus: 4, healAmount: 14, shieldAmount: 8, ignoreArmor: 0.25,
         vfx: 'holy'
       },
       {
         id: 'aegis_vow', name: 'Aegis Vow', tier: 2,
-        desc: 'Fortify self & allies (+30 Shield, Empower) & Taunt nearby foes.',
-        range: 0, cooldown: 3, target: 'self', pattern: 'aura',
-        powerMul: 0, flatBonus: 0, healAmount: 14, shieldAmount: 30, ignoreArmor: 0,
+        desc: 'Fortify self & allies (+22 Shield, Empower) & Taunt nearby foes.',
+        range: 0, cooldown: 4, target: 'self', pattern: 'aura',
+        powerMul: 0, flatBonus: 0, healAmount: 10, shieldAmount: 22, ignoreArmor: 0,
         status: 'empower', selfStatus: 'taunt', vfx: 'holy'
       },
       {
         id: 'solar_verdict', name: 'Solar Verdict', tier: 3,
-        desc: 'Unleash 3x3 radiant wrath (190% ATK) & stun foes.',
-        range: 2, cooldown: 3, target: 'tile', pattern: 'area3',
-        powerMul: 1.9, flatBonus: 10, healAmount: 16, shieldAmount: 16, ignoreArmor: 0.65,
+        desc: 'Unleash 3x3 radiant wrath (145% ATK) & stun foes.',
+        range: 2, cooldown: 5, target: 'tile', pattern: 'area3',
+        powerMul: 1.45, flatBonus: 8, healAmount: 12, shieldAmount: 14, ignoreArmor: 0.45,
         status: 'stun', vfx: 'holy'
       }
     ]
@@ -314,36 +320,36 @@ export const HERO_SPECS: Record<HeroClassId, HeroSpec> = {
     name: 'Freya',
     title: 'Cryomancer',
     rarity: 'epic',
-    maxHp: 56,
-    atk: 21,
+    maxHp: 54,
+    atk: 19,
     def: 4,
     speed: 11,
     move: 4,
     jump: 2,
     range: 3,
-    crit: 0.18,
+    crit: 0.15,
     zoc: false,
     lore: 'Glacial arcanist from Frostspire who locks entire enemy flanks in crystal ice.',
     skills: [
       {
         id: 'frost_lance', name: 'Frost Lance', tier: 1,
-        desc: 'Pierce enemy (140% ATK, ignores 70% DEF), Pull 2 tiles & Slow.',
+        desc: 'Pierce enemy (122% ATK, ignores 45% DEF), Pull 1 tile & Slow.',
         range: 4, cooldown: 2, target: 'enemy', pattern: 'single',
-        powerMul: 1.4, flatBonus: 6, healAmount: 0, shieldAmount: 0, ignoreArmor: 0.7,
-        status: 'slow', displacement: { kind: 'pull', distance: 2 }, vfx: 'frost'
+        powerMul: 1.22, flatBonus: 4, healAmount: 0, shieldAmount: 0, ignoreArmor: 0.45,
+        status: 'slow', displacement: { kind: 'pull', distance: 1 }, vfx: 'frost'
       },
       {
         id: 'glacial_ring', name: 'Glacial Ring', tier: 2,
-        desc: 'Freeze a cross area (135% ATK) & Slow all struck.',
+        desc: 'Freeze a cross area (118% ATK) & Slow all struck.',
         range: 3, cooldown: 3, target: 'tile', pattern: 'cross',
-        powerMul: 1.35, flatBonus: 6, healAmount: 0, shieldAmount: 10, ignoreArmor: 0.6,
+        powerMul: 1.18, flatBonus: 4, healAmount: 0, shieldAmount: 8, ignoreArmor: 0.40,
         status: 'slow', vfx: 'frost'
       },
       {
         id: 'absolute_zero', name: 'Absolute Zero', tier: 3,
-        desc: '3x3 deep freeze (195% ATK, Stuns all enemies!).',
-        range: 4, cooldown: 3, target: 'tile', pattern: 'area3',
-        powerMul: 1.95, flatBonus: 10, healAmount: 0, shieldAmount: 12, ignoreArmor: 0.85,
+        desc: '3x3 deep freeze (148% ATK, Stuns enemies).',
+        range: 3, cooldown: 5, target: 'tile', pattern: 'area3',
+        powerMul: 1.48, flatBonus: 8, healAmount: 0, shieldAmount: 10, ignoreArmor: 0.55,
         status: 'stun', vfx: 'frost'
       }
     ]
@@ -353,36 +359,36 @@ export const HERO_SPECS: Record<HeroClassId, HeroSpec> = {
     name: 'Aurelius',
     title: 'Sunblade',
     rarity: 'legendary',
-    maxHp: 96,
-    atk: 25,
-    def: 9,
-    speed: 12,
-    move: 5,
-    jump: 3,
-    range: 2,
-    crit: 0.26,
+    maxHp: 84,
+    atk: 20,
+    def: 7,
+    speed: 11,
+    move: 4,
+    jump: 2,
+    range: 1,
+    crit: 0.18,
     zoc: true,
     lore: 'Mythic heir of the First Crown, wielding twin blades of living starlight.',
     skills: [
       {
         id: 'solar_slash', name: 'Solar Arc', tier: 1,
-        desc: 'Sweeping fire arc (155% ATK, ignores 50% DEF, Burn) & Push 1 tile.',
-        range: 2, cooldown: 2, target: 'enemy', pattern: 'cross',
-        powerMul: 1.55, flatBonus: 8, healAmount: 0, shieldAmount: 14, ignoreArmor: 0.5,
+        desc: 'Sweeping fire arc (122% ATK, ignores 25% DEF, Burn) & Push 1 tile.',
+        range: 1, cooldown: 3, target: 'enemy', pattern: 'cross',
+        powerMul: 1.22, flatBonus: 4, healAmount: 0, shieldAmount: 10, ignoreArmor: 0.25,
         status: 'burn', displacement: { kind: 'knockback', distance: 1 }, vfx: 'fire'
       },
       {
         id: 'phoenix_charge', name: 'Phoenix Surge', tier: 2,
-        desc: 'Blazing 3x3 detonation (170% ATK) & +24 Shield.',
-        range: 3, cooldown: 3, target: 'tile', pattern: 'area3',
-        powerMul: 1.7, flatBonus: 10, healAmount: 14, shieldAmount: 24, ignoreArmor: 0.65,
+        desc: 'Blazing 3x3 detonation (132% ATK) & +16 Shield.',
+        range: 2, cooldown: 4, target: 'tile', pattern: 'area3',
+        powerMul: 1.32, flatBonus: 6, healAmount: 10, shieldAmount: 16, ignoreArmor: 0.40,
         status: 'burn', vfx: 'fire'
       },
       {
         id: 'crownbreaker', name: 'Crownbreaker', tier: 3,
-        desc: 'Cataclysmic 3x3 golden shockwave (240% ATK, Stun).',
-        range: 3, cooldown: 3, target: 'tile', pattern: 'area3',
-        powerMul: 2.4, flatBonus: 16, healAmount: 20, shieldAmount: 28, ignoreArmor: 0.9,
+        desc: 'Cataclysmic 3x3 golden shockwave (162% ATK, Stun).',
+        range: 3, cooldown: 5, target: 'tile', pattern: 'area3',
+        powerMul: 1.62, flatBonus: 10, healAmount: 14, shieldAmount: 20, ignoreArmor: 0.55,
         status: 'stun', vfx: 'holy'
       }
     ]
@@ -405,8 +411,8 @@ export const EQUIPMENT_LIST: readonly EquipmentSpec[] = [
   },
   {
     id: 'hunter_bow', name: 'Yew Longbow', slot: 'weapon', family: 'skirmisher', rarity: 'common',
-    desc: '+4 ATK, +1 SPD, +10% Crit.',
-    atk: 4, def: 0, hp: 0, speed: 1, move: 0, range: 0, crit: 0.10, lifesteal: 0, shieldStart: 0, accentHex: '#b8834d'
+    desc: '+4 ATK, +1 SPD, +6% Crit.',
+    atk: 4, def: 0, hp: 0, speed: 1, move: 0, range: 0, crit: 0.06, lifesteal: 0, shieldStart: 0, accentHex: '#b8834d'
   },
   {
     id: 'ember_wand', name: 'Ember Scepter', slot: 'weapon', family: 'arcane', setId: 'astral', rarity: 'uncommon',
@@ -415,8 +421,8 @@ export const EQUIPMENT_LIST: readonly EquipmentSpec[] = [
   },
   {
     id: 'recurved_bow', name: 'Falcon Recurve', slot: 'weapon', family: 'skirmisher', rarity: 'uncommon',
-    desc: '+8 ATK, +2 SPD, +14% Crit.',
-    atk: 8, def: 0, hp: 4, speed: 2, move: 0, range: 0, crit: 0.14, lifesteal: 0, shieldStart: 0, accentHex: '#66c98e'
+    desc: '+8 ATK, +1 SPD, +10% Crit.',
+    atk: 8, def: 0, hp: 4, speed: 1, move: 0, range: 0, crit: 0.10, lifesteal: 0, shieldStart: 0, accentHex: '#66c98e'
   },
   {
     id: 'sunsteel_blade', name: 'Sunsteel Blade', slot: 'weapon', family: 'vanguard', setId: 'solis', rarity: 'rare',
@@ -430,38 +436,38 @@ export const EQUIPMENT_LIST: readonly EquipmentSpec[] = [
   },
   {
     id: 'gale_longbow', name: 'Gale Longbow', slot: 'weapon', family: 'skirmisher', setId: 'windrunner', rarity: 'rare',
-    desc: '+11 ATK, +1 Range, +2 SPD, +18% Crit.',
-    atk: 11, def: 0, hp: 6, speed: 2, move: 0, range: 1, crit: 0.18, lifesteal: 0, shieldStart: 0, accentHex: '#59d4ff'
+    desc: '+10 ATK, +1 Range, +1 SPD, +12% Crit.',
+    atk: 10, def: 0, hp: 6, speed: 1, move: 0, range: 1, crit: 0.12, lifesteal: 0, shieldStart: 0, accentHex: '#59d4ff'
   },
   {
     id: 'dragonfang_spear', name: 'Dragonfang Halberd', slot: 'weapon', family: 'vanguard', setId: 'frostguard', rarity: 'epic',
-    desc: '+15 ATK, +1 Range, +15% Lifesteal, Venom.',
-    atk: 15, def: 2, hp: 10, speed: 1, move: 0, range: 1, crit: 0.12, lifesteal: 0.15, shieldStart: 0, onHitStatus: 'poison', accentHex: '#d66bff'
+    desc: '+12 ATK, +1 Range, +10% Lifesteal, Venom.',
+    atk: 12, def: 2, hp: 10, speed: 1, move: 0, range: 1, crit: 0.08, lifesteal: 0.10, shieldStart: 0, onHitStatus: 'poison', accentHex: '#d66bff'
   },
   {
     id: 'solis_archstaff', name: 'Solis Archstaff', slot: 'weapon', family: 'arcane', setId: 'solis', rarity: 'epic',
-    desc: '+15 ATK, +1 Range, +2 SPD, +12% Crit.',
-    atk: 15, def: 1, hp: 12, speed: 2, move: 0, range: 1, crit: 0.12, lifesteal: 0, shieldStart: 0, accentHex: '#b882ff'
+    desc: '+12 ATK, +1 Range, +1 SPD, +10% Crit.',
+    atk: 12, def: 1, hp: 12, speed: 1, move: 0, range: 1, crit: 0.10, lifesteal: 0, shieldStart: 0, accentHex: '#b882ff'
   },
   {
     id: 'shadowfang_bow', name: 'Shadowfang Bow', slot: 'weapon', family: 'skirmisher', setId: 'shadowfang', rarity: 'epic',
-    desc: '+15 ATK, +1 Range, +22% Crit, Venom.',
-    atk: 15, def: 0, hp: 8, speed: 2, move: 0, range: 1, crit: 0.22, lifesteal: 0.12, shieldStart: 0, onHitStatus: 'poison', accentHex: '#c76eff'
+    desc: '+12 ATK, +1 Range, +15% Crit, Venom.',
+    atk: 12, def: 0, hp: 8, speed: 1, move: 0, range: 1, crit: 0.15, lifesteal: 0.08, shieldStart: 0, onHitStatus: 'poison', accentHex: '#c76eff'
   },
   {
     id: 'solis_crownblade', name: 'Solis Crownblade', slot: 'weapon', family: 'vanguard', setId: 'solis', rarity: 'legendary',
-    desc: '+22 ATK, +2 SPD, +25% Crit, Lifesteal.',
-    atk: 22, def: 3, hp: 16, speed: 2, move: 0, range: 0, crit: 0.25, lifesteal: 0.25, shieldStart: 0, accentHex: '#ffe066'
+    desc: '+16 ATK, +2 SPD, +16% Crit, Lifesteal.',
+    atk: 16, def: 2, hp: 14, speed: 2, move: 0, range: 0, crit: 0.16, lifesteal: 0.15, shieldStart: 0, accentHex: '#ffe066'
   },
   {
     id: 'celestial_staff', name: 'Celestial Staff', slot: 'weapon', family: 'arcane', setId: 'astral', rarity: 'legendary',
-    desc: '+21 ATK, +1 Range, +2 SPD, +20% Crit.',
-    atk: 21, def: 2, hp: 18, speed: 2, move: 0, range: 1, crit: 0.20, lifesteal: 0.15, shieldStart: 0, accentHex: '#8ef4ff'
+    desc: '+15 ATK, +1 Range, +2 SPD, +14% Crit.',
+    atk: 15, def: 2, hp: 16, speed: 2, move: 0, range: 1, crit: 0.14, lifesteal: 0.10, shieldStart: 0, accentHex: '#8ef4ff'
   },
   {
     id: 'windrunner_bow', name: 'Windrunner Greatbow', slot: 'weapon', family: 'skirmisher', setId: 'windrunner', rarity: 'legendary',
-    desc: '+21 ATK, +1 Range, +3 SPD, +28% Crit.',
-    atk: 21, def: 1, hp: 12, speed: 3, move: 0, range: 1, crit: 0.28, lifesteal: 0.15, shieldStart: 0, accentHex: '#74f2b8'
+    desc: '+14 ATK, +1 Range, +1 SPD, +14% Crit.',
+    atk: 14, def: 1, hp: 12, speed: 1, move: 0, range: 1, crit: 0.14, lifesteal: 0.10, shieldStart: 0, accentHex: '#74f2b8'
   },
 
   // Armor — Plate (Vanguard), Robes (Arcane), Light (Skirmisher)
@@ -522,45 +528,45 @@ export const EQUIPMENT_LIST: readonly EquipmentSpec[] = [
   },
   {
     id: 'aegis_of_dawn', name: 'Aegis of Dawn', slot: 'armor', family: 'vanguard', setId: 'solis', rarity: 'legendary',
-    desc: '+62 HP, +11 DEF, +2 SPD, +32 Shield, Start Taunt.',
-    atk: 4, def: 11, hp: 62, speed: 2, move: 0, range: 0, crit: 0, lifesteal: 0, shieldStart: 32, startStatus: 'taunt', accentHex: '#ffd15c'
+    desc: '+48 HP, +8 DEF, +2 SPD, +22 Shield, Start Taunt.',
+    atk: 3, def: 8, hp: 48, speed: 2, move: 0, range: 0, crit: 0, lifesteal: 0, shieldStart: 22, startStatus: 'taunt', accentHex: '#ffd15c'
   },
   {
     id: 'starweaver_mantle', name: 'Starweaver Mantle', slot: 'armor', family: 'arcane', setId: 'astral', rarity: 'legendary',
-    desc: '+48 HP, +7 DEF, +6 ATK, +3 SPD, +26 Shield.',
-    atk: 6, def: 7, hp: 48, speed: 3, move: 0, range: 0, crit: 0.10, lifesteal: 0, shieldStart: 26, accentHex: '#d499ff'
+    desc: '+38 HP, +6 DEF, +4 ATK, +2 SPD, +18 Shield.',
+    atk: 4, def: 6, hp: 38, speed: 2, move: 0, range: 0, crit: 0.08, lifesteal: 0, shieldStart: 18, accentHex: '#d499ff'
   },
   {
     id: 'nightwind_garb', name: 'Nightwind Shroud', slot: 'armor', family: 'skirmisher', setId: 'shadowfang', rarity: 'legendary',
-    desc: '+46 HP, +7 DEF, +7 ATK, +3 SPD, +1 Move, +18% Crit.',
-    atk: 7, def: 7, hp: 46, speed: 3, move: 1, range: 0, crit: 0.18, lifesteal: 0, shieldStart: 16, accentHex: '#5ce8b8'
+    desc: '+36 HP, +5 DEF, +5 ATK, +2 SPD, +1 Move, +12% Crit.',
+    atk: 5, def: 5, hp: 36, speed: 2, move: 1, range: 0, crit: 0.12, lifesteal: 0, shieldStart: 12, accentHex: '#5ce8b8'
   },
 
   // Relics — Universal (equippable by all hero classes)
   {
     id: 'copper_signet', name: 'Copper Signet', slot: 'relic', family: 'universal', rarity: 'common',
-    desc: '+3 ATK, +8 HP, +1 SPD.',
-    atk: 3, def: 1, hp: 8, speed: 1, move: 0, range: 0, crit: 0.05, lifesteal: 0, shieldStart: 0, accentHex: '#c9885b'
+    desc: '+2 ATK, +8 HP, +1 SPD.',
+    atk: 2, def: 0, hp: 8, speed: 1, move: 0, range: 0, crit: 0.04, lifesteal: 0, shieldStart: 0, accentHex: '#c9885b'
   },
   {
     id: 'swift_boots', name: 'Gale Striders', slot: 'relic', family: 'universal', setId: 'windrunner', rarity: 'uncommon',
-    desc: '+3 SPD, +1 Move, +10 HP, Start Haste.',
-    atk: 2, def: 1, hp: 10, speed: 3, move: 1, range: 0, crit: 0.08, lifesteal: 0, shieldStart: 0, startStatus: 'haste', accentHex: '#5cd99e'
+    desc: '+2 SPD, +1 Move, +10 HP, Start Haste.',
+    atk: 2, def: 1, hp: 10, speed: 2, move: 1, range: 0, crit: 0.06, lifesteal: 0, shieldStart: 0, startStatus: 'haste', accentHex: '#5cd99e'
   },
   {
     id: 'blood_amulet', name: 'Crimson Pendant', slot: 'relic', family: 'universal', setId: 'shadowfang', rarity: 'rare',
-    desc: '+6 ATK, +28% Lifesteal, +1 SPD.',
-    atk: 6, def: 0, hp: 12, speed: 1, move: 0, range: 0, crit: 0.08, lifesteal: 0.28, shieldStart: 0, accentHex: '#e85a6f'
+    desc: '+5 ATK, +18% Lifesteal, +1 SPD.',
+    atk: 5, def: 0, hp: 12, speed: 1, move: 0, range: 0, crit: 0.06, lifesteal: 0.18, shieldStart: 0, accentHex: '#e85a6f'
   },
   {
     id: 'eagle_charm', name: 'Skyhawk Crest', slot: 'relic', family: 'universal', setId: 'windrunner', rarity: 'epic',
-    desc: '+1 Range, +2 SPD, +8 ATK, +20% Crit.',
-    atk: 8, def: 1, hp: 14, speed: 2, move: 0, range: 1, crit: 0.20, lifesteal: 0, shieldStart: 0, accentHex: '#be7dff'
+    desc: '+1 Range, +2 SPD, +6 ATK, +14% Crit.',
+    atk: 6, def: 1, hp: 14, speed: 2, move: 0, range: 1, crit: 0.14, lifesteal: 0, shieldStart: 0, accentHex: '#be7dff'
   },
   {
     id: 'heart_of_solis', name: 'Heart of Solis', slot: 'relic', family: 'universal', setId: 'solis', rarity: 'legendary',
-    desc: '+34 HP, +12 ATK, +3 SPD, +1 Move.',
-    atk: 12, def: 4, hp: 34, speed: 3, move: 1, range: 0, crit: 0.18, lifesteal: 0.15, shieldStart: 15, accentHex: '#ffdb6e'
+    desc: '+26 HP, +8 ATK, +2 SPD, +1 Move.',
+    atk: 8, def: 3, hp: 26, speed: 2, move: 1, range: 0, crit: 0.12, lifesteal: 0.10, shieldStart: 12, accentHex: '#ffdb6e'
   }
 ]
 
@@ -572,38 +578,38 @@ export const TACTIC_LIST: readonly TacticCardSpec[] = [
   {
     id: 'rally_banner', name: 'Rally Banner', rarity: 'common', cost: 1,
     target: 'ally', pattern: 'single',
-    desc: 'Empower ally (+35% DMG) & +10 Shield.',
-    damage: 0, heal: 0, shield: 10, apGain: 0, status: 'empower', vfx: 'holy'
+    desc: 'Empower ally (+25% DMG) & +8 Shield.',
+    damage: 0, heal: 0, shield: 8, apGain: 0, status: 'empower', vfx: 'holy'
   },
   {
     id: 'healing_draught', name: 'Sunleaf Tonic', rarity: 'common', cost: 1,
     target: 'ally', pattern: 'single',
-    desc: 'Restore 26 HP or Revive a downed hero (45% HP).',
-    damage: 0, heal: 26, shield: 0, apGain: 0, canRevive: true, reviveHpRatio: 0.45, vfx: 'holy'
+    desc: 'Restore 18 HP or Revive a downed hero (45% HP).',
+    damage: 0, heal: 18, shield: 0, apGain: 0, canRevive: true, reviveHpRatio: 0.45, vfx: 'holy'
   },
   {
     id: 'phoenix_sigil', name: 'Phoenix Sigil', rarity: 'uncommon', cost: 1,
     target: 'ally', pattern: 'single',
-    desc: 'Revive a downed hero (60% HP) or heal 30 HP + 12 Shield.',
-    damage: 0, heal: 30, shield: 12, apGain: 0, canRevive: true, reviveHpRatio: 0.6, vfx: 'holy'
+    desc: 'Revive a downed hero (60% HP) or heal 22 HP + 8 Shield.',
+    damage: 0, heal: 22, shield: 8, apGain: 0, canRevive: true, reviveHpRatio: 0.6, vfx: 'holy'
   },
   {
     id: 'iron_ward', name: 'Iron Ward', rarity: 'common', cost: 1,
     target: 'ally', pattern: 'single',
-    desc: 'Grant +24 Shield to target hero.',
-    damage: 0, heal: 0, shield: 24, apGain: 0, vfx: 'holy'
+    desc: 'Grant +16 Shield to target hero.',
+    damage: 0, heal: 0, shield: 16, apGain: 0, vfx: 'holy'
   },
   {
     id: 'flame_scroll', name: 'Cinder Scroll', rarity: 'uncommon', cost: 1,
     target: 'enemy', pattern: 'single',
-    desc: 'Deal 20 Fire DMG & inflict Burn.',
-    damage: 20, heal: 0, shield: 0, apGain: 0, status: 'burn', vfx: 'fire'
+    desc: 'Deal 15 Fire DMG & inflict Burn.',
+    damage: 15, heal: 0, shield: 0, apGain: 0, status: 'burn', vfx: 'fire'
   },
   {
     id: 'wind_step', name: 'Gale Step', rarity: 'uncommon', cost: 1,
     target: 'ally', pattern: 'single',
-    desc: 'Refresh ally Movement, +8 Shield & grant Haste.',
-    damage: 0, heal: 0, shield: 8, apGain: 0, status: 'haste', refreshMove: true, vfx: 'arcane'
+    desc: 'Refresh ally Movement, +6 Shield & grant Haste.',
+    damage: 0, heal: 0, shield: 6, apGain: 0, status: 'haste', refreshMove: true, vfx: 'arcane'
   },
   {
     id: 'gale_gust', name: 'Gale Gust', rarity: 'uncommon', cost: 1,
@@ -616,38 +622,38 @@ export const TACTIC_LIST: readonly TacticCardSpec[] = [
   {
     id: 'taunt_banner', name: 'Vanguard Challenge', rarity: 'common', cost: 1,
     target: 'ally', pattern: 'single',
-    desc: 'Grant +16 Shield & Taunt nearby foes for 2 turns.',
-    damage: 0, heal: 0, shield: 16, apGain: 0, status: 'taunt', vfx: 'holy'
+    desc: 'Grant +12 Shield & Taunt nearby foes for 2 turns.',
+    damage: 0, heal: 0, shield: 12, apGain: 0, status: 'taunt', vfx: 'holy'
   },
   {
     id: 'venom_vial', name: 'Venom Flask', rarity: 'uncommon', cost: 1,
     target: 'enemy', pattern: 'single',
-    desc: 'Deal 14 Venom DMG & inflict Poison x2.',
-    damage: 14, heal: 0, shield: 0, apGain: 0, status: 'poison', statusStacks: 2, vfx: 'shadow'
+    desc: 'Deal 12 Venom DMG & inflict Poison x2.',
+    damage: 12, heal: 0, shield: 0, apGain: 0, status: 'poison', statusStacks: 2, vfx: 'shadow'
   },
   {
     id: 'frost_nova_scroll', name: 'Rime Seal', rarity: 'rare', cost: 2,
     target: 'tile', pattern: 'cross',
-    desc: 'Deal 24 Frost DMG in cross & Slow foes.',
-    damage: 24, heal: 0, shield: 0, apGain: 0, status: 'slow', vfx: 'frost'
+    desc: 'Deal 18 Frost DMG in cross & Slow foes.',
+    damage: 18, heal: 0, shield: 0, apGain: 0, status: 'slow', vfx: 'frost'
   },
   {
     id: 'arcane_surge', name: 'Crown Surge', rarity: 'rare', cost: 0,
     target: 'ally', pattern: 'single',
-    desc: 'Gain +2 AP immediately & +10 Shield.',
-    damage: 0, heal: 0, shield: 10, apGain: 2, vfx: 'arcane'
+    desc: 'Gain +1 AP (up to max) & +8 Shield.',
+    damage: 0, heal: 0, shield: 8, apGain: 1, vfx: 'arcane'
   },
   {
-    id: 'lightning_chain', name: 'Storm Decree', rarity: 'epic', cost: 2,
-    target: 'tile', pattern: 'area3',
-    desc: '3x3 Tempest dealing 32 DMG & Stun!',
-    damage: 32, heal: 0, shield: 0, apGain: 0, status: 'stun', vfx: 'arcane'
+    id: 'lightning_chain', name: 'Storm Decree', rarity: 'epic', cost: 3,
+    target: 'tile', pattern: 'cross',
+    desc: 'Cross Tempest dealing 24 DMG & Stun!',
+    damage: 24, heal: 0, shield: 0, apGain: 0, status: 'stun', vfx: 'arcane'
   },
   {
-    id: 'solar_blessing', name: 'Solar Blessing', rarity: 'legendary', cost: 2,
+    id: 'solar_blessing', name: 'Solar Blessing', rarity: 'legendary', cost: 3,
     target: 'any', pattern: 'all_allies',
-    desc: 'Heal or Revive ALL heroes (30 HP), +22 Shield & Empower!',
-    damage: 0, heal: 30, shield: 22, apGain: 0, canRevive: true, reviveHpRatio: 0.6, status: 'empower', vfx: 'holy'
+    desc: 'Heal or Revive ALL heroes (22 HP), +14 Shield & Empower!',
+    damage: 0, heal: 22, shield: 14, apGain: 0, canRevive: true, reviveHpRatio: 0.6, status: 'empower', vfx: 'holy'
   }
 ]
 
@@ -660,34 +666,34 @@ export const PACK_LIST: readonly PackSpec[] = [
     id: 'recruit',
     name: 'Recruit Deck',
     subtitle: '3 Cards · 1★ Heroes & Gear',
-    cost: 75,
+    cost: 165,
     cardsPerPack: 3,
     guaranteedMinRarity: 'common',
-    weights: { common: 75, uncommon: 20, rare: 4.5, epic: 0.45, legendary: 0.05 },
+    weights: { common: 76, uncommon: 19.5, rare: 4.1, epic: 0.35, legendary: 0.05 },
     heroStarWeights: { star1: 100, star2: 0, star3: 0 },
     accentHex: '#7fb5cf'
   },
   {
     id: 'vanguard',
     name: 'Vanguard Deck',
-    subtitle: '4 Cards · 1+ Rare · 20% 2★',
-    cost: 190,
+    subtitle: '4 Cards · 1+ Rare · 2× Pity · 20% 2★',
+    cost: 300,
     cardsPerPack: 4,
     guaranteedMinRarity: 'rare',
     weights: { common: 56, uncommon: 31, rare: 11.4, epic: 1.45, legendary: 0.15 },
-    featuredWeights: { common: 0, uncommon: 0, rare: 91, epic: 8.2, legendary: 0.8 },
+    featuredWeights: { common: 0, uncommon: 0, rare: 90, epic: 9.0, legendary: 1.0 },
     heroStarWeights: { star1: 80, star2: 20, star3: 0 },
     accentHex: '#5ca8ff'
   },
   {
     id: 'sovereign',
     name: 'Sovereign Deck',
-    subtitle: '4 Cards · 1+ Rare · 35% 2★ · 8% 3★',
-    cost: 520,
+    subtitle: '4 Cards · 1+ Rare · 4× Pity · 35% 2★ · 8% 3★',
+    cost: 500,
     cardsPerPack: 4,
     guaranteedMinRarity: 'rare',
-    weights: { common: 32, uncommon: 36, rare: 26, epic: 5.2, legendary: 0.8 },
-    featuredWeights: { common: 0, uncommon: 0, rare: 82, epic: 15.5, legendary: 2.5 },
+    weights: { common: 28, uncommon: 36, rare: 28, epic: 6.8, legendary: 1.2 },
+    featuredWeights: { common: 0, uncommon: 0, rare: 74, epic: 21, legendary: 5.0 },
     heroStarWeights: { star1: 57, star2: 35, star3: 8 },
     accentHex: '#ffcb57'
   }
@@ -701,81 +707,81 @@ export const PACK_BY_ID: Record<PackId, PackSpec> = {
 
 export const ENEMY_SPECS: Record<EnemyArchetypeId, EnemySpec> = {
   goblin: {
-    id: 'goblin', name: 'Ashen Goblin', maxHp: 38, atk: 12, def: 2, speed: 12, move: 4, jump: 2, range: 1, ai: 'melee', zoc: true
+    id: 'goblin', name: 'Ashen Goblin', maxHp: 52, atk: 14, def: 3, speed: 12, move: 4, jump: 2, range: 1, ai: 'melee', zoc: true
   },
   bone_archer: {
-    id: 'bone_archer', name: 'Bone Archer', maxHp: 34, atk: 14, def: 1, speed: 11, move: 3, jump: 2, range: 3, ai: 'ranged', zoc: false
+    id: 'bone_archer', name: 'Bone Archer', maxHp: 46, atk: 16, def: 2, speed: 11, move: 3, jump: 2, range: 3, ai: 'ranged', zoc: false
   },
   orc_brute: {
-    id: 'orc_brute', name: 'Ironclad Orc', maxHp: 64, atk: 17, def: 5, speed: 7, move: 3, jump: 1, range: 1, ai: 'melee', zoc: true
+    id: 'orc_brute', name: 'Ironclad Orc', maxHp: 92, atk: 20, def: 7, speed: 8, move: 3, jump: 1, range: 1, ai: 'melee', zoc: true
   },
   bog_shaman: {
-    id: 'bog_shaman', name: 'Eclipse Shaman', maxHp: 46, atk: 14, def: 2, speed: 10, move: 3, jump: 2, range: 3, ai: 'support', zoc: false
+    id: 'bog_shaman', name: 'Eclipse Shaman', maxHp: 66, atk: 16, def: 3, speed: 10, move: 3, jump: 2, range: 3, ai: 'support', zoc: false
   },
   crypt_knight: {
-    id: 'crypt_knight', name: 'Dread Knight', maxHp: 78, atk: 20, def: 7, speed: 9, move: 4, jump: 2, range: 1, ai: 'melee', zoc: true
+    id: 'crypt_knight', name: 'Dread Knight', maxHp: 118, atk: 24, def: 10, speed: 10, move: 4, jump: 2, range: 1, ai: 'melee', zoc: true
   },
   frost_golem: {
-    id: 'frost_golem', name: 'Frost Golem', maxHp: 96, atk: 22, def: 8, speed: 6, move: 3, jump: 1, range: 1, ai: 'melee', zoc: true
+    id: 'frost_golem', name: 'Frost Golem', maxHp: 145, atk: 26, def: 11, speed: 7, move: 3, jump: 1, range: 1, ai: 'melee', zoc: true
   },
   eclipse_archon: {
-    id: 'eclipse_archon', name: 'Archon Malakor', maxHp: 190, atk: 26, def: 7, speed: 11, move: 4, jump: 3, range: 3, ai: 'boss', isBoss: true, zoc: true
+    id: 'eclipse_archon', name: 'Archon Malakor', maxHp: 325, atk: 33, def: 10, speed: 12, move: 4, jump: 3, range: 3, ai: 'boss', isBoss: true, zoc: true
   },
   // Biome-specific archetypes
   ember_pyromancer: {
-    id: 'ember_pyromancer', name: 'Ember Pyromancer', maxHp: 52, atk: 18, def: 2, speed: 11, move: 4, jump: 2, range: 3, ai: 'ranged', zoc: false
+    id: 'ember_pyromancer', name: 'Ember Pyromancer', maxHp: 78, atk: 22, def: 4, speed: 12, move: 4, jump: 2, range: 3, ai: 'ranged', zoc: false
   },
   ice_wraith: {
-    id: 'ice_wraith', name: 'Ice Wraith', maxHp: 48, atk: 16, def: 3, speed: 13, move: 5, jump: 2, range: 2, ai: 'ranged', zoc: false, evadeZoc: true
+    id: 'ice_wraith', name: 'Ice Wraith', maxHp: 72, atk: 20, def: 4, speed: 12, move: 5, jump: 2, range: 2, ai: 'ranged', zoc: false, evadeZoc: true
   },
   bone_necromancer: {
-    id: 'bone_necromancer', name: 'Bone Necromancer', maxHp: 56, atk: 16, def: 3, speed: 10, move: 3, jump: 2, range: 3, ai: 'support', zoc: false
+    id: 'bone_necromancer', name: 'Bone Necromancer', maxHp: 84, atk: 20, def: 4, speed: 10, move: 3, jump: 2, range: 3, ai: 'support', zoc: false
   },
   bone_thrall: {
-    id: 'bone_thrall', name: 'Bone Thrall', maxHp: 28, atk: 11, def: 2, speed: 10, move: 4, jump: 1, range: 1, ai: 'melee', zoc: true
+    id: 'bone_thrall', name: 'Bone Thrall', maxHp: 42, atk: 14, def: 3, speed: 10, move: 4, jump: 1, range: 1, ai: 'melee', zoc: true
   },
   river_troll: {
-    id: 'river_troll', name: 'River Troll', maxHp: 94, atk: 19, def: 4, speed: 7, move: 4, jump: 1, range: 1, ai: 'melee', zoc: true
+    id: 'river_troll', name: 'River Troll', maxHp: 134, atk: 23, def: 6, speed: 8, move: 4, jump: 1, range: 1, ai: 'melee', zoc: true
   },
   // Named regional mini-bosses for Special / Elite nodes
   briar_warlord: {
-    id: 'briar_warlord', name: 'Grom, Briar Warlord', maxHp: 112, atk: 19, def: 6, speed: 8, move: 4, jump: 2, range: 1, ai: 'boss', isBoss: true, zoc: true
+    id: 'briar_warlord', name: 'Grom, Briar Warlord', maxHp: 175, atk: 23, def: 8, speed: 9, move: 4, jump: 2, range: 1, ai: 'boss', isBoss: true, zoc: true
   },
   mire_matriarch: {
-    id: 'mire_matriarch', name: 'Vex, Mire Matriarch', maxHp: 98, atk: 17, def: 4, speed: 10, move: 3, jump: 2, range: 3, ai: 'boss', isBoss: true, zoc: false
+    id: 'mire_matriarch', name: 'Vex, Mire Matriarch', maxHp: 155, atk: 21, def: 6, speed: 11, move: 3, jump: 2, range: 3, ai: 'boss', isBoss: true, zoc: false
   },
   ash_inquisitor: {
-    id: 'ash_inquisitor', name: 'Vaelen, Ash Inquisitor', maxHp: 128, atk: 21, def: 5, speed: 10, move: 3, jump: 2, range: 3, ai: 'boss', isBoss: true, zoc: false
+    id: 'ash_inquisitor', name: 'Vaelen, Ash Inquisitor', maxHp: 205, atk: 26, def: 7, speed: 11, move: 3, jump: 2, range: 3, ai: 'boss', isBoss: true, zoc: false
   },
   frost_jarl: {
-    id: 'frost_jarl', name: 'Jarl Skadi', maxHp: 152, atk: 24, def: 8, speed: 9, move: 4, jump: 2, range: 2, ai: 'boss', isBoss: true, zoc: true
+    id: 'frost_jarl', name: 'Jarl Skadi', maxHp: 245, atk: 30, def: 11, speed: 10, move: 4, jump: 2, range: 2, ai: 'boss', isBoss: true, zoc: true
   },
   magma_warden: {
-    id: 'magma_warden', name: 'Ignar, Magma Warden', maxHp: 168, atk: 25, def: 8, speed: 8, move: 3, jump: 2, range: 2, ai: 'boss', isBoss: true, zoc: true
+    id: 'magma_warden', name: 'Ignar, Magma Warden', maxHp: 270, atk: 31, def: 11, speed: 9, move: 3, jump: 2, range: 2, ai: 'boss', isBoss: true, zoc: true
   },
   // Outer Frontier Raid Bosses (Tiers VI–VIII)
   dune_sovereign_boss: {
-    id: 'dune_sovereign_boss', name: 'Dune Sovereign', maxHp: 235, atk: 29, def: 9, speed: 10, move: 4, jump: 2, range: 3, ai: 'boss', isBoss: true, zoc: true
+    id: 'dune_sovereign_boss', name: 'Dune Sovereign', maxHp: 400, atk: 37, def: 12, speed: 11, move: 4, jump: 2, range: 3, ai: 'boss', isBoss: true, zoc: true
   },
   astral_warden_boss: {
-    id: 'astral_warden_boss', name: 'Astral Warden', maxHp: 270, atk: 32, def: 9, speed: 12, move: 5, jump: 3, range: 3, ai: 'boss', isBoss: true, zoc: true
+    id: 'astral_warden_boss', name: 'Astral Warden', maxHp: 460, atk: 40, def: 12, speed: 13, move: 5, jump: 3, range: 3, ai: 'boss', isBoss: true, zoc: true
   },
   unbroken_crown_boss: {
-    id: 'unbroken_crown_boss', name: 'The Unbroken Crown', maxHp: 340, atk: 35, def: 11, speed: 12, move: 4, jump: 3, range: 3, ai: 'boss', isBoss: true, zoc: true
+    id: 'unbroken_crown_boss', name: 'The Unbroken Crown', maxHp: 580, atk: 45, def: 15, speed: 13, move: 4, jump: 3, range: 3, ai: 'boss', isBoss: true, zoc: true
   },
   // Act II Expansion Bosses (Ashen Catacombs & Frostspire)
   lich_vaelen: {
-    id: 'lich_vaelen', name: 'Lich Vaelen', maxHp: 158, atk: 23, def: 6, speed: 10, move: 3, jump: 2, range: 3, ai: 'boss', isBoss: true, footprintSize: 1, zoc: false
+    id: 'lich_vaelen', name: 'Lich Vaelen', maxHp: 265, atk: 29, def: 9, speed: 11, move: 3, jump: 2, range: 3, ai: 'boss', isBoss: true, footprintSize: 1, zoc: false
   },
   frostwyrm_rimefang: {
-    id: 'frostwyrm_rimefang', name: 'Rimefang, Glacial Frostwyrm', maxHp: 245, atk: 26, def: 8, speed: 9, move: 3, jump: 2, range: 3, ai: 'boss', isBoss: true, footprintSize: 2, zoc: true
+    id: 'frostwyrm_rimefang', name: 'Rimefang, Glacial Frostwyrm', maxHp: 410, atk: 34, def: 12, speed: 10, move: 3, jump: 2, range: 3, ai: 'boss', isBoss: true, footprintSize: 2, zoc: true
   },
   // Endgame Raid Boss & Abyssal Guardians
   ignis_titan: {
-    id: 'ignis_titan', name: 'Ignis Titan', maxHp: 245, atk: 28, def: 9, speed: 8, move: 3, jump: 2, range: 2, ai: 'boss', isBoss: true, zoc: true
+    id: 'ignis_titan', name: 'Ignis Titan', maxHp: 420, atk: 36, def: 13, speed: 9, move: 3, jump: 2, range: 2, ai: 'boss', isBoss: true, zoc: true
   },
   abyssal_sentinel: {
-    id: 'abyssal_sentinel', name: 'Abyssal Sentinel', maxHp: 118, atk: 24, def: 8, speed: 9, move: 4, jump: 2, range: 2, ai: 'melee', zoc: true
+    id: 'abyssal_sentinel', name: 'Abyssal Sentinel', maxHp: 178, atk: 30, def: 11, speed: 10, move: 4, jump: 2, range: 2, ai: 'melee', zoc: true
   }
 }
 
@@ -934,7 +940,7 @@ export const CHAPTERS: readonly ChapterSpec[] = [
     rewardGold: 110,
     replayGold: 60,
     rewardEquipId: 'ember_wand',
-    rewardHeroId: 'archer',
+    rewardHeroId: 'knight',
     grid: [
       [V, G, G, W, W, W, G, H, H, G, V],
       [G, H, S, B, B, B, S, T, G, H, G],
@@ -1542,11 +1548,11 @@ export const CHAPTERS: readonly ChapterSpec[] = [
     objective: {
       kind: 'seize',
       label: 'Seize Anvil Shrine',
-      description: 'Claim the central Anvil Shrine within 12 turns. Armory chests grant bonus gold!',
+      description: 'Claim both Armory Chests, then seize the central Anvil Shrine within 12 rounds!',
       goalTile: { col: 5, row: 4 },
       goalLabel: 'Anvil Shrine',
       chestTiles: [{ col: 5, row: 1 }, { col: 5, row: 7 }],
-      requiredChests: 0,
+      requiredChests: 2,
       turnLimit: 12
     },
     enemies: [
@@ -1704,7 +1710,7 @@ export const CHAPTERS: readonly ChapterSpec[] = [
     introSpeaker: 'Lyra',
     introText: 'Fierce westerly gales howl across the windmill terraces every two rounds! Watch your footing on Height 2+ ledges — or shove Eclipse archers straight into the wind.',
     outroSpeaker: 'Lyra',
-    outroText: 'The highland windmills turn under Solis banners once more — and we recovered swift Gale Striders from the ridge keep!',
+    outroText: 'The highland windmills turn under Solis banners once more — and we recovered a Falcon Recurve from the ridge keep!',
     rewardGold: 135,
     replayGold: 70,
     rewardEquipId: 'recurved_bow',
@@ -1762,7 +1768,7 @@ export const CHAPTERS: readonly ChapterSpec[] = [
     introSpeaker: 'Vesper',
     introText: 'The Silverfen tide surges every two rounds, swallowing the northern and southern timber fords! Cross cleanly before the waters rise and purge the River Trolls.',
     outroSpeaker: 'Vesper',
-    outroText: 'The marsh tide recedes and the delta islets are free — Runed Chainmail recovered from the sunken sluice!',
+    outroText: 'The marsh tide recedes and the delta islets are free — Sunweave Vestment recovered from the sunken sluice!',
     rewardGold: 160,
     replayGold: 85,
     rewardEquipId: 'sunweave_robe',
@@ -1820,7 +1826,7 @@ export const CHAPTERS: readonly ChapterSpec[] = [
     introSpeaker: 'Sir Aldric',
     introText: 'Eclipse zealots storm the abbey cloisters! Guard the central Relic Altar for 6 turns as fresh reinforcement waves breach the outer gates on rounds 2, 4, and 5.',
     outroSpeaker: 'Sir Aldric',
-    outroText: 'The abbey bells ring unbroken across the Silverfen! The monks entrust us with the legendary Aegis of Dawn.',
+    outroText: 'The abbey bells ring unbroken across the Silverfen! The monks entrust us with Astral Vestments from their vault.',
     rewardGold: 190,
     replayGold: 95,
     rewardEquipId: 'astral_vestments',
@@ -1887,7 +1893,7 @@ export const CHAPTERS: readonly ChapterSpec[] = [
     introSpeaker: 'Lyra',
     introText: 'Lantern light barely reaches four paces in the Gloomwood! Advance cautiously through the brush, spot the stalkers in the mist, and cut down their Dread Knight captain.',
     outroSpeaker: 'Lyra',
-    outroText: 'The stalker captain falls and the mists part! We recovered a gleaming Skyhawk Crest from the cursed grove.',
+    outroText: 'The stalker captain falls and the mists part! We recovered Stalker Leathers from the cursed grove.',
     rewardGold: 175,
     replayGold: 92,
     rewardEquipId: 'stalker_leathers',
@@ -1948,7 +1954,7 @@ export const CHAPTERS: readonly ChapterSpec[] = [
     introSpeaker: 'Vesper',
     introText: 'Lich Vaelen presides atop the high altar dais of Ash Cathedral! Break through his Dread Knights and shatter the Lich before his Bone Thralls and Cursed-Soul Nova consume the nave!',
     outroSpeaker: 'Vesper',
-    outroText: 'Lich Vaelen\'s phylactery shatters in emerald ash! The cathedral vaults yield a Frostbite Staff and silence at last.',
+    outroText: 'Lich Vaelen\'s phylactery shatters in emerald ash! The cathedral vaults yield Glacier Raiment and silence at last.',
     rewardGold: 260,
     replayGold: 130,
     rewardEquipId: 'glacier_raiment',

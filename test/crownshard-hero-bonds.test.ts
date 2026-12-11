@@ -178,12 +178,13 @@ test('bondPairKey produces canonical sorted keys and rank thresholds advance 0 -
   assert.equal(parseBondPairKey('knight+dragon'), null)
 
   assert.equal(getBondRankFromBattles(0), 0)
-  assert.equal(getBondRankFromBattles(1), 1)
+  assert.equal(getBondRankFromBattles(1), 0)
   assert.equal(getBondRankFromBattles(2), 1)
-  assert.equal(getBondRankFromBattles(3), 2)
+  assert.equal(getBondRankFromBattles(4), 1)
   assert.equal(getBondRankFromBattles(5), 2)
-  assert.equal(getBondRankFromBattles(6), 3)
-  assert.equal(getBondRankFromBattles(12), 3)
+  assert.equal(getBondRankFromBattles(9), 2)
+  assert.equal(getBondRankFromBattles(10), 3)
+  assert.equal(getBondRankFromBattles(14), 3)
 
   assert.equal(getBondRankTitle(0), 'Unbonded')
   assert.equal(getBondRankTitle(1), 'Comrades')
@@ -194,38 +195,42 @@ test('bondPairKey produces canonical sorted keys and rank thresholds advance 0 -
   assert.deepEqual(state.campaign.heroBonds, {})
   assert.equal(getTotalBondRanks(state.campaign.heroBonds), 0)
 
-  // Battle 1: Knight + Archer + Mage -> 3 pairs hit Rank 1
+  // Battle 1: Knight + Archer + Mage -> 1 battle logged, not yet Rank 1 (needs 2)
   const rankUps1 = recordSquadBattleBonds(state.campaign, ['knight', 'archer', 'mage'])
-  assert.equal(rankUps1.length, 3)
-  assert.ok(rankUps1.every(r => r.oldRank === 0 && r.newRank === 1 && r.battles === 1))
+  assert.equal(rankUps1.length, 0)
   assert.equal(getBondBattles(state.campaign.heroBonds, 'knight', 'archer'), 1)
-  assert.equal(getBondRank(state.campaign.heroBonds, 'knight', 'archer'), 1)
+  assert.equal(getBondRank(state.campaign.heroBonds, 'knight', 'archer'), 0)
+
+  // Battle 2: All 3 pairs reach Rank 1 (Comrades)
+  const rankUps2 = recordSquadBattleBonds(state.campaign, ['knight', 'archer', 'mage'])
+  assert.equal(rankUps2.length, 3)
+  assert.ok(rankUps2.every(r => r.oldRank === 0 && r.newRank === 1 && r.battles === 2))
   assert.equal(getTotalBondRanks(state.campaign.heroBonds), 3)
 
-  // Battle 2: Still Rank 1 (no new rank-ups)
-  const rankUps2 = recordSquadBattleBonds(state.campaign, ['knight', 'archer'])
-  assert.equal(rankUps2.length, 0)
-  assert.equal(getBondBattles(state.campaign.heroBonds, 'knight', 'archer'), 2)
-
-  // Battle 3: Knight + Archer hits Rank 2 (Sworn Allies)
-  const rankUps3 = recordSquadBattleBonds(state.campaign, ['knight', 'archer'])
-  assert.equal(rankUps3.length, 1)
-  assert.equal(rankUps3[0].key, 'archer+knight')
-  assert.equal(rankUps3[0].oldRank, 1)
-  assert.equal(rankUps3[0].newRank, 2)
-  assert.equal(rankUps3[0].rankTitle, 'Sworn Allies')
-
-  // Battles 4, 5, 6: Knight + Archer hits Rank 3 (Unbroken Bond)
+  // Battles 3 & 4: Still Rank 1; Battle 5: Knight + Archer hits Rank 2 (Sworn Allies)
   assert.equal(recordSquadBattleBonds(state.campaign, ['knight', 'archer']).length, 0)
   assert.equal(recordSquadBattleBonds(state.campaign, ['knight', 'archer']).length, 0)
-  const rankUps6 = recordSquadBattleBonds(state.campaign, ['knight', 'archer'])
-  assert.equal(rankUps6.length, 1)
-  assert.equal(rankUps6[0].newRank, 3)
-  assert.equal(rankUps6[0].rankTitle, 'Unbroken Bond')
+  const rankUps5 = recordSquadBattleBonds(state.campaign, ['knight', 'archer'])
+  assert.equal(rankUps5.length, 1)
+  assert.equal(rankUps5[0].key, 'archer+knight')
+  assert.equal(rankUps5[0].oldRank, 1)
+  assert.equal(rankUps5[0].newRank, 2)
+  assert.equal(rankUps5[0].rankTitle, 'Sworn Allies')
+
+  // Battles 6..10: Knight + Archer hits Rank 3 (Unbroken Bond) at 10 battles
+  for (let b = 6; b <= 9; b++) {
+    assert.equal(recordSquadBattleBonds(state.campaign, ['knight', 'archer']).length, 0)
+  }
+  const rankUps10 = recordSquadBattleBonds(state.campaign, ['knight', 'archer'])
+  assert.equal(rankUps10.length, 1)
+  assert.equal(rankUps10[0].newRank, 3)
+  assert.equal(rankUps10[0].rankTitle, 'Unbroken Bond')
 })
 
 test('winning a battle records squad bonds and attaches bondRankUps to BattleReward', () => {
   const state = createInitialState(101)
+  // Seed 1 prior battle so winning this 2nd battle advances all 3 starter pairs to Rank 1 (Comrades)
+  state.campaign.heroBonds = { 'archer+knight': 1, 'knight+mage': 1, 'archer+mage': 1 }
   const battle = startChapterBattle(state, 0)
   flattenArena(battle)
 
@@ -255,7 +260,7 @@ test('winning a battle records squad bonds and attaches bondRankUps to BattleRew
 
 test('computeUnitBondAssist grants +5% ATK/DEF within 2 tiles, drops out of range or when partner is downed/KO', () => {
   const state = createInitialState(77)
-  state.campaign.heroBonds['archer+knight'] = 1 // Rank 1
+  state.campaign.heroBonds['archer+knight'] = 2 // Rank 1
   const battle = startChapterBattle(state, 0)
   flattenArena(battle)
 
@@ -302,7 +307,7 @@ test('computeUnitBondAssist grants +5% ATK/DEF within 2 tiles, drops out of rang
 test('Rank 2 grants +5% Crit assist and Rank 3 grants +10% Pincer follow-up assist', () => {
   // Rank 2 Crit check
   const stateR2 = createInitialState(88)
-  stateR2.campaign.heroBonds['archer+knight'] = 3 // Rank 2
+  stateR2.campaign.heroBonds['archer+knight'] = 5 // Rank 2
   const battleR2 = startChapterBattle(stateR2, 0)
   flattenArena(battleR2)
 
@@ -329,7 +334,7 @@ test('Rank 2 grants +5% Crit assist and Rank 3 grants +10% Pincer follow-up assi
 
   // Rank 3 Pincer check: compare Rank 2 vs Rank 3 pincer damage
   const stateR3 = createInitialState(88)
-  stateR3.campaign.heroBonds['archer+knight'] = 6 // Rank 3
+  stateR3.campaign.heroBonds['archer+knight'] = 10 // Rank 3
   const battleR3 = startChapterBattle(stateR3, 0)
   flattenArena(battleR3)
 
@@ -373,7 +378,7 @@ test('Rank 2 grants +5% Crit assist and Rank 3 grants +10% Pincer follow-up assi
 
 test('CombatForecast with active Bond assist matches actual combat damage to the integer', () => {
   const state = createInitialState(555)
-  state.campaign.heroBonds['archer+knight'] = 6 // Rank 3
+  state.campaign.heroBonds['archer+knight'] = 10 // Rank 3
   const battle = startChapterBattle(state, 0)
   flattenArena(battle)
 
@@ -439,17 +444,17 @@ test('CombatForecast with active Bond assist matches actual combat damage to the
 
   // Verify +5% DEF bond assist lowers enemy counter damage when bonded partner is within 2 tiles
   const defState = createInitialState(556)
-  defState.campaign.heroBonds['archer+knight'] = 1
+  defState.campaign.heroBonds['archer+knight'] = 2
   const defBattle = startChapterBattle(defState, 0)
   flattenArena(defBattle)
   const defKnight = defBattle.units.find(u => u.team === 'ally' && u.heroId === 'knight')!
   const defArcher = defBattle.units.find(u => u.team === 'ally' && u.heroId === 'archer')!
   const defEnemy = defBattle.units.find(u => u.team === 'enemy')!
   defKnight.atk = 10
-  defKnight.def = 20
+  defKnight.def = 24
   defKnight.hp = 100
   defKnight.maxHp = 100
-  defEnemy.atk = 31
+  defEnemy.atk = 60
   defEnemy.def = 4
   defEnemy.hp = 100
   defEnemy.maxHp = 100
@@ -482,8 +487,8 @@ test('Battle Banter triggers on battle_start, crit, pincer, heal, revive, ko, bo
 
   // 2. Bonded squad triggers battle_start on battle launch (and deploy confirm)
   const state = createInitialState(34)
-  state.campaign.heroBonds['archer+knight'] = 3 // Rank 2 (unlocks all triggers!)
-  state.campaign.heroBonds['knight+mage'] = 6 // Rank 3
+  state.campaign.heroBonds['archer+knight'] = 5 // Rank 2 (unlocks all triggers!)
+  state.campaign.heroBonds['knight+mage'] = 10 // Rank 3
   const deployBattle = startChapterBattle(state, 0, { deployPhase: true })
   assert.equal(deployBattle.activeBanter, null) // silent during deploy setup
   confirmDeployment(state)
@@ -560,7 +565,7 @@ test('all hero class pairs generate crisp <= 56 char banter across every trigger
           cooldowns: [0, 0, 0], animState: 'idle', animTimer: 0, hitFlash: 0, lungeX: 0, lungeZ: 0
         }
       ]
-      const pair = getActiveBattleBondPairs({ [bondPairKey(a, b)]: 6 }, [a, b])
+      const pair = getActiveBattleBondPairs({ [bondPairKey(a, b)]: 10 }, [a, b])
       const mockBattle = {
         units: mockUnits,
         bondPairsActive: pair,
@@ -585,15 +590,15 @@ test('SaveData and BattleSaveSnapshot round-trip preserves heroBonds and support
   const storage = makeMemoryStorage()
   const state = createInitialState(2025)
   state.campaign.heroBonds = sanitizeHeroBonds({
-    'knight+archer': 4, // reversed order -> canonicalized to archer+knight
-    'mage+cleric': 7,
+    'knight+archer': 5, // reversed order -> canonicalized to archer+knight (Rank 2)
+    'mage+cleric': 10,
     'knight+knight': 5, // invalid self-pair -> dropped
     'bogus+knight': 3, // unknown class -> dropped
     'rogue+paladin': 0 // zero -> dropped
   })
   assert.deepEqual(state.campaign.heroBonds, {
-    'archer+knight': 4,
-    'cleric+mage': 7
+    'archer+knight': 5,
+    'cleric+mage': 10
   })
 
   const battle = startChapterBattle(state, 0)
@@ -605,8 +610,8 @@ test('SaveData and BattleSaveSnapshot round-trip preserves heroBonds and support
   const loaded = loadSave(storage)
   assert.ok(loaded)
   assert.deepEqual(loaded.campaign.heroBonds, {
-    'archer+knight': 4,
-    'cleric+mage': 7
+    'archer+knight': 5,
+    'cleric+mage': 10
   })
   assert.ok(loaded.activeBattle)
   assert.equal(loaded.activeBattle.bondPairsActive?.length, 1)
@@ -614,8 +619,8 @@ test('SaveData and BattleSaveSnapshot round-trip preserves heroBonds and support
   const restoredState = createInitialState(1)
   assert.equal(hydrateSave(restoredState, loaded), true)
   assert.deepEqual(restoredState.campaign.heroBonds, {
-    'archer+knight': 4,
-    'cleric+mage': 7
+    'archer+knight': 5,
+    'cleric+mage': 10
   })
   assert.ok(restoredState.battle)
   assert.equal(restoredState.battle.bondPairsActive.length, 1)
@@ -640,7 +645,7 @@ test('SaveData and BattleSaveSnapshot round-trip preserves heroBonds and support
   assert.ok(snap)
   const legacySnap = { ...snap, bondPairsActive: undefined }
   const resumed = createInitialState(2025)
-  resumed.campaign.heroBonds = { 'archer+knight': 6 }
+  resumed.campaign.heroBonds = { 'archer+knight': 10 }
   assert.equal(restoreBattleState(resumed, legacySnap), true)
   assert.equal(resumed.battle?.bondPairsActive.length, 1)
   assert.equal(resumed.battle?.bondPairsActive[0].rank, 3)
@@ -648,7 +653,7 @@ test('SaveData and BattleSaveSnapshot round-trip preserves heroBonds and support
 
 test('UI art drawBattleBanterToast, drawSquadBondsStrip, drawUnitCard, and drawCombatForecast render cleanly on mobile and desktop rects', () => {
   const state = createInitialState(404)
-  state.campaign.heroBonds = { 'archer+knight': 3, 'knight+mage': 6 }
+  state.campaign.heroBonds = { 'archer+knight': 5, 'knight+mage': 10 }
   const battle = startChapterBattle(state, 0)
   flattenArena(battle)
 
@@ -707,7 +712,7 @@ test('UI art drawBattleBanterToast, drawSquadBondsStrip, drawUnitCard, and drawC
 
 test('Bonded Tactics: Phalanx Overwatch (Vanguard + Ranged) resolves in forecast and executes follow-up volley + Bond Spark', () => {
   const state = createInitialState(777)
-  state.campaign.heroBonds = { 'archer+knight': 3 } // Rank 2 Sworn Allies
+  state.campaign.heroBonds = { 'archer+knight': 5 } // Rank 2 Sworn Allies
   const battle = startChapterBattle(state, 0)
   flattenArena(battle)
 
@@ -757,10 +762,10 @@ test('Bonded Tactics: Crossfire, Anvil & Hammer, Elemental Relay, and Woven in L
 
   const state = createInitialState(888)
   state.campaign.heroBonds = {
-    'archer+rogue': 6,
-    'knight+paladin': 6,
-    'cryomancer+mage': 6,
-    'cleric+knight': 6
+    'archer+rogue': 10,
+    'knight+paladin': 10,
+    'cryomancer+mage': 10,
+    'cleric+knight': 10
   }
   const battle = startChapterBattle(state, 0)
   flattenArena(battle)
@@ -783,7 +788,7 @@ test('Bonded Tactics: Crossfire, Anvil & Hammer, Elemental Relay, and Woven in L
   assert.equal(cross!.id, 'crossfire_flush')
   assert.equal(cross!.rank, 3)
   assert.equal(cross!.turnsFacing, true)
-  assert.equal(cross!.ctGain, 25)
+  assert.equal(cross!.ctGain, 15)
 
   // 2. Anvil & Hammer (Guard shield share + Dual Counter helper)
   const knight = { ...units[0], uid: 'u_knight', heroId: 'knight' as HeroClassId, name: 'Sir Aldric', range: 1, atk: 18 }
@@ -819,7 +824,7 @@ test('Bonded Tactics: Crossfire, Anvil & Hammer, Elemental Relay, and Woven in L
 
   // 3b. Phalanx cover-ignore + Vanguard Guard Overwatch + Crossfire R3 direct-KO CT surge
   battle.units.splice(0, battle.units.length, knight, archer, enemy)
-  battle.bondPairsActive = getActiveBattleBondPairs({ 'archer+knight': 3 }, ['knight', 'archer'])
+  battle.bondPairsActive = getActiveBattleBondPairs({ 'archer+knight': 5 }, ['knight', 'archer'])
   placeUnit(battle, archer, 2, 4)
   placeUnit(battle, knight, 4, 4)
   placeUnit(battle, enemy, 5, 4)
@@ -831,7 +836,7 @@ test('Bonded Tactics: Crossfire, Anvil & Hammer, Elemental Relay, and Woven in L
   assert.equal(vanguardGuard!.ctGain, 15)
 
   battle.units.splice(0, battle.units.length, rogue, archer, enemy)
-  battle.bondPairsActive = getActiveBattleBondPairs({ 'archer+rogue': 6 }, ['rogue', 'archer'])
+  battle.bondPairsActive = getActiveBattleBondPairs({ 'archer+rogue': 10 }, ['rogue', 'archer'])
   enemy.alive = false
   placeUnit(battle, enemy, 5, 4)
   placeUnit(battle, rogue, 4, 4)
@@ -839,7 +844,7 @@ test('Bonded Tactics: Crossfire, Anvil & Hammer, Elemental Relay, and Woven in L
   const crossKo = resolveBondedTacticPreview(battle, rogue, { actionKind: 'attack', target: enemy, allowDeadTarget: true })
   assert.ok(crossKo)
   assert.equal(crossKo!.id, 'crossfire_flush')
-  assert.equal(crossKo!.ctGain, 25)
+  assert.equal(crossKo!.ctGain, 15)
   enemy.alive = true
 
   // 4. Woven in Light (Cleric R3 heal + Miracle Tether + Unbroken Resolve)
@@ -853,29 +858,30 @@ test('Bonded Tactics: Crossfire, Anvil & Hammer, Elemental Relay, and Woven in L
   assert.equal(light!.id, 'woven_in_light')
   assert.equal(light!.cleansesDebuff, true)
   assert.equal(light!.grantsEmpower, true)
-  assert.equal(light!.ctGain, 25)
+  assert.equal(light!.ctGain, 15)
   assert.equal(findMiracleTetherCleric(battle, knight)?.uid, cleric.uid)
   assert.equal(findUnbrokenResolvePartners(battle, knight).length, 1)
   assert.equal(MIRACLE_TETHER_SHIELD, 12)
-  assert.equal(UNBROKEN_RESOLVE_CT, 30)
+  assert.equal(UNBROKEN_RESOLVE_CT, 15)
 })
 
 test('In-battle Bond Sparks accelerate relationship growth on victory and serialize cleanly', () => {
   const state = createInitialState(909)
   const battle = startChapterBattle(state, 0)
   confirmDeployment(state)
-  recordBattleBondSpark(battle, 'knight', 'archer', 1)
-  recordBattleBondSpark(battle, 'knight', 'archer', 1)
+  for (let i = 0; i < BOND_SPARKS_PER_BONUS_BATTLE; i++) {
+    recordBattleBondSpark(battle, 'knight', 'archer', 1)
+  }
   assert.equal(battle.bondSparkPairs?.['archer+knight'], BOND_SPARKS_PER_BONUS_BATTLE)
 
   const snap = serializeBattleState(battle)
-  assert.equal(snap?.bondSparkPairs?.['archer+knight'], 2)
+  assert.equal(snap?.bondSparkPairs?.['archer+knight'], BOND_SPARKS_PER_BONUS_BATTLE)
 
   const resumed = createInitialState(909)
   assert.equal(restoreBattleState(resumed, snap), true)
-  assert.equal(resumed.battle?.bondSparkPairs?.['archer+knight'], 2)
+  assert.equal(resumed.battle?.bondSparkPairs?.['archer+knight'], BOND_SPARKS_PER_BONUS_BATTLE)
 
-  // Victory with 2 sparks awards +1 base + +1 spark bonus = 2 battles!
+  // Victory with BOND_SPARKS_PER_BONUS_BATTLE sparks awards +1 base + +1 spark bonus = 2 battles!
   const campaign = { heroBonds: {} as Record<string, number> }
   recordSquadBattleBonds(campaign, ['knight', 'archer'], battle.bondSparkPairs)
   assert.equal(campaign.heroBonds['archer+knight'], 2)

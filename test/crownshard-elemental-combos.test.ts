@@ -201,6 +201,7 @@ test('Shatter: Fire on Slowed and Frost on Burned deal bonus burst damage, consu
   battle.activeUnitUid = mage.uid
   battle.selectedUnitUid = mage.uid
   mage.acted = false
+  mage.cooldowns = [0, 0, 0]
   assert.equal(armSkill(state, 1), true)
 
   const fc = computeCombatForecast(state, target.col, target.row)!
@@ -208,7 +209,7 @@ test('Shatter: Fire on Slowed and Frost on Burned deal bonus burst damage, consu
   assert.ok(fc.elementalCombo, 'Forecast must surface Shatter combo')
   assert.equal(fc.elementalCombo.id, 'shatter')
   const expectedBonus = computeShatterDamage(target)
-  assert.equal(expectedBonus, 16)
+  assert.equal(expectedBonus, 14)
   assert.equal(fc.elementalCombo.bonusDamage, expectedBonus)
   assert.equal(fc.elementalCombo.consumesStatus, 'slow')
   assert.equal(fc.targetHpAfterNormal, target.hp - fc.normalDmg - expectedBonus)

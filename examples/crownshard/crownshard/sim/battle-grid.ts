@@ -42,9 +42,14 @@ export function effectiveAttackRange(
   const attackerLvl = cellHeightAt(battle, fromCol, fromRow)
   const diff = attackerLvl - cellHeightAt(battle, toCol, toRow)
   let eff = baseRange
-  if (diff >= 1) eff += 1
-  else if (diff <= -2) eff = Math.max(1, eff - 1)
-  eff += computePassiveRangeBonus(attacker, attackerLvl, baseRange)
+  const elevBonus = diff >= 1 ? 1 : 0
+  const passiveBonus = computePassiveRangeBonus(attacker, attackerLvl, baseRange)
+  // High ground and Eagle Eyrie do not double-stack past +1 range (prevents 7-tile map sniping)
+  if (diff <= -2) {
+    eff = Math.max(1, eff - 1) + passiveBonus
+  } else {
+    eff += Math.min(1, elevBonus + passiveBonus)
+  }
   return eff
 }
 
@@ -436,11 +441,11 @@ export function findGridPath(
   }
   const maxMove = Math.max(1, unit.move - (unit.slowTurns > 0 ? 1 : 0))
   const ignoreZoc = canEvadeZoneOfControl(unit)
-  const startStateKey = `${unit.col},${unit.row},0`
+  const startStateKey = `${unit.col},${unit.row},0,0`
   const parent = new Map<string, { col: number; row: number; prevKey: string } | null>()
   const distMap = new Map<string, { dist: number; steps: number; oaRisk: number }>()
-  const queue: { col: number; row: number; dist: number; steps: number; oaRisk: number; glided: 0 | 1 }[] = [
-    { col: unit.col, row: unit.row, dist: 0, steps: 0, oaRisk: 0, glided: 0 }
+  const queue: { col: number; row: number; dist: number; steps: number; oaRisk: number; glided: 0 | 1; hasOa: 0 | 1 }[] = [
+    { col: unit.col, row: unit.row, dist: 0, steps: 0, oaRisk: 0, glided: 0, hasOa: 0 }
   ]
   parent.set(startStateKey, null)
   distMap.set(startStateKey, { dist: 0, steps: 0, oaRisk: 0 })
@@ -455,9 +460,9 @@ export function findGridPath(
     bSteps: number,
     bRisk: number
   ): boolean => {
+    if (aRisk !== bRisk) return aRisk < bRisk
     if (aDist !== bDist) return aDist < bDist
-    if (aSteps !== bSteps) return aSteps < bSteps
-    return aRisk < bRisk
+    return aSteps < bSteps
   }
 
   while (queue.length > 0) {
@@ -474,7 +479,7 @@ export function findGridPath(
     }
     const cur = queue.splice(bestIdx, 1)[0]
     if (!cur) break
-    const curKey = `${cur.col},${cur.row},${cur.glided}`
+    const curKey = `${cur.col},${cur.row},${cur.glided},${cur.hasOa}`
     const curBest = distMap.get(curKey)
     if (curBest && isBetterCost(curBest.dist, curBest.steps, curBest.oaRisk, cur.dist, cur.steps, cur.oaRisk)) continue
     if (cur.col === goalCol && cur.row === goalRow) {
@@ -499,12 +504,13 @@ export function findGridPath(
       const nextSteps = cur.steps + 1
       const nextOaRisk = cur.oaRisk + leavingOaRisk
       if (nextDist > maxMove) continue
-      const key = `${nc},${nr},${nextGlided}`
+      const nextHasOa: 0 | 1 = nextOaRisk > 0 ? 1 : 0
+      const key = `${nc},${nr},${nextGlided},${nextHasOa}`
       const prev = distMap.get(key)
       if (!prev || isBetterCost(nextDist, nextSteps, nextOaRisk, prev.dist, prev.steps, prev.oaRisk)) {
         parent.set(key, { col: cur.col, row: cur.row, prevKey: curKey })
         distMap.set(key, { dist: nextDist, steps: nextSteps, oaRisk: nextOaRisk })
-        queue.push({ col: nc, row: nr, dist: nextDist, steps: nextSteps, oaRisk: nextOaRisk, glided: nextGlided })
+        queue.push({ col: nc, row: nr, dist: nextDist, steps: nextSteps, oaRisk: nextOaRisk, glided: nextGlided, hasOa: nextHasOa })
       }
     }
   }
@@ -546,8 +552,8 @@ export function computeAttackArc(
 }
 
 export function attackArcModifiers(arc: AttackArc): { readonly dmgMul: number; readonly critBonus: number } {
-  if (arc === 'back') return { dmgMul: 1.30, critBonus: 0.20 }
-  if (arc === 'flank') return { dmgMul: 1.15, critBonus: 0.10 }
+  if (arc === 'back') return { dmgMul: 1.25, critBonus: 0.15 }
+  if (arc === 'flank') return { dmgMul: 1.12, critBonus: 0.08 }
   return { dmgMul: 1.0, critBonus: 0 }
 }
 

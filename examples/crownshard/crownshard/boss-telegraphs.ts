@@ -134,9 +134,9 @@ export function getBossPhaseShiftSpec(
     subtitle,
     bannerText: `${unit.name} enters Phase II — ${subtitle}!`,
     element,
-    shieldRatio: 0.22,
-    shieldCap: 55,
-    atkBonusRatio: 0.15,
+    shieldRatio: 0.28,
+    shieldCap: 160,
+    atkBonusRatio: 0.2,
     empowerTurns: 2,
     hasteTurns: 2
   }
@@ -175,12 +175,18 @@ export function applyBossPhaseShift(unit: BattleUnit): BossPhaseShiftResult {
     }
   }
 
-  const shieldGain = Math.min(spec.shieldCap, Math.max(15, Math.round(unit.maxHp * spec.shieldRatio)))
-  const atkBonus = Math.max(3, Math.round(unit.atk * spec.atkBonusRatio))
+  const shieldGain = Math.min(spec.shieldCap, Math.max(25, Math.round(unit.maxHp * spec.shieldRatio)))
+  const atkBonus = Math.max(4, Math.round(unit.atk * spec.atkBonusRatio))
 
   unit.bossPhase = spec.phase
-  unit.shield += shieldGain
+  const maxBossShield = Math.max(45, Math.round(unit.maxHp * 0.85))
+  unit.shield = Math.min(maxBossShield, unit.shield + shieldGain)
   unit.atk += atkBonus
+  unit.stunTurns = 0
+  unit.slowTurns = 0
+  unit.burnTurns = 0
+  unit.poisonStacks = 0
+  unit.stunImmuneTurns = Math.max(unit.stunImmuneTurns ?? 0, 2)
   unit.empowerTurns = Math.max(unit.empowerTurns, spec.empowerTurns)
   unit.hasteTurns = Math.max(unit.hasteTurns, spec.hasteTurns)
   unit.cooldowns[0] = 0

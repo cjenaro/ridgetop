@@ -1,5 +1,5 @@
 import { ENEMY_SPECS } from './data.ts'
-import { computeScaledEnemyStats } from './mutators.ts'
+import { computeScaledEnemyStats, getCampaignDifficultyScaling } from './mutators.ts'
 import {
   facingToYaw,
   gridToWorld,
@@ -296,13 +296,15 @@ export function createGauntletWaveUnits(
     reserved.push(tile)
     const spec = ENEMY_SPECS[sp.id]
     const scale = sp.levelScale ?? 1
+    const diffScale = getCampaignDifficultyScaling(battle.difficulty)
+    const rawHp = Math.round(spec.maxHp * scale * diffScale.hpMul)
     const scaled = computeScaledEnemyStats(
       {
-        maxHp: Math.round(spec.maxHp * scale),
-        atk: Math.round(spec.atk * scale),
-        def: Math.round(spec.def * (1 + (scale - 1) * 0.5)),
-        speed: spec.speed,
-        baseShield: spec.isBoss ? 25 : 0
+        maxHp: rawHp,
+        atk: Math.round(spec.atk * scale * diffScale.atkMul),
+        def: Math.round(spec.def * (1 + (scale - 1) * 0.5)) + diffScale.defBonus,
+        speed: spec.speed + diffScale.speedBonus,
+        baseShield: spec.isBoss ? Math.max(25, Math.round(rawHp * 0.16)) : 0
       },
       battle.difficultyTier,
       battle.mutators

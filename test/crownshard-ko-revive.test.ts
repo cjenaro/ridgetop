@@ -397,13 +397,14 @@ test('Revive Tactic Cards (Sunleaf Tonic & Phoenix Sigil) preview and revive dow
   assert.equal(knight.hp, computeReviveHp(knight, TACTIC_BY_ID.phoenix_sigil.reviveHpRatio))
   assert.equal(knight.shield, TACTIC_BY_ID.phoenix_sigil.shield)
 
-  // Also test starter Sunleaf Tonic (healing_draught) reviving a downed hero
+  // Also test starter Sunleaf Tonic (healing_draught) reviving a downed hero on a fresh ally turn
   const tonicOwned = state.campaign.tactics.find(t => t.tacticId === 'healing_draught')!
   archer.hp = 0
   archer.alive = false
   archer.downed = true
   archer.koCountdown = 1
   battle.ap = 4
+  battle.tacticPlayedThisTurn = false
   if (!battle.hand.includes(tonicOwned.uid)) battle.hand.push(tonicOwned.uid)
 
   assert.equal(armTacticCard(state, tonicOwned.uid), true)

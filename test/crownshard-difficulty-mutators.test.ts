@@ -274,8 +274,8 @@ test('mutator blood_moon: +25% damage with CombatForecast parity and 15% melee H
     `Blood Moon counter damage (${bmFc.counterDmg}) must exceed normal (${baseFc.counterDmg})`
   )
 
-  // Verify exact expected raw damage math: Math.round(atk * 1.25 - def * 0.72)
-  const expectedBmDmg = Math.max(4, Math.round(bmKnight.atk * BLOOD_MOON_DAMAGE_MUL - bmEnemy.def * 0.72))
+  // Verify exact expected raw damage math: ratio DEF mitigation 24 / (24 + def)
+  const expectedBmDmg = Math.max(4, Math.round(bmKnight.atk * BLOOD_MOON_DAMAGE_MUL * (24 / (24 + bmEnemy.def))))
   assert.equal(bmFc.normalDmg, expectedBmDmg)
 
   // Stun enemy so we isolate attacker hit + melee drain without counter interference
@@ -314,16 +314,16 @@ test('mutator arcane_surge: +1 start & max AP, faster hero & enemy skill cooldow
   const normalBattle = startChapterBattle(normalState, 0, 0, { tier: 'normal', mutators: [], deployPhase: true })
   const surgeBattle = startChapterBattle(surgeState, 0, 0, { tier: 'normal', mutators: ['arcane_surge'], deployPhase: true })
 
-  // During deploy (before first turn AP grant): normal is 2/4, arcane_surge is 3/5
-  assert.equal(normalBattle.ap, 2)
+  // During deploy (before first turn AP grant): normal is 1/4, arcane_surge is 2/5
+  assert.equal(normalBattle.ap, 1)
   assert.equal(normalBattle.maxAp, 4)
-  assert.equal(surgeBattle.ap, 3)
+  assert.equal(surgeBattle.ap, 2)
   assert.equal(surgeBattle.maxAp, 5)
 
-  // Live battle start (non-deploy): first player turn grants +1 AP (normal 3/4, surge 4/5)
+  // Live battle start (non-deploy): first player turn grants +1 AP (normal 2/4, surge 3/5)
   const liveSurge = startChapterBattle(surgeState, 0, 0, { tier: 'normal', mutators: ['arcane_surge'] })
   assert.equal(liveSurge.maxAp, 5)
-  assert.equal(liveSurge.ap, 4)
+  assert.equal(liveSurge.ap, 3)
 
   // Hero cooldown ticks down by 2 on hero turn start under Arcane Surge
   const hero = liveSurge.units.find(u => u.uid === liveSurge.activeUnitUid)!
@@ -335,6 +335,7 @@ test('mutator arcane_surge: +1 start & max AP, faster hero & enemy skill cooldow
     if (u.uid !== hero.uid) u.ct = 0
   }
   hero.ct = 200
+  liveSurge.allyTurnsInRound = Math.max(0, liveSurge.units.filter(u => u.alive && u.team === 'ally').length - 1)
   endPlayerTurn(surgeState)
 
   // Enemy cooldown ticked down 1 at round boundary (3 -> 2)
@@ -493,6 +494,8 @@ test('mutator venom_mist: round boundary inflicts +1 Poison on units off shrines
     if (u.uid !== shrineAlly.uid) u.ct = 0
   }
   shrineAlly.ct = 200
+  const livingAllies = battle.units.filter(u => u.alive && u.team === 'ally').length
+  battle.allyTurnsInRound = Math.max(0, livingAllies - 1)
 
   endPlayerTurn(state)
 

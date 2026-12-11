@@ -369,7 +369,7 @@ test('Combat actions (attack, KO, boss KO, heal/revive) and battle victory award
 
   assert.equal(kGain.xpGained, expectedKnightTotal)
   assert.equal(kGain.oldLevel, 1)
-  assert.ok(kGain.newLevel >= 3, `Knight with ${expectedKnightTotal} XP should reach at least Lv 3, got Lv ${kGain.newLevel}`)
+  assert.ok(kGain.newLevel >= 2, `Knight with ${expectedKnightTotal} XP should reach at least Lv 2, got Lv ${kGain.newLevel}`)
   assert.equal(kGain.levelsGained, kGain.newLevel - kGain.oldLevel)
   assert.equal(kGain.survived, true)
 
@@ -379,7 +379,7 @@ test('Combat actions (attack, KO, boss KO, heal/revive) and battle victory award
 
   assert.equal(aGain.xpGained, expectedArcherTotal)
   assert.equal(aGain.survived, false)
-  assert.ok(aGain.newLevel >= 2, 'Even a downed hero on Chapter 1 victory gets 40 XP -> Lv 2!')
+  assert.equal(aGain.newLevel, 1, 'Downed hero on Chapter 1 receives 40 XP (< 55 XP Lv 2 threshold) without free level-up')
 })
 
 test('mergeHero preserves highest level & XP across merged copies and transfers +25% bonus XP from consumed copies', () => {

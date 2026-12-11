@@ -149,7 +149,7 @@ test('mastery par turns and objectives cover all 33 playable chapters sensibly',
     assert.equal(objectives.every(o => o.completed === false), true)
 
     const chest = getStageMasteryChestReward(ch)
-    assert.ok(chest.gold >= 100 && chest.dust >= 20 && chest.shards >= 15, `${ch.id} mastery chest must grant meaningful Gold/Dust/Shards`)
+    assert.ok(chest.gold >= 80 && chest.dust >= 15 && chest.shards >= 10, `${ch.id} mastery chest must grant meaningful Gold/Dust/Shards`)
   }
 
   assert.equal(seenKinds.has('rout'), true)

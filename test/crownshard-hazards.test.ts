@@ -263,17 +263,17 @@ test('Tall Grass grants ranged Cover/Evasion bonus and crit reduction in forecas
   assert.equal(selectTile(state, 4, 2), true)
   assert.equal(hpBefore - enemy.hp, fcDet.normalDmg, 'Actual ranged damage against Tall Grass must match forecast')
 
-  // Adjacent melee shot (dist = 1) ignores Tall Grass cover & crit penalty!
+  // Adjacent shot (dist = 1) ignores Tall Grass cover & crit penalty (Archer suffers point-blank bow penalty)
   archer.col = 3
   archer.row = 2
   archer.crit = 0.25
   archer.acted = false
   selectHeroByUid(state, archer.uid)
-  const fcMelee = computeCombatForecast(state, 4, 2)!
-  assert.ok(fcMelee)
-  assert.equal(fcMelee.coverBonus, 0, 'Melee attack into Tall Grass must have 0 cover bonus')
-  assert.equal(fcMelee.normalDmg, fcOpen.normalDmg, 'Melee attack deals full unmitigated damage into Tall Grass')
-  assert.equal(fcMelee.critChance, fcOpen.critChance, 'Melee attack suffers no Tall Grass crit penalty')
+  const fcPointBlank = computeCombatForecast(state, 4, 2)!
+  assert.ok(fcPointBlank)
+  assert.equal(fcPointBlank.coverBonus, 0, 'Adjacent attack into Tall Grass must have 0 cover bonus')
+  assert.ok(fcPointBlank.normalDmg < fcOpen.normalDmg, 'Archer point-blank shot (dist 1) incurs Close-Quarters penalty')
+  assert.equal(fcPointBlank.critChance, fcOpen.critChance, 'Adjacent attack suffers no Tall Grass crit penalty')
 })
 
 test('Destructible Barricade blocks movement & LoS while intact, takes damage, and shatters at 0 HP opening path & LoS', () => {

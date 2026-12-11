@@ -20,7 +20,7 @@ import type {
 } from './types.ts'
 
 export const SHATTER_MIN_DAMAGE = 12
-export const SHATTER_HP_RATIO = 0.16
+export const SHATTER_HP_RATIO = 0.14
 export const FREEZE_BONUS_DAMAGE = 8
 export const WILDFIRE_DAMAGE = 10
 export const WILDFIRE_MAX_TILES = 4
@@ -194,8 +194,11 @@ export function collectWildfirePatch(
   return patch
 }
 
-export function computeShatterDamage(target: Pick<BattleUnit, 'maxHp'>): number {
-  return Math.max(SHATTER_MIN_DAMAGE, Math.round(target.maxHp * SHATTER_HP_RATIO))
+export function computeShatterDamage(target: Pick<BattleUnit, 'maxHp'> & { readonly isBoss?: boolean }): number {
+  if (target.isBoss) {
+    return Math.min(36, Math.max(SHATTER_MIN_DAMAGE, Math.round(target.maxHp * 0.08)))
+  }
+  return Math.max(SHATTER_MIN_DAMAGE, Math.round(target.maxHp * 0.14))
 }
 
 export function computeCombustDamage(target: Pick<BattleUnit, 'poisonStacks'>): number {
@@ -288,12 +291,14 @@ export function previewElementalCombo(
 
     // 2. FREEZE: Frost hitting a Slowed target or a unit on a wet/water-adjacent/bridge/ice tile
     if (livingTarget.slowTurns > 0 || isWetOrIcyTile(battle, livingTarget.col, livingTarget.row)) {
+      const canStun = (livingTarget.stunImmuneTurns ?? 0) <= 0
       return {
         id: 'freeze',
         label: 'FREEZE',
-        badgeText: '❄ FREEZE (STUN)',
+        badgeText: canStun ? '❄ FREEZE (STUN)' : '❄ FREEZE (RESIST)',
         bonusDamage: FREEZE_BONUS_DAMAGE,
-        extraStatus: 'stun',
+        ...(livingTarget.slowTurns > 0 ? { consumesStatus: 'slow' as const } : {}),
+        ...(canStun ? { extraStatus: 'stun' as const } : {}),
         affectedTiles: [{ col: livingTarget.col, row: livingTarget.row }]
       }
     }
@@ -369,7 +374,14 @@ export function triggerElementalCombo(
   if (preview.id === 'freeze') {
     if (!target || !target.alive) return null
     const dmg = preview.bonusDamage
-    target.stunTurns = Math.max(target.stunTurns, 1)
+    // Consuming Slow on Freeze prevents infinite Frost->Slow stunlock loops
+    if (preview.consumesStatus === 'slow') {
+      target.slowTurns = 0
+    }
+    const appliedStun = (target.stunImmuneTurns ?? 0) <= 0
+    if (appliedStun) {
+      target.stunTurns = Math.max(target.stunTurns, 1)
+    }
     target.hp = Math.max(0, target.hp - dmg)
     totalDamageDealt = dmg
     target.hitFlash = 0.30
@@ -400,7 +412,8 @@ export function triggerElementalCombo(
       totalDamageDealt,
       defeatedUnitUids,
       affectedTiles: preview.affectedTiles,
-      extraStatus: 'stun'
+      ...(preview.consumesStatus ? { consumesStatus: preview.consumesStatus } : {}),
+      ...(appliedStun ? { extraStatus: 'stun' as const } : {})
     }
   }
 

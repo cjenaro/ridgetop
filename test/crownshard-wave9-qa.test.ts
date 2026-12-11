@@ -424,8 +424,8 @@ test('Wave 9 QA #3B: Forced Movement collision crossing 50% boss HP triggers Pha
 
 test('Wave 9 QA #4: boss_phase Hero Bond banter fires reliably even when a Crit triggers Phase II', () => {
   const state = createInitialState(9006)
-  // Establish Rank 2 bond (3 battles) between knight & archer so both crit and boss_phase are unlocked
-  state.campaign.heroBonds[bondPairKey('knight', 'archer')] = 4
+  // Establish Rank 2 bond (5 battles) between knight & archer so both crit and boss_phase are unlocked
+  state.campaign.heroBonds[bondPairKey('knight', 'archer')] = 5
 
   const battle = startStageBattle(state, 'eclipse_throne')
   flattenBoard(battle)
@@ -481,7 +481,7 @@ test('Wave 9 QA #4: boss_phase Hero Bond banter fires reliably even when a Crit 
 test('Wave 9 QA #5A: Move+Strike Pincer forecast matches live bonded pincer damage when move enters Bond range', () => {
   const state = createInitialState(9007)
   // Give knight & archer Rank 3 bond (unbroken bond: +5% ATK within dist 2, +10% Pincer damage)
-  state.campaign.heroBonds[bondPairKey('knight', 'archer')] = 6
+  state.campaign.heroBonds[bondPairKey('knight', 'archer')] = 10
 
   const battle = startStageBattle(state, 'sunlit_bridge')
   flattenBoard(battle)

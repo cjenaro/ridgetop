@@ -304,7 +304,8 @@ test('Seize objective wins via goal tile or required chests and loses when turnL
   stepGame(chestState, 0.05)
   assert.equal(isChestClaimed(chestBattle.objective, chest1.col, chest1.row), true)
   assert.equal(chestBattle.objective.claimedChests.length, 1)
-  assert.equal(chestState.campaign.gold, goldStart + 25, 'Claiming a chest must award bonus gold')
+  assert.equal(chestBattle.pendingChestGold, 25, 'Claiming a chest must bank bonus gold for Victory')
+  assert.equal(chestState.campaign.gold, goldStart, 'Banked chest gold must not commit before Victory (anti-retreat farm)')
   assert.equal(chestBattle.phase, 'player', 'One of two chests should keep battle ongoing')
 
   cHero.path = [chest2]
@@ -312,6 +313,7 @@ test('Seize objective wins via goal tile or required chests and loses when turnL
   stepGame(chestState, 0.05)
   assert.equal(chestBattle.objective.claimedChests.length, 2)
   assert.equal(chestBattle.phase, 'victory', 'Claiming all required chests must trigger Victory')
+  assert.ok(chestState.campaign.gold >= goldStart + 50, 'Victory must award banked chest gold')
 
   // Case C: Exceeding turnLimit triggers Defeat
   const timeoutState = createInitialState(507)

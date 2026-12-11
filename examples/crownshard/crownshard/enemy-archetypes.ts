@@ -1,5 +1,5 @@
 import { ENEMY_SPECS } from './data.ts'
-import { computeScaledEnemyStats } from './mutators.ts'
+import { computeScaledEnemyStats, getCampaignDifficultyScaling } from './mutators.ts'
 import {
   gridToWorld,
   isUnitDowned,
@@ -342,15 +342,16 @@ export function createSummonedEnemyUnit(
 ): BattleUnit {
   const spec = ENEMY_SPECS[archetype]
   const waveScale = battle.endlessWave > 0 ? 1 + battle.endlessWave * 0.20 : 1
-  const diffScale = 1 + Math.max(0, battle.difficulty - 2) * 0.08
-  const scale = waveScale * diffScale
+  const campDiff = (battle.endlessWave ?? 0) === 0
+    ? getCampaignDifficultyScaling(battle.difficulty ?? 1)
+    : { hpMul: 1, atkMul: 1, defBonus: 0, speedBonus: Math.min(6, Math.floor((battle.endlessWave ?? 0) / 3)) }
   const cell = battle.cells[row][col]
   const [wx, wy, wz] = gridToWorld(col, row, cell.elevation, battle.cols, battle.rows)
-  const baseMaxHp = Math.max(12, Math.round(spec.maxHp * scale))
-  const baseAtk = Math.max(6, Math.round(spec.atk * scale))
-  const baseDef = Math.max(0, Math.round(spec.def * (1 + (scale - 1) * 0.5)))
+  const baseMaxHp = Math.max(12, Math.round(spec.maxHp * waveScale * campDiff.hpMul))
+  const baseAtk = Math.max(6, Math.round(spec.atk * waveScale * campDiff.atkMul))
+  const baseDef = Math.max(0, Math.round(spec.def * (1 + (waveScale - 1) * 0.5)) + campDiff.defBonus)
   const scaled = computeScaledEnemyStats(
-    { maxHp: baseMaxHp, atk: baseAtk, def: baseDef, speed: spec.speed },
+    { maxHp: baseMaxHp, atk: baseAtk, def: baseDef, speed: spec.speed + campDiff.speedBonus },
     battle.difficultyTier ?? 'normal',
     battle.mutators ?? []
   )
@@ -414,6 +415,58 @@ export function chooseEnemySpecialMove(
   enemy: Pick<BattleUnit, 'enemyId' | 'isBoss' | 'cooldowns' | 'bossPhase'>
 ): EnemySpecialDecision | null {
   const eid = enemy.enemyId
+
+  if (eid === 'orc_brute' && enemy.cooldowns[0] <= 0) {
+    return {
+      move: 'warlord_slam',
+      vfxMove: 'titan_slam',
+      cooldownTurns: 3,
+      pattern: 'single',
+      powerMul: 1.25,
+      ignoreArmor: 0.25,
+      knockbackDistance: 1,
+      label: 'CRUSHING BLOW!'
+    }
+  }
+
+  if (eid === 'crypt_knight' && enemy.cooldowns[0] <= 0) {
+    return {
+      move: 'abyssal_cleave',
+      vfxMove: 'eclipse_nova',
+      cooldownTurns: 3,
+      pattern: 'single',
+      powerMul: 1.25,
+      ignoreArmor: 0.30,
+      label: 'DREAD CLEAVE!'
+    }
+  }
+
+  if (eid === 'frost_golem' && enemy.cooldowns[0] <= 0) {
+    return {
+      move: 'frost_breath',
+      vfxMove: 'frostwyrm_breath',
+      cooldownTurns: 3,
+      pattern: 'cross',
+      powerMul: 1.10,
+      ignoreArmor: 0.20,
+      status: 'slow',
+      element: 'frost',
+      label: 'GLACIAL SLAM!'
+    }
+  }
+
+  if (eid === 'bone_archer' && enemy.cooldowns[0] <= 0) {
+    return {
+      move: 'cinder_nova',
+      vfxMove: 'eclipse_nova',
+      cooldownTurns: 3,
+      pattern: 'single',
+      powerMul: 1.15,
+      ignoreArmor: 0.35,
+      status: 'slow',
+      label: 'BARBED SHOT!'
+    }
+  }
 
   if (eid === 'ember_pyromancer' && enemy.cooldowns[0] <= 0) {
     return {
@@ -600,14 +653,14 @@ export function chooseEnemySpecialMove(
     }
   }
 
-  // Final boss Archon Malakor keeps classic even-turn Eclipse Nova cadence
-  if (enemy.isBoss && eid === 'eclipse_archon' && battle.turn % 2 === 0) {
+  // Final boss Archon Malakor uses cooldown[0] to prevent double-casting alongside telegraphed Eclipse Nova
+  if (enemy.isBoss && eid === 'eclipse_archon' && enemy.cooldowns[0] <= 0) {
     return {
       move: 'eclipse_nova',
       vfxMove: 'eclipse_nova',
-      cooldownTurns: 0,
+      cooldownTurns: 2,
       pattern: 'cross',
-      powerMul: 1.15,
+      powerMul: 1.22,
       ignoreArmor: 0.35,
       status: 'burn',
       element: 'fire',

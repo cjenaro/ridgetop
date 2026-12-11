@@ -146,7 +146,7 @@ test('computeEquipmentStatDiff accurately computes positive, negative, zero, and
   const { campaign } = state
   const knight = campaign.heroes[0] // Starts with iron_sword (+5 ATK, +4% CRIT) & leather_jerkin (+14 HP, +2 DEF), empty relic
 
-  // 1. Empty slot -> Heart of Solis (+12 ATK, +4 DEF, +34 HP, +3 SPD, +1 MOVE, +0 RANGE, +18% CRIT)
+  // 1. Empty slot -> Heart of Solis (+8 ATK, +3 DEF, +26 HP, +2 SPD, +1 MOVE, +0 RANGE, +12% CRIT)
   const heart = addEquip(campaign, 'heart_of_solis')
   const emptyRelicDiff = assertExactEquipParity(state, knight.uid, heart.uid)
   assert.equal(emptyRelicDiff.heroName, HERO_SPECS.knight.name)
@@ -155,35 +155,35 @@ test('computeEquipmentStatDiff accurately computes positive, negative, zero, and
   assert.equal(emptyRelicDiff.currentItemName, null)
   assert.equal(emptyRelicDiff.isAlreadyEquipped, false)
   assert.equal(emptyRelicDiff.currentOwnerName, null)
-  assert.equal(emptyRelicDiff.stats.atk.delta, 12)
-  assert.equal(emptyRelicDiff.stats.def.delta, 4)
-  assert.equal(emptyRelicDiff.stats.maxHp.delta, 34)
-  assert.equal(emptyRelicDiff.stats.speed.delta, 3)
+  assert.equal(emptyRelicDiff.stats.atk.delta, 8)
+  assert.equal(emptyRelicDiff.stats.def.delta, 3)
+  assert.equal(emptyRelicDiff.stats.maxHp.delta, 26)
+  assert.equal(emptyRelicDiff.stats.speed.delta, 2)
   assert.equal(emptyRelicDiff.stats.move.delta, 1)
   assert.equal(emptyRelicDiff.stats.range.delta, 0)
-  assert.equal(emptyRelicDiff.stats.crit.delta, 18)
+  assert.equal(emptyRelicDiff.stats.crit.delta, 12)
   assert.ok(emptyRelicDiff.netPowerDelta > 0)
   assert.equal(emptyRelicDiff.hasAnyChange, true)
 
-  // 2. Empty relic slot -> Skyhawk Crest (+8 ATK, +1 DEF, +14 HP, +2 SPD, +0 MOVE, +1 RANGE, +20% CRIT)
+  // 2. Empty relic slot -> Skyhawk Crest (+6 ATK, +1 DEF, +14 HP, +2 SPD, +0 MOVE, +1 RANGE, +14% CRIT)
   const skyhawk = addEquip(campaign, 'eagle_charm')
   const rangeUpgradeDiff = assertExactEquipParity(state, knight.uid, skyhawk.uid)
   assert.equal(rangeUpgradeDiff.stats.range.before, 1)
   assert.equal(rangeUpgradeDiff.stats.range.after, 2)
   assert.equal(rangeUpgradeDiff.stats.range.delta, 1)
-  assert.equal(rangeUpgradeDiff.stats.crit.delta, 20)
+  assert.equal(rangeUpgradeDiff.stats.crit.delta, 14)
 
-  // 3. Weapon upgrade: Iron Broadsword -> Dragonfang Halberd (+10 ATK, +2 DEF, +10 HP, +1 SPD, +0 MOVE, +1 RANGE, +8% CRIT)
+  // 3. Weapon upgrade: Iron Broadsword -> Dragonfang Halberd (+7 ATK, +2 DEF, +10 HP, +1 SPD, +0 MOVE, +1 RANGE, +4% CRIT)
   const halberd = addEquip(campaign, 'dragonfang_spear')
   const weaponUpgrade = assertExactEquipParity(state, knight.uid, halberd.uid)
   assert.equal(weaponUpgrade.currentItemName, 'Iron Broadsword')
-  assert.equal(weaponUpgrade.stats.atk.delta, 10)
+  assert.equal(weaponUpgrade.stats.atk.delta, 7)
   assert.equal(weaponUpgrade.stats.def.delta, 2)
   assert.equal(weaponUpgrade.stats.maxHp.delta, 10)
   assert.equal(weaponUpgrade.stats.speed.delta, 1)
   assert.equal(weaponUpgrade.stats.move.delta, 0)
   assert.equal(weaponUpgrade.stats.range.delta, 1)
-  assert.equal(weaponUpgrade.stats.crit.delta, 8)
+  assert.equal(weaponUpgrade.stats.crit.delta, 4)
   assert.ok(weaponUpgrade.netPowerDelta > 0)
 
   // 4. Equip top-tier gear on knight, then compare downgrades across weapon, armor, and relic
@@ -199,39 +199,39 @@ test('computeEquipmentStatDiff accurately computes positive, negative, zero, and
 
   // Downgrade weapon: Solis Crownblade -> Iron Broadsword
   const weaponDowngrade = assertExactEquipParity(state, knight.uid, ironSwordUid)
-  assert.equal(weaponDowngrade.stats.atk.delta, -17)
-  assert.equal(weaponDowngrade.stats.def.delta, -3)
-  assert.equal(weaponDowngrade.stats.maxHp.delta, -16)
+  assert.equal(weaponDowngrade.stats.atk.delta, -11)
+  assert.equal(weaponDowngrade.stats.def.delta, -2)
+  assert.equal(weaponDowngrade.stats.maxHp.delta, -14)
   assert.equal(weaponDowngrade.stats.speed.delta, -2)
   assert.equal(weaponDowngrade.stats.move.delta, 0)
   assert.equal(weaponDowngrade.stats.range.delta, 0)
-  assert.equal(weaponDowngrade.stats.crit.delta, -21)
+  assert.equal(weaponDowngrade.stats.crit.delta, -12)
   assert.ok(weaponDowngrade.netPowerDelta < 0)
 
   // Downgrade relic: Heart of Solis -> Copper Signet (tests negative MOVE too!)
   const relicDowngrade = assertExactEquipParity(state, knight.uid, signet.uid)
-  assert.equal(relicDowngrade.stats.atk.delta, -9)
+  assert.equal(relicDowngrade.stats.atk.delta, -6)
   assert.equal(relicDowngrade.stats.def.delta, -3)
-  assert.equal(relicDowngrade.stats.maxHp.delta, -26)
-  assert.equal(relicDowngrade.stats.speed.delta, -2)
+  assert.equal(relicDowngrade.stats.maxHp.delta, -18)
+  assert.equal(relicDowngrade.stats.speed.delta, -1)
   assert.equal(relicDowngrade.stats.move.delta, -1)
-  assert.equal(relicDowngrade.stats.crit.delta, -13)
+  assert.equal(relicDowngrade.stats.crit.delta, -8)
   assert.ok(relicDowngrade.netPowerDelta < 0)
 
   // Downgrade armor: Aegis of Dawn -> Watchman Plate (both Vanguard plate)
   const armorDowngrade = assertExactEquipParity(state, knight.uid, ironPlate.uid)
-  assert.equal(armorDowngrade.stats.atk.delta, -4)
-  assert.equal(armorDowngrade.stats.def.delta, -7)
-  assert.equal(armorDowngrade.stats.maxHp.delta, -40)
+  assert.equal(armorDowngrade.stats.atk.delta, -3)
+  assert.equal(armorDowngrade.stats.def.delta, -4)
+  assert.equal(armorDowngrade.stats.maxHp.delta, -26)
   assert.equal(armorDowngrade.stats.speed.delta, -2)
   assert.ok(armorDowngrade.netPowerDelta < 0)
 
-  // 5. Mixed trade-off: Heart of Solis -> Skyhawk Crest (-4 ATK, -3 DEF, -20 HP, -1 SPD, -1 MOVE, +1 RANGE, +2% CRIT)
+  // 5. Mixed trade-off: Heart of Solis -> Skyhawk Crest (-2 ATK, -2 DEF, -12 HP, 0 SPD, -1 MOVE, +1 RANGE, +2% CRIT)
   const mixedDiff = assertExactEquipParity(state, knight.uid, skyhawk.uid)
-  assert.equal(mixedDiff.stats.atk.delta, -4)
-  assert.equal(mixedDiff.stats.def.delta, -3)
-  assert.equal(mixedDiff.stats.maxHp.delta, -20)
-  assert.equal(mixedDiff.stats.speed.delta, -1)
+  assert.equal(mixedDiff.stats.atk.delta, -2)
+  assert.equal(mixedDiff.stats.def.delta, -2)
+  assert.equal(mixedDiff.stats.maxHp.delta, -12)
+  assert.equal(mixedDiff.stats.speed.delta, 0)
   assert.equal(mixedDiff.stats.move.delta, -1)
   assert.equal(mixedDiff.stats.range.delta, 1)
   assert.equal(mixedDiff.stats.crit.delta, 2)
@@ -337,12 +337,12 @@ test('drawArmoryStatDiffPanel and drawStatStrip render green ▲ +N and red ▼ 
       'Header should display candidate vs Empty Slot'
     )
     assert.ok(
-      canvas.texts.some(t => t.text.includes('▲ +12') && t.fillStyle === '#52f598'),
-      'Expected green ▲ +12 ATK arrow'
+      canvas.texts.some(t => t.text.includes('▲ +8') && t.fillStyle === '#52f598'),
+      'Expected green ▲ +8 ATK arrow'
     )
     assert.ok(
-      canvas.texts.some(t => t.text.includes('▲ +18%') && t.fillStyle === '#52f598'),
-      'Expected green ▲ +18% CRIT arrow'
+      canvas.texts.some(t => t.text.includes('▲ +12%') && t.fillStyle === '#52f598'),
+      'Expected green ▲ +12% CRIT arrow'
     )
     assert.ok(
       canvas.texts.some(t => t.text.includes(`▲ +${upgradeDiff.netPowerDelta} PWR`)),
@@ -357,12 +357,12 @@ test('drawArmoryStatDiffPanel and drawStatStrip render green ▲ +N and red ▼ 
     const { ctx, texts } = fakeCanvas2dContext()
     drawArmoryStatDiffPanel(ctx, { x: 20, y: 20, width: 740, height: 64 }, downgradeDiff)
     assert.ok(
-      texts.some(t => t.text.includes('▼ -17') && t.fillStyle === '#ff6b7a'),
-      'Expected red ▼ -17 ATK arrow'
+      texts.some(t => t.text.includes('▼ -11') && t.fillStyle === '#ff6b7a'),
+      'Expected red ▼ -11 ATK arrow'
     )
     assert.ok(
-      texts.some(t => t.text.includes('▼ -21%') && t.fillStyle === '#ff6b7a'),
-      'Expected red ▼ -21% CRIT arrow'
+      texts.some(t => t.text.includes('▼ -12%') && t.fillStyle === '#ff6b7a'),
+      'Expected red ▼ -12% CRIT arrow'
     )
     assert.ok(
       texts.some(t => t.text.includes(`▼ ${downgradeDiff.netPowerDelta} PWR`)),
@@ -385,10 +385,10 @@ test('drawArmoryStatDiffPanel and drawStatStrip render green ▲ +N and red ▼ 
       texts.some(t => t.text.includes('▲ +2%') && t.fillStyle === '#52f598'),
       'Mixed trade-off should render green ▲ +2% CRIT arrow'
     )
-    // Swapping Heart of Solis -> Skyhawk Crest while wearing Solis Crownblade also breaks 2pc Solis (-4 item -4 set = -8 ATK)
+    // Swapping Heart of Solis -> Skyhawk Crest while wearing Solis Crownblade also breaks 2pc Solis (-2 item -4 set = -6 ATK)
     assert.ok(
-      texts.some(t => t.text.includes('▼ -8') && t.fillStyle === '#ff6b7a'),
-      'Mixed trade-off breaking 2pc Solis should render red ▼ -8 ATK arrow'
+      texts.some(t => t.text.includes('▼ -6') && t.fillStyle === '#ff6b7a'),
+      'Mixed trade-off breaking 2pc Solis should render red ▼ -6 ATK arrow'
     )
     assert.ok(
       texts.some(t => t.text.includes(HERO_SPECS.archer.name)),
@@ -400,7 +400,7 @@ test('drawArmoryStatDiffPanel and drawStatStrip render green ▲ +N and red ▼ 
     drawArmoryStatDiffPanel(mobileCanvas.ctx, { x: 6, y: 6, width: 340, height: 78 }, mixedSwapDiff)
     assert.ok(mobileCanvas.ops > 20)
     assert.ok(mobileCanvas.texts.some(t => t.text.includes('▲ +1')))
-    assert.ok(mobileCanvas.texts.some(t => t.text.includes('▼ -8')))
+    assert.ok(mobileCanvas.texts.some(t => t.text.includes('▼ -6')))
   }
 
   // Case D: Already-equipped item renders EQUIPPED badge without throwing

@@ -2,7 +2,7 @@ import { boxNode, column, row, spacerNode } from 'ridgetop/ui'
 import type { CanvasWidgetDrawState, LayoutNode, LayoutRect } from 'ridgetop/ui'
 import { computeEquipmentStatDiff, formatCompactStatDelta } from '../armory-diff.ts'
 import type { EquipmentStatDiff } from '../armory-diff.ts'
-import { EQUIPMENT_BY_ID, HERO_SPECS, MERGE_COPIES_REQUIRED, RARITY_META, RARITY_ORDER } from '../data.ts'
+import { EQUIPMENT_BY_ID, HERO_MERGE_GOLD_COST, HERO_SPECS, MERGE_COPIES_REQUIRED, RARITY_META, RARITY_ORDER } from '../data.ts'
 import { GEAR_SET_SPECS, bulkSalvageCommonDupes, canHeroEquipItem, canMergeHero, computeHeroStats, equipItem, findBestFitUpgrades, findEquipOwner, formatEquipDisplayName, getEffectiveHeroSkill, getEffectiveHeroTitle, getEquipCompatibilityReason, getEquipEffect, getEquipShortLockLabel, getEquipUpgradePreview, getEquipmentByUid, getHeroActiveGearSetIds, getHeroByUid, getHeroEquipFamily, getHeroEquipFamilyMeta, getHeroGearSetProgress, getHeroLineageLabel, getHeroPassive, getHeroSalvageShards, getHeroSubSpecOptions, getHeroTier4SpecOptions, getMergeCandidates, getSquadBondSummary, getUpgradedEquipSalvageYield, maxSquadSize, mergeHero, needsAnyEvolutionChoice, needsSubSpecChoice, needsTier4SpecChoice, previewBulkSalvageCommonDupes, salvageEquipCard, salvageHeroCard, selectHeroSubSpec, selectHeroTier4Spec, toggleEquipLock, toggleHeroLock, toggleSquadMember, unequipItem } from '../simulation.ts'
 import type { EquipUpgradePreview } from '../simulation.ts'
 import type { OwnedEquipCard, OwnedHeroCard } from '../types.ts'
@@ -119,6 +119,7 @@ export function buildCampSquadOrArmoryBody(p: CampSquadOrArmoryParams): CampSqua
         const inSquad = camp.squadUids.includes(selHero.uid)
         const copies = getMergeCandidates(camp, selHero.uid).length
         const need = selHero.stars === 4 ? 0 : MERGE_COPIES_REQUIRED[selHero.stars]
+        const mergeCost = selHero.stars === 4 ? 0 : HERO_MERGE_GOLD_COST[selHero.stars]
         const canMerge = canMergeHero(camp, selHero.uid)
         const weapon = getEquipmentByUid(camp, selHero.weaponUid)
         const armor = getEquipmentByUid(camp, selHero.armorUid)
@@ -136,16 +137,20 @@ export function buildCampSquadOrArmoryBody(p: CampSquadOrArmoryParams): CampSqua
           : selHero.stars === 3 && needsSubSpecChoice(selHero)
             ? 'Pick 3★ Branch'
             : canMerge
-              ? `Ascend (${copies}/${need})`
-              : `Merge (${copies}/${need})`
+              ? `Ascend (${copies}/${need}) · ${mergeCost}g`
+              : copies >= need
+                ? `Need ${mergeCost}g (${copies}/${need})`
+                : `Merge (${copies}/${need}) · ${mergeCost}g`
         const mergeBtnText = narrowActions
           ? (selHero.stars >= 4
               ? 'Max'
               : selHero.stars === 3 && needsSubSpecChoice(selHero)
                 ? '3★ Spec'
                 : canMerge
-                  ? `Ascend ${copies}/${need}`
-                  : `Merge ${copies}/${need}`)
+                  ? `Ascend ${mergeCost}g`
+                  : copies >= need
+                    ? `${mergeCost}g`
+                    : `Merge ${copies}/${need}`)
           : mergeLabel
         const squadLabel = inSquad ? 'Bench' : `Deploy (${camp.squadUids.length}/${maxSquadSize(camp)})`
         const squadBtnText = narrowActions && !inSquad

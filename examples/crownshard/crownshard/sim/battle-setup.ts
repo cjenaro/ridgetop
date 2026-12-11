@@ -12,7 +12,7 @@ import { normalizeHeroLevel } from '../leveling.ts'
 import { computeFootprintWorldCenter, mergeInnateStageMutators } from '../expansion-act2.ts'
 import { CROWNLESS_DEEP_MAX_FLOOR, canAdvanceGauntletRound, formatAbyssFloorLabel, getCrownlessDeepFloorSpec, getGauntletMaxRounds, getSelectedCrownlessDeepFloor, isCrownlessDeepStage } from '../expansion-endgame.ts'
 import { normalizeBattleSpeed } from '../auto-battle.ts'
-import { arcaneSurgeApBonuses, computeScaledEnemyStats, getTierReinforcementArchetypes, normalizeStageMutators, resolveStageChallenge } from '../mutators.ts'
+import { arcaneSurgeApBonuses, computeScaledEnemyStats, getCampaignDifficultyScaling, getTierReinforcementArchetypes, normalizeStageMutators, resolveStageChallenge } from '../mutators.ts'
 import { createInitialStageMechanicState } from '../expansion-act1.ts'
 import { applyEndlessBlessingsToUnit, buildEndlessWaveEnemies, computeEndlessBlessingModifiers, formatEndlessBiomeLabel, isEndlessBossWave, normalizeEndlessBlessings, selectEndlessWaveStage, startEndlessRun } from '../endless-roguelite.ts'
 import { buildWorldEventChapterSpec } from '../world-events.ts'
@@ -807,7 +807,7 @@ export function buildBattleStateInternal(
       tauntTurns: startTaunt,
       hasteTurns: startHaste,
       poisonStacks: 0,
-      cooldowns: [0, 0, 0],
+      cooldowns: [0, 1, 2],
       animState: 'idle',
       animTimer: 0,
       hitFlash: 0,
@@ -821,6 +821,7 @@ export function buildBattleStateInternal(
   }
 
   const waveScale = endlessWave > 0 ? 1 + endlessWave * 0.22 : 1
+  const endlessSpeedBonus = endlessWave > 0 ? Math.min(6, Math.floor(endlessWave / 3)) : 0
   const tierReinforcements = buildTierReinforcementSpawns(
     chapter,
     cells,
@@ -833,20 +834,25 @@ export function buildBattleStateInternal(
   const allEnemySpawns: readonly ChapterSpec['enemies'][number][] = tierReinforcements.length > 0
     ? [...chapter.enemies, ...tierReinforcements]
     : chapter.enemies
-  const campaignDifficultyScale = endlessWave === 0 && chapter.difficulty >= 3
-    ? 1 + (chapter.difficulty - 2) * 0.04
-    : 1
+  const diffScale = endlessWave === 0
+    ? getCampaignDifficultyScaling(chapter.difficulty)
+    : { hpMul: 1, atkMul: 1, defBonus: 0, speedBonus: endlessSpeedBonus }
   for (let i = 0; i < allEnemySpawns.length; i++) {
     const spawn = allEnemySpawns[i]
     const spec = ENEMY_SPECS[spawn.id]
-    const scale = (spawn.levelScale ?? 1) * waveScale * campaignDifficultyScale
+    const spawnScale = (spawn.levelScale ?? 1) * waveScale
+    const rawHp = Math.round(spec.maxHp * spawnScale * diffScale.hpMul)
+    const rawAtk = Math.round(spec.atk * spawnScale * diffScale.atkMul)
+    const rawDef = Math.round(spec.def * (1 + (spawnScale - 1) * 0.5)) + diffScale.defBonus
+    const rawSpeed = spec.speed + diffScale.speedBonus
+    const bossStartShield = spec.isBoss ? Math.max(25, Math.round(rawHp * 0.16)) : 0
     const scaled = computeScaledEnemyStats(
       {
-        maxHp: Math.round(spec.maxHp * scale),
-        atk: Math.round(spec.atk * scale),
-        def: Math.round(spec.def * (1 + (scale - 1) * 0.5)),
-        speed: spec.speed,
-        baseShield: spec.isBoss ? 25 : 0
+        maxHp: rawHp,
+        atk: rawAtk,
+        def: rawDef,
+        speed: rawSpeed,
+        baseShield: bossStartShield
       },
       difficultyTier,
       mutators
@@ -887,7 +893,7 @@ export function buildBattleStateInternal(
       move: spec.move,
       jump: spec.jump,
       range: spec.range,
-      crit: 0.08,
+      crit: spec.isBoss ? 0.12 : 0.08,
       lifesteal: 0,
       moved: false,
       acted: false,
@@ -965,7 +971,7 @@ export function buildBattleStateInternal(
     turnOrder: [],
     armedSkillIndex: null,
     armedTacticUid: null,
-    ap: 2 + apBonus.startApBonus + blessingMods.startApBonus,
+    ap: 1 + apBonus.startApBonus + blessingMods.startApBonus,
     maxAp: 4 + apBonus.maxApBonus + blessingMods.maxApBonus,
     drawPile: deckUids,
     hand: [],

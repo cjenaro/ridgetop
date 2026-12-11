@@ -4,8 +4,8 @@ import type { CampaignState, EquipmentSpec, GameState, OwnedEquipCard, Rarity } 
 
 export const MAX_EQUIP_UPGRADE = 5
 
-/** Multiplicative stat gain per temper level (+16% per level, with guaranteed flat minimums). */
-export const EQUIP_UPGRADE_STAT_STEP = 0.16
+/** Multiplicative stat gain per temper level (+10% per level, with guaranteed flat minimums). */
+export const EQUIP_UPGRADE_STAT_STEP = 0.10
 
 /** Base Gold Reforge cost for each target level (+1 through +5) before rarity scaling. */
 export const EQUIP_REFORGE_BASE_GOLD: readonly [number, number, number, number, number] = [
@@ -128,9 +128,9 @@ export function computeUpgradedEquipStats(
     spec.shieldStart > 0
       ? Math.max(spec.shieldStart + lvl * 2, Math.round(spec.shieldStart * mul))
       : spec.shieldStart
-  const crit = spec.crit > 0 ? Math.round((spec.crit + 0.01 * lvl) * 1000) / 1000 : spec.crit
+  const crit = spec.crit > 0 ? Math.round((spec.crit + 0.005 * lvl) * 1000) / 1000 : spec.crit
   const lifesteal =
-    spec.lifesteal > 0 ? Math.round((spec.lifesteal + 0.02 * lvl) * 1000) / 1000 : spec.lifesteal
+    spec.lifesteal > 0 ? Math.round((spec.lifesteal + 0.01 * lvl) * 1000) / 1000 : spec.lifesteal
 
   return {
     atk,
@@ -164,8 +164,7 @@ export function getEquipUpgradeCosts(
   const rarityFactor = EQUIP_UPGRADE_RARITY_FACTOR[spec.rarity]
   const baseGold = EQUIP_REFORGE_BASE_GOLD[lvl]
   const reforgeGoldCost = roundToNearestFive(baseGold * rarityFactor)
-  const fuseFactor = 0.75 + 0.25 * rarityFactor
-  const fuseGoldCost = roundToNearestFive(20 * nextLevel * fuseFactor)
+  const fuseGoldCost = roundToNearestFive(reforgeGoldCost * 0.55)
   return {
     nextLevel,
     fuseGoldCost,
@@ -188,8 +187,14 @@ export function getUpgradedEquipSalvageYield(
   if (lvl === 0) {
     return { gold: baseGold, dust: baseDust }
   }
-  const bonusGold = Math.round(baseGold * 0.5 * lvl) + lvl * 15
-  const bonusDust = Math.round(baseDust * 0.35 * lvl)
+  // Refund 30% of cumulative duplicate-fuse gold investment (strictly net-negative for BOTH Reforge and Fuse — prevents salvage arbitrage)
+  let totalFuseSpent = 0
+  for (let i = 0; i < lvl; i++) {
+    const stepCost = getEquipUpgradeCosts(spec, i)
+    if (stepCost) totalFuseSpent += stepCost.fuseGoldCost
+  }
+  const bonusGold = Math.max(lvl * 5, Math.round(totalFuseSpent * 0.30))
+  const bonusDust = Math.max(lvl * 2, Math.round(baseDust * 0.15 * lvl))
   return {
     gold: baseGold + bonusGold,
     dust: baseDust + bonusDust

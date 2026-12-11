@@ -2,14 +2,14 @@ import type { HeroClassId, OwnedHeroCard } from './types.ts'
 
 export const MAX_HERO_LEVEL = 20
 
-export const XP_ACTION_DAMAGE = 8
-export const XP_ACTION_KO = 22
-export const XP_ACTION_BOSS_KO = 40
-export const XP_ACTION_SUPPORT = 10
-export const XP_ACTION_REVIVE = 20
-export const XP_VICTORY_BASE = 30
-export const XP_VICTORY_PER_DIFFICULTY = 10
-export const XP_VICTORY_SURVIVAL_BONUS = 15
+export const XP_ACTION_DAMAGE = 6
+export const XP_ACTION_KO = 16
+export const XP_ACTION_BOSS_KO = 32
+export const XP_ACTION_SUPPORT = 8
+export const XP_ACTION_REVIVE = 16
+export const XP_VICTORY_BASE = 24
+export const XP_VICTORY_PER_DIFFICULTY = 8
+export const XP_VICTORY_SURVIVAL_BONUS = 10
 export const XP_MERGE_TRANSFER_RATIO = 0.25
 
 export interface HeroLevelProgress {
@@ -45,14 +45,14 @@ interface HeroGrowthCurve {
 }
 
 const HERO_GROWTH: Record<HeroClassId, HeroGrowthCurve> = {
-  knight: { hpPerLevel: 5.0, atkPerLevel: 1.1, defPerLevel: 0.45, critPerMilestone: 0.015 },
-  archer: { hpPerLevel: 3.5, atkPerLevel: 1.3, defPerLevel: 0.30, critPerMilestone: 0.025 },
-  mage: { hpPerLevel: 3.2, atkPerLevel: 1.4, defPerLevel: 0.28, critPerMilestone: 0.020 },
-  cleric: { hpPerLevel: 4.2, atkPerLevel: 1.15, defPerLevel: 0.38, critPerMilestone: 0.015 },
-  rogue: { hpPerLevel: 3.8, atkPerLevel: 1.4, defPerLevel: 0.30, critPerMilestone: 0.025 },
-  paladin: { hpPerLevel: 5.5, atkPerLevel: 1.2, defPerLevel: 0.50, critPerMilestone: 0.015 },
-  cryomancer: { hpPerLevel: 3.6, atkPerLevel: 1.45, defPerLevel: 0.32, critPerMilestone: 0.020 },
-  champion: { hpPerLevel: 5.5, atkPerLevel: 1.45, defPerLevel: 0.50, critPerMilestone: 0.020 }
+  knight: { hpPerLevel: 4.2, atkPerLevel: 1.0, defPerLevel: 0.38, critPerMilestone: 0.01 },
+  archer: { hpPerLevel: 2.6, atkPerLevel: 1.0, defPerLevel: 0.22, critPerMilestone: 0.01 },
+  mage: { hpPerLevel: 2.8, atkPerLevel: 1.12, defPerLevel: 0.24, critPerMilestone: 0.015 },
+  cleric: { hpPerLevel: 3.6, atkPerLevel: 1.0, defPerLevel: 0.32, critPerMilestone: 0.01 },
+  rogue: { hpPerLevel: 3.2, atkPerLevel: 1.10, defPerLevel: 0.25, critPerMilestone: 0.015 },
+  paladin: { hpPerLevel: 4.5, atkPerLevel: 1.0, defPerLevel: 0.42, critPerMilestone: 0.01 },
+  cryomancer: { hpPerLevel: 3.1, atkPerLevel: 1.15, defPerLevel: 0.28, critPerMilestone: 0.015 },
+  champion: { hpPerLevel: 4.4, atkPerLevel: 1.15, defPerLevel: 0.40, critPerMilestone: 0.015 }
 }
 
 /** Normalize a raw/optional hero level into the valid `[1, MAX_HERO_LEVEL]` integer range. */
@@ -80,7 +80,7 @@ export function xpRequiredForLevel(level: number): number {
   const norm = normalizeHeroLevel(level)
   if (norm >= MAX_HERO_LEVEL) return 0
   const d = norm - 1
-  return 40 + d * 25 + Math.floor(d * d * 4)
+  return 55 + d * 32 + Math.floor(d * d * 5)
 }
 
 /** Total cumulative XP invested in a hero at `(level, xp)` from Level 1 / 0 XP. */

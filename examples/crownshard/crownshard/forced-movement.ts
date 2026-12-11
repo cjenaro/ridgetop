@@ -132,8 +132,19 @@ export function resolveDisplacementPreview(
   const originRow = origin ? origin.row : (actorOrigin ? actorOrigin.row : (actor ? actor.row : target.row))
   const distance = Math.max(0, Math.floor(displacement.distance))
 
-  // Multi-tile 2x2 raid bosses are immovable against forced displacement (knockback, pull, swap)
-  if (getUnitFootprintSize(target) > 1) {
+  // Multi-tile 2x2 and apex bosses are immovable; major act/raid bosses also block position Swaps
+  const isApexImmovableBoss =
+    getUnitFootprintSize(target) > 1 ||
+    target.enemyId === 'ignis_titan' ||
+    target.enemyId === 'unbroken_crown_boss'
+  const isSwapBlockedBoss =
+    displacement.kind === 'swap' &&
+    Boolean(target.isBoss) &&
+    (target.enemyId === 'eclipse_archon' ||
+      target.enemyId === 'lich_vaelen' ||
+      target.enemyId === 'dune_sovereign_boss' ||
+      target.enemyId === 'astral_warden_boss')
+  if (isApexImmovableBoss || isSwapBlockedBoss) {
     return {
       kind: displacement.kind,
       distance,
@@ -253,7 +264,7 @@ export function resolveDisplacementPreview(
 
   let curCol = fromCol
   let curRow = fromRow
-  let remaining = distance
+  let remaining = target.isBoss ? Math.min(1, distance) : distance
   const path: GridCoord[] = []
   let collidedWith: DisplacementCollisionKind = 'none'
   let collidedUnitUid: string | undefined
@@ -441,7 +452,7 @@ export function resolveDisplacementPreview(
     hazardKind,
     hazardDmg,
     iceSlid,
-    causesStun,
+    causesStun: causesStun && !target.isBoss && (target.stunImmuneTurns ?? 0) <= 0,
     causesSlow,
     causesBurn,
     totalBonusDmg,
@@ -538,7 +549,13 @@ function applyImpactDamage(
     unit.shield -= absorbed
     dmg -= absorbed
   }
-  unit.hp = Math.max(0, unit.hp - dmg)
+  const wasBossPhase1 = unit.isBoss && (unit.bossPhase ?? 1) < 2 && unit.hp > Math.floor(unit.maxHp * 0.5)
+  let nextHp = Math.max(0, unit.hp - dmg)
+  if (wasBossPhase1 && nextHp <= 0) {
+    nextHp = Math.max(1, Math.floor(unit.maxHp * 0.35))
+    dmg = Math.max(0, unit.hp - nextHp)
+  }
+  unit.hp = nextHp
   unit.hitFlash = 0.28
   unit.animState = 'hit'
   unit.animTimer = 0.30
@@ -873,7 +890,7 @@ export function applyDisplacement(
     state.vfx.push({ kind: 'burst', style: 'gold', at: [toPos[0], toPos[1] + 0.55, toPos[2]], radius: 0.9 })
 
     if (target.alive) {
-      if (preview.causesStun) {
+      if (preview.causesStun && !target.isBoss && (target.stunImmuneTurns ?? 0) <= 0) {
         target.stunTurns = Math.max(target.stunTurns, 1)
         pushFloat(battle, target.x, target.y + 0.68, target.z, 'STUN!', '#ffe88a')
         appendCombatLog(battle, 'status', formatStatusLog({ targetName: target.name, status: 'stun', phase: 'apply' }))

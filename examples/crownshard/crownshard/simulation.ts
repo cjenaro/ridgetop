@@ -41,7 +41,7 @@ export {
   canEvadeZoneOfControl, computeOpportunityAttackDamage, computeZocPerimeterTiles,
   formatOpportunityWarning, hasZoneOfControl, previewPathOpportunityAttacks
 } from './zoc.ts'
-export { ARCANE_CONDUIT_SPLASH_RATIO, CHAMPION_KO_CT_SURGE, EQUIP_EFFECTS, HERO_PASSIVES, MAX_TACTIC_DECK, MIN_TACTIC_DECK, RECOMMENDED_MIN_TACTIC_DECK, SHIELD_WALL_DEF_BONUS, autoBuildTacticDeck, computeShieldWallDefBonus, computeTacticDeckCurve, getActiveTacticDeckUids, getEquipEffect, getHeroPassive, ignoresSnowMoveCost, toggleTacticInDeck, unitTerrainMoveCost } from './passives.ts'
+export { ARCANE_CONDUIT_SPLASH_RATIO, CHAMPION_KO_CT_SURGE, EQUIP_EFFECTS, HERO_PASSIVES, MAX_TACTIC_COPIES_PER_DECK, MAX_TACTIC_DECK, MIN_TACTIC_DECK, RECOMMENDED_MIN_TACTIC_DECK, SHIELD_WALL_DEF_BONUS, autoBuildTacticDeck, computeShieldWallDefBonus, computeTacticDeckCurve, getActiveTacticDeckUids, getEquipEffect, getHeroPassive, ignoresSnowMoveCost, toggleTacticInDeck, unitTerrainMoveCost } from './passives.ts'
 export type { EquipEffectSpec, HeroPassiveSpec, TacticDeckCurve } from './passives.ts'
 export { GEAR_SET_ORDER, GEAR_SET_SPECS, computeGearSetCombatBonuses, computeGearSetStatBonuses, getEquipSetId, getEquipSetSpec, getGearSetSpec, getHeroActiveGearSetIds, getHeroActiveGearSets, getHeroGearSetProgress, getItemsInGearSet, getLoadoutGearSetProgress, getUnitActiveGearSets, getUnitGearSetProgress } from './gear-sets.ts'
 export type {
@@ -86,7 +86,7 @@ export {
 export type { ActionCameraCueConfig, ActionCameraCueKind, ActionCameraState } from './action-camera.ts'
 export { AUTO_BATTLE_POST_ACT_DELAY, AUTO_BATTLE_THINK_DELAY, DEFAULT_BATTLE_SPEED, chooseBestTurnEndFacing, collectAutoBattleCandidates, findAutoBattleProvokingTaunters, formatBattleSpeedLabel, nextBattleSpeed, normalizeBattleSpeed, planAutoBattleAction, scaleBattleDt } from './auto-battle.ts'
 export type { AutoBattleActionKind, AutoBattleActionPlan } from './auto-battle.ts'
-export { ARCANE_SURGE_EXTRA_CD_TICK, ARCANE_SURGE_MAX_AP_BONUS, ARCANE_SURGE_START_AP_BONUS, BLOOD_MOON_DAMAGE_MUL, BLOOD_MOON_MELEE_DRAIN, FOG_OF_WAR_VISION_RADIUS, IRON_VANGUARD_DEF_BONUS, IRON_VANGUARD_SHIELD_RATIO, STAGE_DIFFICULTY_TIERS, STAGE_MUTATOR_IDS, STAGE_MUTATOR_SPECS, STAGE_TIER_SPECS, VENOM_MIST_POISON_STACKS, arcaneSurgeApBonuses, baseReplayWeightsForDifficulty, computeChallengeRewards, computeIronVanguardShield, computeScaledEnemyStats, cooldownTickStep, getHighestClearedStageTier, getStageMutatorSpec, getStageTierSpec, getTierReinforcementArchetypes, hasMutator, isEnemyShrouded, isStageDifficultyTier, isStageMutatorId, isTileRevealedInFog, isUnitVisibleToPlayer, mutatorDamageMultiplier, mutatorMeleeDrainBonus, normalizeStageDifficultyTier, normalizeStageMutators, recordClearedStageTier, resolveStageChallenge, sanitizeClearedStageTiers, stageTierRank } from './mutators.ts'
+export { ARCANE_SURGE_EXTRA_CD_TICK, ARCANE_SURGE_MAX_AP_BONUS, ARCANE_SURGE_START_AP_BONUS, BLOOD_MOON_DAMAGE_MUL, BLOOD_MOON_MELEE_DRAIN, FOG_OF_WAR_VISION_RADIUS, IRON_VANGUARD_DEF_BONUS, IRON_VANGUARD_SHIELD_RATIO, STAGE_DIFFICULTY_TIERS, STAGE_MUTATOR_IDS, STAGE_MUTATOR_SPECS, STAGE_TIER_SPECS, VENOM_MIST_POISON_STACKS, arcaneSurgeApBonuses, baseReplayWeightsForDifficulty, computeChallengeRewards, computeIronVanguardShield, computeScaledEnemyStats, cooldownTickStep, getCampaignDifficultyScaling, getHighestClearedStageTier, getStageMutatorSpec, getStageTierSpec, getTierReinforcementArchetypes, hasMutator, isEnemyShrouded, isStageDifficultyTier, isStageMutatorId, isTileRevealedInFog, isUnitVisibleToPlayer, mutatorDamageMultiplier, mutatorMeleeDrainBonus, normalizeStageDifficultyTier, normalizeStageMutators, recordClearedStageTier, resolveStageChallenge, sanitizeClearedStageTiers, stageTierRank } from './mutators.ts'
 export type {
   ChallengeRewardSummary, ResolvedStageChallenge, ScaledEnemyStats,
   StageMutatorSpec, StageTierSpec
@@ -158,6 +158,13 @@ export {
   isCellInBounds,
   isChestClaimed,
   effectiveSpeed,
+  DAMAGE_DEF_HALF_POINT,
+  CRIT_DAMAGE_MULTIPLIER,
+  MAX_COMBAT_CRIT_CHANCE,
+  capOffensiveMultiplier,
+  computeMitigatedDamage,
+  computeUnitMaxShield,
+  computeScaledSkillHeal,
   computePoisonDamage,
   computeTurnOrderPreview,
   computeTurnActionCtCost,

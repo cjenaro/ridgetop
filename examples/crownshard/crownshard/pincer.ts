@@ -5,7 +5,7 @@ import { mutatorDamageMultiplier } from './mutators.ts'
 import { cellHeightAt, terrainDefBonus } from './types.ts'
 import type { BattleState, BattleUnit, SkillSpec } from './types.ts'
 
-export const PINCER_DAMAGE_RATIO = 0.5
+export const PINCER_DAMAGE_RATIO = 0.4
 export const PINCER_MIN_DAMAGE = 4
 
 function manhattan(c1: number, r1: number, c2: number, r2: number): number {
@@ -64,6 +64,7 @@ export function findPincerAssisters(
   const assisters: BattleUnit[] = []
   for (const u of battle.units) {
     if (u.team !== attacker.team || u.uid === attacker.uid || !u.alive || u.stunTurns > 0) continue
+    if (u.pincerUsedThisCycle) continue
     if (u.col !== oppCol || u.row !== oppRow) continue
     const assisterHeight = cellHeightAt(battle, u.col, u.row)
     if (Math.abs(assisterHeight - targetHeight) > Math.max(1, u.jump)) continue
@@ -87,7 +88,7 @@ export function computePincerAssistDamage(
   const aLvl = cellHeightAt(battle, assister.col, assister.row)
   const dLvl = cellHeightAt(battle, target.col, target.row)
   dmg *= pincerElevationMultiplier(aLvl, dLvl)
-  if (assister.empowerTurns > 0) dmg *= 1.35
+  if (assister.empowerTurns > 0) dmg *= 1.25
   dmg *= computeEndlessAttackerDamageMultiplier(
     battle.endlessBlessings,
     { team: assister.team ?? 'enemy' },
@@ -140,7 +141,7 @@ export function computePincerAssistDamage(
     if (targetBond.active) bondedTargetDef *= targetBond.defMul
   }
   const effDef = Math.max(0, bondedTargetDef + terrainDef)
-  const basicDmg = Math.max(PINCER_MIN_DAMAGE, Math.round(dmg - effDef * 0.72))
+  const basicDmg = Math.max(PINCER_MIN_DAMAGE, Math.round(dmg * (24 / (24 + effDef))))
   const pincerBondMul = computePincerPairBondMultiplier(
     battle,
     attacker,

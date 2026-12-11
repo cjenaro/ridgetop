@@ -9,8 +9,8 @@ import type {
   AttackArc, BattleState, BattleUnit, CounterAvoidReason, FacingDir, SkillSpec
 } from './types.ts'
 
-/** Counter-attacks deal 70% of the defender's normal frontal basic attack damage. */
-export const COUNTER_DAMAGE_MULTIPLIER = 0.7
+/** Counter-attacks deal 55% of the defender's normal frontal basic attack damage (max 1 per turn cycle). */
+export const COUNTER_DAMAGE_MULTIPLIER = 0.55
 
 /** Minimum damage floor for a melee counter-attack (70% of the 4-damage basic floor, rounded). */
 export const COUNTER_MIN_DAMAGE = 3
@@ -84,8 +84,8 @@ function attackArcBetween(
 }
 
 function arcDamageMultiplier(arc: AttackArc): number {
-  if (arc === 'back') return 1.30
-  if (arc === 'flank') return 1.15
+  if (arc === 'back') return 1.25
+  if (arc === 'flank') return 1.12
   return 1.0
 }
 
@@ -110,7 +110,7 @@ export function isMeleeSkillEligibleForCounter(skill: SkillSpec | null | undefin
 export function canCounterAttack(
   battle: Pick<BattleState, 'cells' | 'cols' | 'rows'> | null | undefined,
   attacker: Pick<BattleUnit, 'team' | 'col' | 'row' | 'alive' | 'range'> | null | undefined,
-  defender: Pick<BattleUnit, 'team' | 'col' | 'row' | 'alive' | 'stunTurns' | 'range'> | null | undefined,
+  defender: (Pick<BattleUnit, 'team' | 'col' | 'row' | 'alive' | 'stunTurns' | 'range'> & { readonly counterUsedThisCycle?: boolean }) | null | undefined,
   attackArc: AttackArc,
   isRangedOrSkill = false,
   opts?: CounterEligibilityOptions
@@ -118,6 +118,7 @@ export function canCounterAttack(
   if (!battle || !attacker || !defender) return false
   if (!attacker.alive || !defender.alive) return false
   if (defender.team === attacker.team) return false
+  if (defender.counterUsedThisCycle) return false
   if (opts?.incomingLethal) return false
   if (defender.stunTurns > 0 || opts?.incomingStun) return false
   if (isRangedOrSkill) return false
@@ -185,7 +186,7 @@ export function computeCounterDamage(
   raw *= arcDamageMultiplier(counterArc)
 
   if (defender.empowerTurns > 0) {
-    raw *= 1.35
+    raw *= 1.25
   }
   raw *= computeEndlessAttackerDamageMultiplier(
     battle.endlessBlessings,
@@ -237,7 +238,7 @@ export function computeCounterDamage(
   }
   const effDef = Math.max(0, bondedAttDef + shieldWallDef + terrainDef + coverBonus)
 
-  const fullBasicDmg = Math.max(4, Math.round(raw - effDef * 0.72))
+  const fullBasicDmg = Math.max(4, Math.round(raw * (24 / (24 + effDef))))
   const counterMul = COUNTER_DAMAGE_MULTIPLIER * (opts?.counterMul ?? 1.0)
   const normalDmg = Math.max(COUNTER_MIN_DAMAGE, Math.round(fullBasicDmg * counterMul))
   const shieldAbsorbed = Math.min(Math.max(0, attShield), normalDmg)

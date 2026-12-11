@@ -321,7 +321,7 @@ test('Single-target melee skill (Radiant Smite) triggers frontal counter-attack 
   assert.ok(expectedCounterDmg > 0)
 
   const shieldGain = HERO_SPECS.paladin.skills[0].shieldAmount
-  const healGain = HERO_SPECS.paladin.skills[0].healAmount
+  const healGain = HERO_SPECS.paladin.skills[0].healAmount + Math.round(paladin.atk * 0.4)
   assert.equal(shieldGain, 8)
   const expectedAbsorbed = Math.min(shieldGain, expectedCounterDmg)
   const expectedHpLoss = Math.max(0, expectedCounterDmg - expectedAbsorbed)

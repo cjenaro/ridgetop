@@ -246,8 +246,8 @@ test('Oakhaven Guild Exchange enforces unlock gating, Guild Patron 20% discount,
   // Buy Hero Shards & Relic Caravan Bundle at discounted rates
   const shardRes = buyOakhavenDeal(restored, 'hero_shard_crate')
   assert.equal(shardRes.ok, true)
-  assert.equal(shardRes.shardsGained, 60)
-  assert.equal(restored.campaign.shards, 60)
+  assert.equal(shardRes.shardsGained, 45)
+  assert.equal(restored.campaign.shards, 45)
 
   const equipCountBefore = restored.campaign.equipment.length
   const relicRes = buyOakhavenDeal(restored, 'relic_caravan_bundle')
@@ -453,10 +453,11 @@ test('Solis Monastery spawns multi-wave reinforcements on rounds 2, 4, and 5, ho
     }
   }
 
-  // Round 6 via endPlayerTurn secures Defend Victory!
+  // Round 6 via endPlayerTurn (completing the squad round) secures Defend Victory!
   rb.phase = 'player'
   const activeAlly = rb.units.find(u => u.alive && u.team === 'ally')!
   rb.activeUnitUid = activeAlly.uid
+  rb.allyTurnsInRound = Math.max(0, rb.units.filter(u => u.alive && u.team === 'ally').length - 1)
   assert.ok(getUnitByUid(rb, rb.activeUnitUid))
   endPlayerTurn(resumedState)
   assert.equal(rb.objective.roundsElapsed, 6)

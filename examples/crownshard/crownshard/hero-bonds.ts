@@ -22,11 +22,11 @@ export const BOND_ATK_MUL = 1.05
 export const BOND_DEF_MUL = 1.05
 export const BOND_CRIT_BONUS = 0.05
 export const BOND_PINCER_MUL = 1.1
-export const BOND_SPARKS_PER_BONUS_BATTLE = 2
+export const BOND_SPARKS_PER_BONUS_BATTLE = 4
 export const MIRACLE_TETHER_RANGE = 3
 export const MIRACLE_TETHER_HP_RATIO = 0.15
 export const MIRACLE_TETHER_SHIELD = 12
-export const UNBROKEN_RESOLVE_CT = 30
+export const UNBROKEN_RESOLVE_CT = 15
 export const BANTER_DURATION_SECONDS = 3.8
 export const BANTER_COOLDOWN_SECONDS = 4.5
 export const MAX_BANTER_TEXT_LENGTH = 56
@@ -44,9 +44,9 @@ export const HERO_BOND_ROLE: Readonly<Record<HeroClassId, BondRole>> = {
 
 export const BOND_RANK_THRESHOLDS: Readonly<Record<HeroBondRank, number>> = {
   0: 0,
-  1: 1,
-  2: 3,
-  3: 6
+  1: 2,
+  2: 5,
+  3: 10
 }
 
 export const BOND_RANK_TITLES: Readonly<Record<HeroBondRank, string>> = {
@@ -497,7 +497,7 @@ export function parseBondPairKey(key: string): readonly [HeroClassId, HeroClassI
 
 /** Map battles fought together to Bond Rank (0, 1, 2, or 3). */
 export function getBondRankFromBattles(battles: number): HeroBondRank {
-  if (!Number.isFinite(battles) || battles < 1) return 0
+  if (!Number.isFinite(battles) || battles < BOND_RANK_THRESHOLDS[1]) return 0
   if (battles >= BOND_RANK_THRESHOLDS[3]) return 3
   if (battles >= BOND_RANK_THRESHOLDS[2]) return 2
   return 1
@@ -1119,8 +1119,8 @@ export function resolveBondedTacticPreview(
     const rank = lookupBattlePairRank(battle, actor.heroId, target.heroId, opts.campaignBonds)
     const dist = manhattanDist(actorCol, actorRow, target.col, target.row)
     if (rank !== 0 && dist <= 3) {
-      const bonusShield = rank >= 3 ? 12 : rank === 2 ? 8 : 6
-      const ctGain = rank >= 3 ? 25 : rank === 2 ? 20 : 0
+      const bonusShield = rank >= 3 ? 10 : rank === 2 ? 7 : 5
+      const ctGain = rank >= 3 ? 15 : rank === 2 ? 10 : 0
       const grantsEmpower = rank >= 2
       const label = rank >= 3 ? 'Radiant Oath' : rank === 2 ? 'Light Surge' : 'Cleansing Grace'
       const badgeText = rank >= 2
@@ -1144,7 +1144,7 @@ export function resolveBondedTacticPreview(
   if (opts.actionKind === 'guard' && (actorRole === 'vanguard' || actorRole === 'striker')) {
     const baseShield = Math.max(8, opts.shieldAmount ?? 12)
     for (const other of battle.units) {
-      if (other.uid === actor.uid || other.team !== 'ally' || !other.alive || other.downed || !other.heroId) continue
+      if (other.uid === actor.uid || other.team !== 'ally' || !other.alive || other.downed || !other.heroId || other.bondFollowUpUsedThisCycle) continue
       const rank = lookupBattlePairRank(battle, actor.heroId, other.heroId, opts.campaignBonds)
       if (rank === 0) continue
       const otherRole = getHeroBondRole(other.heroId)
@@ -1191,7 +1191,7 @@ export function resolveBondedTacticPreview(
     const vAy = actorRow - target.row
 
     for (const other of battle.units) {
-      if (other.uid === actor.uid || other.team !== 'ally' || !other.alive || other.downed || other.stunTurns > 0 || !other.heroId) continue
+      if (other.uid === actor.uid || other.team !== 'ally' || !other.alive || other.downed || other.stunTurns > 0 || !other.heroId || other.bondFollowUpUsedThisCycle) continue
       const rank = lookupBattlePairRank(battle, actor.heroId, other.heroId, opts.campaignBonds)
       if (rank === 0) continue
 
@@ -1210,9 +1210,9 @@ export function resolveBondedTacticPreview(
         const isBehind = (toPartnerX * toTargetX + toPartnerY * toTargetY) <= 0
         const isHighGround = otherHeight > actorHeight
         if (isBehind || isHighGround) {
-          const mul = rank >= 3 ? 0.6 : rank === 2 ? 0.4 : 0.2
-          const bonusDmg = Math.max(rank >= 2 ? 5 : 3, Math.round(other.atk * mul - targetDef * 0.35))
-          const ctGain = rank >= 3 ? 10 : 0
+          const mul = rank >= 3 ? 0.38 : rank === 2 ? 0.28 : 0.18
+          const bonusDmg = Math.max(rank >= 2 ? 5 : 3, Math.round(other.atk * mul * (24 / (24 + targetDef))))
+          const ctGain = rank >= 3 ? 8 : 0
           const appliesStatus = rank >= 3 ? partnerSignatureStatus(other.heroId) : undefined
           const label = rank >= 3 ? 'Unbroken Volley' : rank === 2 ? 'Cover Volley' : 'Phalanx Sight'
           candidates.push(makeBondCombo({
@@ -1237,9 +1237,9 @@ export function resolveBondedTacticPreview(
         const cross = vAx * vPy - vAy * vPx
         if (cross !== 0) {
           if (!target.alive && rank < 3) continue
-          const mul = rank >= 3 ? 0.55 : rank === 2 ? 0.45 : 0
-          const bonusDmg = target.alive && mul > 0 ? Math.max(5, Math.round(other.atk * mul - targetDef * 0.35)) : 0
-          const ctGain = rank >= 3 ? 25 : 0
+          const mul = rank >= 3 ? 0.38 : rank === 2 ? 0.28 : 0
+          const bonusDmg = target.alive && mul > 0 ? Math.max(5, Math.round(other.atk * mul * (24 / (24 + targetDef)))) : 0
+          const ctGain = rank >= 3 ? 15 : 0
           const label = rank >= 3 ? 'Shadow & Sight' : rank === 2 ? 'Crossfire Shot' : 'Flank Spin'
           candidates.push(makeBondCombo({
             id: 'crossfire_flush',
@@ -1259,11 +1259,11 @@ export function resolveBondedTacticPreview(
       // 3c. Anvil & Hammer: Vanguard/Striker attacks -> bonded Vanguard/Striker adjacent to same target follows up
       if (target.alive && (actorRole === 'vanguard' || actorRole === 'striker') && (otherRole === 'vanguard' || otherRole === 'striker') && distToTarget === 1) {
         const isOppositePincer = (other.col === target.col - vAx) && (other.row === target.row - vAy) && manhattanDist(actorCol, actorRow, target.col, target.row) === 1
-        if (!isOppositePincer || rank >= 2) {
-          const mul = rank >= 3 ? 0.55 : rank === 2 ? 0.4 : 0.2
-          const bonusDmg = Math.max(rank >= 2 ? 5 : 3, Math.round(other.atk * mul - targetDef * 0.35))
-          const shieldShred = rank >= 3 ? 12 : rank === 2 ? 8 : 6
-          const ctGain = rank >= 3 ? 10 : 0
+        if (!isOppositePincer) {
+          const mul = rank >= 3 ? 0.38 : rank === 2 ? 0.28 : 0.18
+          const bonusDmg = Math.max(rank >= 2 ? 5 : 3, Math.round(other.atk * mul * (24 / (24 + targetDef))))
+          const shieldShred = rank >= 3 ? 10 : rank === 2 ? 7 : 5
+          const ctGain = rank >= 3 ? 8 : 0
           const label = rank >= 3 ? 'Anvil & Hammer' : rank === 2 ? 'Tag-Team Bash' : 'Shield Press'
           candidates.push(makeBondCombo({
             id: 'anvil_hammer',
@@ -1282,8 +1282,8 @@ export function resolveBondedTacticPreview(
 
       // 3d. Elemental Relay: Ranged/Caster acts -> bonded Ranged/Caster within 3 tiles arcs a Relay Spark
       if (target.alive && actorRole === 'ranged' && otherRole === 'ranged' && distToActor <= 3 && distToTarget <= Math.max(other.range, 4)) {
-        const mul = rank >= 3 ? 0.55 : rank === 2 ? 0.4 : 0.25
-        const bonusDmg = Math.max(4, Math.round(other.atk * mul - targetDef * 0.3))
+        const mul = rank >= 3 ? 0.38 : rank === 2 ? 0.28 : 0.18
+        const bonusDmg = Math.max(4, Math.round(other.atk * mul * (24 / (24 + targetDef))))
         const relayElement = rank >= 2 ? partnerRelayElement(other.heroId) : undefined
         const currentRound = battle.objective?.roundsElapsed ?? 0
         const apRefund = rank >= 3 && battle.bondRelayApUsedRound !== currentRound ? 1 : 0
@@ -1357,7 +1357,7 @@ export function findDualCounterPartner(
   const defRole = getHeroBondRole(defender.heroId)
   if (defRole !== 'vanguard' && defRole !== 'striker') return null
   for (const other of battle.units) {
-    if (other.uid === defender.uid || other.team !== 'ally' || !other.alive || other.downed || other.stunTurns > 0 || !other.heroId) continue
+    if (other.uid === defender.uid || other.team !== 'ally' || !other.alive || other.downed || other.stunTurns > 0 || !other.heroId || other.counterUsedThisCycle) continue
     const otherRole = getHeroBondRole(other.heroId)
     if (otherRole !== 'vanguard' && otherRole !== 'striker') continue
     if (manhattanDist(defender.col, defender.row, other.col, other.row) !== 1) continue

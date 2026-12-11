@@ -204,8 +204,8 @@ export function drawCombatForecast(
     })
   }
   if (fc.isOffensive && !isEmpty) {
-    if (fc.attackArc === 'back') tags.push({ text: 'BACKSTAB +30%', bg: '#5e1a6e', color: '#ffbaff' })
-    else if (fc.attackArc === 'flank') tags.push({ text: 'FLANK +15%', bg: '#6e450a', color: '#ffe078' })
+    if (fc.attackArc === 'back') tags.push({ text: 'BACKSTAB +25%', bg: '#5e1a6e', color: '#ffbaff' })
+    else if (fc.attackArc === 'flank') tags.push({ text: 'FLANK +12%', bg: '#6e450a', color: '#ffe078' })
   }
   if (fc.displacementPreview) {
     const dp = fc.displacementPreview
@@ -271,7 +271,7 @@ export function drawCombatForecast(
       color: fc.terrainDefBonus > 0 ? '#a8e6e2' : '#ffd1a3'
     })
   }
-  if (fc.empowered) tags.push({ text: 'BUFF +35%', bg: '#6e5208', color: COLOR.accentHi })
+  if (fc.empowered) tags.push({ text: 'BUFF +25%', bg: '#6e5208', color: COLOR.accentHi })
   if (fc.weatherNote && fc.isOffensive) {
     const isNerf = (fc.weatherDamageMul ?? 1) < 1
     const isDusk = fc.weatherNote.startsWith('DUSK')

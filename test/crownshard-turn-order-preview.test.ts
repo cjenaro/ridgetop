@@ -120,13 +120,13 @@ test('previewTurnOrderAfterAction has exact parity with endPlayerTurn for wait, 
     startChapterBattle(baseState, chapterIdx)
     advanceToFirstPlayerTurn(baseState)
 
-    // 1. Fresh Wait (moved=false, acted=false -> 60 CT spent, +40 CT saved)
+    // 1. Fresh Wait (moved=false, acted=false -> 75 CT spent, +25 CT saved)
     {
       const s = cloneState(baseState)
       const battle = s.battle!
       const preview = previewTurnOrderAfterAction(battle, 'wait', 8)!
-      assert.equal(preview.ctCost, 60)
-      assert.equal(preview.ctSaved, 40)
+      assert.equal(preview.ctCost, 75)
+      assert.equal(preview.ctSaved, 25)
       endPlayerTurn(s)
       assert.deepEqual(
         preview.projectedOrder,
@@ -135,19 +135,19 @@ test('previewTurnOrderAfterAction has exact parity with endPlayerTurn for wait, 
       )
     }
 
-    // 2. Move only (moved=true, acted=false -> 80 CT spent, +20 CT saved)
+    // 2. Move only (moved=true, acted=false -> 90 CT spent, +10 CT saved)
     {
       const s = cloneState(baseState)
       const battle = s.battle!
       const previewBeforeMove = previewTurnOrderAfterAction(battle, 'move_only', 8)!
-      assert.equal(previewBeforeMove.ctCost, 80)
-      assert.equal(previewBeforeMove.ctSaved, 20)
+      assert.equal(previewBeforeMove.ctCost, 90)
+      assert.equal(previewBeforeMove.ctSaved, 10)
 
       const active = getUnitByUid(battle, battle.activeUnitUid)!
       active.moved = true
       const previewWaitAfterMove = previewTurnOrderAfterAction(battle, 'wait', 8)!
       assert.deepEqual(previewWaitAfterMove.projectedOrder, previewBeforeMove.projectedOrder)
-      assert.equal(previewWaitAfterMove.ctCost, 80)
+      assert.equal(previewWaitAfterMove.ctCost, 90)
 
       endPlayerTurn(s)
       assert.deepEqual(
@@ -157,13 +157,13 @@ test('previewTurnOrderAfterAction has exact parity with endPlayerTurn for wait, 
       )
     }
 
-    // 3. Direct act without moving (moved=false, acted=true -> 80 CT spent, +20 CT saved)
+    // 3. Direct act without moving (moved=false, acted=true -> 90 CT spent, +10 CT saved)
     {
       const s = cloneState(baseState)
       const battle = s.battle!
       const previewAct = previewTurnOrderAfterAction(battle, 'act', 8)!
-      assert.equal(previewAct.ctCost, 80)
-      assert.equal(previewAct.ctSaved, 20)
+      assert.equal(previewAct.ctCost, 90)
+      assert.equal(previewAct.ctSaved, 10)
 
       const active = getUnitByUid(battle, battle.activeUnitUid)!
       active.acted = true
@@ -245,13 +245,13 @@ test('Wait CT bonus visibly shifts the active hero earlier in the projected time
   const moveOnlyPreview = previewTurnOrderAfterAction(battle, 'move_only', 8)!
   const fullPreview = previewTurnOrderAfterAction(battle, 'move_and_act', 8)!
 
-  assert.equal(computeTurnActionCtCost({ moved: false, acted: false }, 'wait'), 60)
-  assert.equal(computeTurnActionCtCost({ moved: false, acted: false }, 'move_only'), 80)
+  assert.equal(computeTurnActionCtCost({ moved: false, acted: false }, 'wait'), 75)
+  assert.equal(computeTurnActionCtCost({ moved: false, acted: false }, 'move_only'), 90)
   assert.equal(computeTurnActionCtCost({ moved: false, acted: false }, 'move_and_act'), 100)
 
   assert.ok(waitPreview.remainingCt > moveOnlyPreview.remainingCt, 'Wait should retain more CT than move-only')
   assert.ok(moveOnlyPreview.remainingCt > fullPreview.remainingCt, 'Move-only should retain more CT than full turn')
-  assert.equal(waitPreview.remainingCt - fullPreview.remainingCt, 40)
+  assert.equal(waitPreview.remainingCt - fullPreview.remainingCt, 25)
 
   assert.ok(waitPreview.projectedIndex >= 0, 'Active hero must appear in projected timeline')
   assert.ok(fullPreview.projectedIndex >= 0, 'Active hero must appear in full-spend timeline')

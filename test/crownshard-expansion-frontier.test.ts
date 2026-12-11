@@ -313,8 +313,11 @@ test('Unbroken Crown triggers Phase 2 Solar Eclipse Awakening at <= 50% HP and p
   assert.ok(boss)
   assert.equal(boss.bossPhase, 1, 'Unbroken Crown must start in Phase 1')
 
-  const hero = getUnitByUid(battle, battle.activeUnitUid)!
+  const hero = battle.units.find(u => u.alive && u.team === 'ally')!
   assert.equal(hero.team, 'ally')
+  battle.phase = 'player'
+  battle.activeUnitUid = hero.uid
+  battle.selectedUnitUid = hero.uid
 
   // Position hero right beside boss, debuff boss, and set boss HP just above 50% so a single hit drops it <= 50%
   const targetHpBefore = Math.floor(boss.maxHp * 0.5) + 4
@@ -420,6 +423,9 @@ test('Dunes Sandstorm Gust, Aether Lightning Conduit, and Expanse Astral Rift fi
   assert.equal(duneEval.strikes.some(s => s.unitUid === shelteredHero.uid), false)
 
   // Advance round via endPlayerTurn to round 2 and verify live simulation damage + Slow!
+  duneBattle.phase = 'player'
+  duneBattle.activeUnitUid = exposedHero.uid
+  duneBattle.allyTurnsInRound = Math.max(0, duneBattle.units.filter(u => u.alive && u.team === 'ally').length - 1)
   duneBattle.objective.roundsElapsed = SANDSTORM_GUST_PERIOD - 1
   endPlayerTurn(duneState)
   assert.equal(exposedHero.hp, exposedHpBefore - SANDSTORM_GUST_DAMAGE)
@@ -448,6 +454,9 @@ test('Dunes Sandstorm Gust, Aether Lightning Conduit, and Expanse Astral Rift fi
   assert.equal(aetherEval.strikes.some(s => s.unitUid === conduitHero.uid), true)
   assert.equal(aetherEval.strikes.some(s => s.unitUid === groundedHero.uid), false)
 
+  aetherBattle.phase = 'player'
+  aetherBattle.activeUnitUid = conduitHero.uid
+  aetherBattle.allyTurnsInRound = Math.max(0, aetherBattle.units.filter(u => u.alive && u.team === 'ally').length - 1)
   aetherBattle.objective.roundsElapsed = LIGHTNING_CONDUIT_PERIOD - 1
   endPlayerTurn(aetherState)
   assert.equal(conduitHero.hp, conduitHpBefore - LIGHTNING_CONDUIT_DAMAGE)
@@ -468,6 +477,9 @@ test('Dunes Sandstorm Gust, Aether Lightning Conduit, and Expanse Astral Rift fi
   assert.equal(expanseEval.kind, 'astral_rift')
   assert.equal(expanseEval.strikes.some(s => s.unitUid === riftHero.uid), true)
 
+  expanseBattle.phase = 'player'
+  expanseBattle.activeUnitUid = riftHero.uid
+  expanseBattle.allyTurnsInRound = Math.max(0, expanseBattle.units.filter(u => u.alive && u.team === 'ally').length - 1)
   expanseBattle.objective.roundsElapsed = ASTRAL_RIFT_PERIOD - 1
   endPlayerTurn(expanseState)
   assert.equal(riftHero.hp, riftHpBefore - ASTRAL_RIFT_DAMAGE)

@@ -225,7 +225,7 @@ test('Offensive Bonded Tactics CT bonus preserves active hero CT overflow instea
 
   refreshHighlights(battle, state.campaign)
   assert.equal(selectTile(state, enemy.col, enemy.row), true)
-  assert.ok(knight.ct >= 118, `Expected knight CT >= 118 (108 + 10), got ${knight.ct}`)
+  assert.ok(knight.ct >= 116, `Expected knight CT >= 116 (108 + 8), got ${knight.ct}`)
 })
 
 test('Auto-Battle self-targeted ally heal with move_and_skill targets destination stand tile, not vacated tile', () => {

@@ -424,7 +424,7 @@ test('Real hero skills (Shield Bash, Piercing Shot, Shadow Strike, Frost Lance) 
   assert.deepEqual(HERO_SPECS.knight.skills[0].displacement, { kind: 'knockback', distance: 1 })
   assert.deepEqual(HERO_SPECS.archer.skills[0].displacement, { kind: 'knockback', distance: 1 })
   assert.deepEqual(HERO_SPECS.rogue.skills[0].displacement, { kind: 'swap', distance: 1 })
-  assert.deepEqual(HERO_SPECS.cryomancer.skills[0].displacement, { kind: 'pull', distance: 2 })
+  assert.deepEqual(HERO_SPECS.cryomancer.skills[0].displacement, { kind: 'pull', distance: 1 })
 
   const battle = startChapterBattle(state, 0)
   flattenBoard(battle)
@@ -503,7 +503,7 @@ test('Real hero skills (Shield Bash, Piercing Shot, Shadow Strike, Frost Lance) 
   assert.equal(rogue.col, 4, 'Rogue must swap onto enemy tile')
   assert.equal(enemy.col, 2, 'Enemy must swap onto Rogue tile')
 
-  // 4. Cryomancer Frost Lance pulls enemy 2 tiles closer
+  // 4. Cryomancer Frost Lance pulls enemy 1 tile closer
   placeUnit(battle, cryo, 1, 3)
   placeUnit(battle, enemy, 5, 3)
   battle.activeUnitUid = cryo.uid
@@ -513,9 +513,9 @@ test('Real hero skills (Shield Bash, Piercing Shot, Shadow Strike, Frost Lance) 
   assert.equal(armSkill(state, 0), true)
   const fcPull = computeCombatForecast(state, 5, 3)!
   assert.equal(fcPull.displacementPreview?.kind, 'pull')
-  assert.equal(fcPull.displacementPreview?.toCol, 3)
+  assert.equal(fcPull.displacementPreview?.toCol, 4)
   assert.equal(selectTile(state, 5, 3), true)
-  assert.equal(enemy.col, 3, 'Frost Lance must pull enemy 2 tiles closer')
+  assert.equal(enemy.col, 4, 'Frost Lance must pull enemy 1 tile closer')
 
   // 5. Gale Gust Tactic Card blasts enemy 2 tiles back into a high terrace drop!
   flattenBoard(battle, 'grass', 0)

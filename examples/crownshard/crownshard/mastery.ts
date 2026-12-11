@@ -28,11 +28,11 @@ import type {
 export const MAX_STAGE_MASTERY_STARS = 3
 
 export const MASTERY_MILESTONES: readonly MasteryMilestoneSpec[] = [
-  { threshold: 15, title: 'Vanguard Commendation', gold: 250, dust: 60, shards: 40 },
-  { threshold: 30, title: 'Silver Banner Cache', gold: 450, dust: 110, shards: 75 },
-  { threshold: 50, title: 'Golden Laurel Vault', gold: 750, dust: 180, shards: 120 },
-  { threshold: 75, title: 'Sovereign War Chest', gold: 1200, dust: 280, shards: 180 },
-  { threshold: 99, title: 'Grandmaster of Solis', gold: 2000, dust: 450, shards: 300 }
+  { threshold: 15, title: 'Vanguard Commendation', gold: 180, dust: 45, shards: 30 },
+  { threshold: 30, title: 'Silver Banner Cache', gold: 340, dust: 85, shards: 55 },
+  { threshold: 50, title: 'Golden Laurel Vault', gold: 560, dust: 135, shards: 90 },
+  { threshold: 75, title: 'Sovereign War Chest', gold: 900, dust: 210, shards: 135 },
+  { threshold: 99, title: 'Grandmaster of Solis', gold: 1500, dust: 340, shards: 225 }
 ]
 
 export interface StageMasteryChestClaimResult {
@@ -142,13 +142,13 @@ export function didFinishWithZeroHeroKos(battle: Pick<BattleState, 'units' | 'he
 
 /** One-time 3-star Mastery Chest reward for a stage, scaled by stage difficulty & kind. */
 export function getStageMasteryChestReward(chapter: ChapterSpec): StageMasteryChestReward {
-  const kindGold = chapter.kind === 'boss' ? 60 : chapter.kind === 'elite' ? 30 : 0
-  const kindDust = chapter.kind === 'boss' ? 15 : chapter.kind === 'elite' ? 8 : 0
-  const kindShards = chapter.kind === 'boss' ? 10 : chapter.kind === 'elite' ? 5 : 0
+  const kindGold = chapter.kind === 'boss' ? 45 : chapter.kind === 'elite' ? 25 : 0
+  const kindDust = chapter.kind === 'boss' ? 12 : chapter.kind === 'elite' ? 6 : 0
+  const kindShards = chapter.kind === 'boss' ? 8 : chapter.kind === 'elite' ? 4 : 0
   return {
-    gold: 80 + chapter.difficulty * 35 + kindGold,
-    dust: 15 + chapter.difficulty * 8 + kindDust,
-    shards: 10 + chapter.difficulty * 5 + kindShards
+    gold: 60 + chapter.difficulty * 25 + kindGold,
+    dust: 12 + chapter.difficulty * 6 + kindDust,
+    shards: 8 + chapter.difficulty * 4 + kindShards
   }
 }
 

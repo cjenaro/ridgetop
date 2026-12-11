@@ -413,6 +413,12 @@ export function serializeBattleState(
       tauntTurns: u.tauntTurns,
       hasteTurns: u.hasteTurns,
       poisonStacks: u.poisonStacks,
+      ...(u.stunImmuneTurns && u.stunImmuneTurns > 0 ? { stunImmuneTurns: Math.floor(u.stunImmuneTurns) } : {}),
+      ...(u.counterUsedThisCycle ? { counterUsedThisCycle: true } : {}),
+      ...(u.pincerUsedThisCycle ? { pincerUsedThisCycle: true } : {}),
+      ...(u.bondFollowUpUsedThisCycle ? { bondFollowUpUsedThisCycle: true } : {}),
+      ...(u.conduitUsedThisTurn ? { conduitUsedThisTurn: true } : {}),
+      ...(u.momentumUsedThisTurn ? { momentumUsedThisTurn: true } : {}),
       cooldowns: [u.cooldowns[0], u.cooldowns[1], u.cooldowns[2]],
       ...(u.crownbladeKoUsed ? { crownbladeKoUsed: true } : {})
     }
@@ -469,6 +475,9 @@ export function serializeBattleState(
     hand: battle.hand.slice(),
     discardPile: battle.discardPile.slice(),
     tacticsPlayed: battle.tacticsPlayed,
+    ...(battle.tacticPlayedThisTurn ? { tacticPlayedThisTurn: true } : {}),
+    ...(battle.allyTurnsInRound && battle.allyTurnsInRound > 0 ? { allyTurnsInRound: Math.floor(battle.allyTurnsInRound) } : {}),
+    ...(battle.pendingChestGold && battle.pendingChestGold > 0 ? { pendingChestGold: Math.floor(battle.pendingChestGold) } : {}),
     enemyDelay: battle.enemyDelay,
     enemyActedThisTurn: enemyMidMoveReset ? false : battle.enemyActedThisTurn,
     battleSpeed: normalizeBattleSpeed(battle.battleSpeed),
@@ -821,6 +830,12 @@ export function validateBattleSnapshot(raw: unknown): BattleSaveSnapshot | null 
       tauntTurns: item.tauntTurns !== undefined ? Math.max(0, Math.floor(item.tauntTurns)) : 0,
       hasteTurns: item.hasteTurns !== undefined ? Math.max(0, Math.floor(item.hasteTurns)) : 0,
       poisonStacks: item.poisonStacks !== undefined ? clamp(Math.floor(item.poisonStacks), 0, MAX_POISON_STACKS) : 0,
+      ...(isFiniteNum(item.stunImmuneTurns) && item.stunImmuneTurns > 0 ? { stunImmuneTurns: Math.floor(item.stunImmuneTurns) } : {}),
+      ...(item.counterUsedThisCycle === true ? { counterUsedThisCycle: true } : {}),
+      ...(item.pincerUsedThisCycle === true ? { pincerUsedThisCycle: true } : {}),
+      ...(item.bondFollowUpUsedThisCycle === true ? { bondFollowUpUsedThisCycle: true } : {}),
+      ...(item.conduitUsedThisTurn === true ? { conduitUsedThisTurn: true } : {}),
+      ...(item.momentumUsedThisTurn === true ? { momentumUsedThisTurn: true } : {}),
       cooldowns: [
         Math.max(0, Math.floor(cd0)),
         Math.max(0, Math.floor(cd1)),
@@ -936,7 +951,10 @@ export function validateBattleSnapshot(raw: unknown): BattleSaveSnapshot | null 
     ...(isFiniteNum(raw.bondRelayApUsedRound) ? { bondRelayApUsedRound: Math.floor(raw.bondRelayApUsedRound) } : {}),
     ...(isRecord(raw.bondSparkPairs) ? { bondSparkPairs: sanitizeHeroBonds(raw.bondSparkPairs) } : {}),
     ...(banterCooldown !== undefined ? { banterCooldown } : {}),
-    ...(nextBanterId !== undefined ? { nextBanterId } : {})
+    ...(nextBanterId !== undefined ? { nextBanterId } : {}),
+    ...(raw.tacticPlayedThisTurn === true ? { tacticPlayedThisTurn: true } : {}),
+    ...(isFiniteNum(raw.allyTurnsInRound) && raw.allyTurnsInRound > 0 ? { allyTurnsInRound: Math.floor(raw.allyTurnsInRound) } : {}),
+    ...(isFiniteNum(raw.pendingChestGold) && raw.pendingChestGold > 0 ? { pendingChestGold: Math.floor(raw.pendingChestGold) } : {})
   }
 }
 
@@ -1029,6 +1047,12 @@ export function restoreBattleState(state: GameState, snapshot: unknown): boolean
       tauntTurns: u.tauntTurns ?? 0,
       hasteTurns: u.hasteTurns ?? 0,
       poisonStacks: u.poisonStacks ?? 0,
+      ...(u.stunImmuneTurns && u.stunImmuneTurns > 0 ? { stunImmuneTurns: u.stunImmuneTurns } : {}),
+      ...(u.counterUsedThisCycle ? { counterUsedThisCycle: true } : {}),
+      ...(u.pincerUsedThisCycle ? { pincerUsedThisCycle: true } : {}),
+      ...(u.bondFollowUpUsedThisCycle ? { bondFollowUpUsedThisCycle: true } : {}),
+      ...(u.conduitUsedThisTurn ? { conduitUsedThisTurn: true } : {}),
+      ...(u.momentumUsedThisTurn ? { momentumUsedThisTurn: true } : {}),
       cooldowns: [u.cooldowns[0], u.cooldowns[1], u.cooldowns[2]],
       animState: 'idle',
       animTimer: 0,
@@ -1136,6 +1160,9 @@ export function restoreBattleState(state: GameState, snapshot: unknown): boolean
     hand,
     discardPile,
     tacticsPlayed: valid.tacticsPlayed,
+    ...(valid.tacticPlayedThisTurn ? { tacticPlayedThisTurn: true } : {}),
+    ...(valid.allyTurnsInRound && valid.allyTurnsInRound > 0 ? { allyTurnsInRound: valid.allyTurnsInRound } : {}),
+    ...(valid.pendingChestGold && valid.pendingChestGold > 0 ? { pendingChestGold: valid.pendingChestGold } : {}),
     moveTiles: [],
     targetTiles: [],
     moveAttackTiles: [],

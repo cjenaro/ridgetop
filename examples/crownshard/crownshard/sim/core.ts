@@ -102,9 +102,48 @@ export function effectiveSpeed(
   return Math.max(3, Math.round(unit.speed * mul))
 }
 
+/** Half-damage armor constant: effDef = 24 yields 50% mitigation (smooth, never breaks at high ATK/DEF). */
+export const DAMAGE_DEF_HALF_POINT = 24
+
+/** Post-mitigation critical hit multiplier (moderated from 1.55x to keep TTK tactical). */
+export const CRIT_DAMAGE_MULTIPLIER = 1.38
+
+/** Hard ceiling for effective critical strike chance in combat. */
+export const MAX_COMBAT_CRIT_CHANCE = 0.75
+
+/** Soft-cap pre-DEF offensive multiplier stacking so buffs/combos reward setup without 10x one-shots. */
+export function capOffensiveMultiplier(rawMul: number): number {
+  if (rawMul <= 1.7) return rawMul
+  return Math.min(2.2, 1.7 + (rawMul - 1.7) * 0.45)
+}
+
+/** Diminishing-returns defense mitigation shared across combat, forecasts, pincers, and counters. */
+export function computeMitigatedDamage(rawPreDefDamage: number, effDef: number, minDamage = 4): number {
+  const safeDef = Math.max(0, effDef)
+  const ratio = DAMAGE_DEF_HALF_POINT / (DAMAGE_DEF_HALF_POINT + safeDef)
+  return Math.max(minDamage, Math.round(rawPreDefDamage * ratio))
+}
+
+/** Maximum stackable shield on a unit (prevents unbounded shield hoarding while allowing Bastion casts). */
+export function computeUnitMaxShield(unit: Pick<BattleUnit, 'maxHp' | 'isBoss'>): number {
+  return Math.max(45, Math.round(unit.maxHp * (unit.isBoss ? 0.85 : 0.75)))
+}
+
+/** Scales skill healing cleanly with caster ATK so Cleric/Paladin heals stay relevant from Act I to Endgame. */
+export function computeScaledSkillHeal(casterAtk: number, baseHeal: number): number {
+  if (baseHeal <= 0) return 0
+  return baseHeal + Math.round(casterAtk * 0.4)
+}
+
 /** True HP damage dealt by Poison at the start of the poisoned unit's turn (pierces Shield). */
-export function computePoisonDamage(unit: Pick<BattleUnit, 'maxHp' | 'poisonStacks'>): number {
+export function computePoisonDamage(
+  unit: Pick<BattleUnit, 'maxHp' | 'poisonStacks'> & { readonly isBoss?: boolean }
+): number {
   if (unit.poisonStacks <= 0) return 0
+  if (unit.isBoss) {
+    const cappedStacks = Math.min(3, unit.poisonStacks)
+    return Math.min(48, Math.max(4, Math.round(unit.maxHp * 0.03 * cappedStacks)))
+  }
   return Math.max(3, Math.round(unit.maxHp * 0.05 * unit.poisonStacks))
 }
 
@@ -179,12 +218,12 @@ export function computeTurnActionCtCost(
 ): number {
   if (actionKind === 'move_and_act') return 100
   if (actionKind === 'wait') {
-    return unit.moved && unit.acted ? 100 : (unit.moved || unit.acted) ? 80 : 60
+    return unit.moved && unit.acted ? 100 : (unit.moved || unit.acted) ? 90 : 75
   }
   if (actionKind === 'move_only') {
-    return unit.acted ? 100 : 80
+    return unit.acted ? 100 : 90
   }
-  return unit.moved ? 100 : 80
+  return unit.moved ? 100 : 90
 }
 
 interface TurnOrderSimUnit {

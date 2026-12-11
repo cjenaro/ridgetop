@@ -13,10 +13,11 @@ import type {
 export const MIN_TACTIC_DECK = 6
 export const MAX_TACTIC_DECK = 12
 export const RECOMMENDED_MIN_TACTIC_DECK = 8
+export const MAX_TACTIC_COPIES_PER_DECK = 2
 
-export const SHIELD_WALL_DEF_BONUS = 3
+export const SHIELD_WALL_DEF_BONUS = 4
 export const ARCANE_CONDUIT_SPLASH_RATIO = 0.20
-export const CHAMPION_KO_CT_SURGE = 25
+export const CHAMPION_KO_CT_SURGE = 15
 
 export interface HeroPassiveSpec {
   readonly id: string
@@ -63,8 +64,8 @@ export const HERO_PASSIVES: Record<HeroClassId, HeroPassiveSpec> = {
     id: 'shield_wall',
     heroId: 'knight',
     name: 'Shield Wall',
-    shortLabel: 'Adj Allies +3 DEF',
-    desc: 'Adjacent living allies gain +3 DEF.',
+    shortLabel: 'Adj Allies +4 DEF',
+    desc: 'Adjacent living allies gain +4 DEF.',
     accentHex: '#69c2ff'
   },
   archer: {
@@ -79,8 +80,8 @@ export const HERO_PASSIVES: Record<HeroClassId, HeroPassiveSpec> = {
     id: 'shadow_step',
     heroId: 'rogue',
     name: 'Shadow Step',
-    shortLabel: '+20% Backstab Crit · Evade ZoC',
-    desc: '+20% Backstab crit chance and slips past enemy Zones of Control.',
+    shortLabel: '+12% Backstab Crit · Evade ZoC',
+    desc: '+12% Backstab crit chance and slips past enemy Zones of Control.',
     accentHex: '#d482ff'
   },
   cleric: {
@@ -95,8 +96,8 @@ export const HERO_PASSIVES: Record<HeroClassId, HeroPassiveSpec> = {
     id: 'glacial_stride',
     heroId: 'cryomancer',
     name: 'Glacial Stride',
-    shortLabel: 'Snow 1 Mov · +20% vs Slow',
-    desc: 'Ignores Snow movement penalty (costs 1) and deals +20% DMG to Slowed foes.',
+    shortLabel: 'Snow 1 Mov · +15% vs Slow',
+    desc: 'Ignores Snow movement penalty (costs 1) and deals +15% DMG to Slowed foes.',
     accentHex: '#7adfff'
   },
   mage: {
@@ -111,16 +112,16 @@ export const HERO_PASSIVES: Record<HeroClassId, HeroPassiveSpec> = {
     id: 'vengeful_aegis',
     heroId: 'paladin',
     name: 'Vengeful Aegis',
-    shortLabel: 'Shield Block: +30% Ctr & +4 SHD',
-    desc: 'Blocking a frontal melee hit with Shield boosts Counter DMG +30% and grants +4 Shield.',
+    shortLabel: 'Shield Block: +20% Ctr & +4 SHD',
+    desc: 'Blocking a frontal melee hit with Shield boosts Counter DMG +20% and grants +4 Shield.',
     accentHex: '#ffd15c'
   },
   champion: {
     id: 'relentless_momentum',
     heroId: 'champion',
     name: 'Relentless Momentum',
-    shortLabel: 'On KO: Empower & +25 CT',
-    desc: 'Securing a KO grants Empower and surges +25 CT.',
+    shortLabel: 'On KO: Empower & +15 CT',
+    desc: 'Securing a KO grants Empower and surges +15 CT (once per turn).',
     accentHex: '#ff7066'
   }
 }
@@ -445,7 +446,7 @@ export function computeAttackerDamageMultiplier(
   if (!attacker) return 1.0
   let mul = 1.0
   if (attacker.heroId === 'cryomancer' && defender.slowTurns > 0) {
-    mul *= 1.20
+    mul *= 1.15
   }
   for (const eff of getUnitEquipEffects(attacker)) {
     if (eff.vsBurnOrStunDamageMul && (defender.burnTurns > 0 || defender.stunTurns > 0)) {
@@ -505,7 +506,7 @@ export function computeBackstabPassiveCritBonus(
   attacker: Partial<Pick<BattleUnit, 'heroId'>> | null | undefined,
   attackArc: AttackArc
 ): number {
-  if (attacker?.heroId === 'rogue' && attackArc === 'back') return 0.20
+  if (attacker?.heroId === 'rogue' && attackArc === 'back') return 0.12
   return 0
 }
 
@@ -571,7 +572,7 @@ export function computePaladinCounterBonus(
   shieldAbsorbed: number
 ): { readonly counterMul: number; readonly shieldGain: number } {
   if (defender?.heroId === 'paladin' && attackArc === 'front' && shieldAbsorbed > 0) {
-    return { counterMul: 1.30, shieldGain: 4 }
+    return { counterMul: 1.20, shieldGain: 4 }
   }
   return { counterMul: 1.0, shieldGain: 0 }
 }
@@ -663,6 +664,15 @@ export function toggleTacticInDeck(state: GameState, tacticUid: string): boolean
   }
 
   if (active.length >= MAX_TACTIC_DECK) return false
+  const targetCard = campaign.tactics.find(t => t.uid === tacticUid)
+  if (targetCard) {
+    let sameCopies = 0
+    for (const uid of active) {
+      const c = campaign.tactics.find(t => t.uid === uid)
+      if (c && c.tacticId === targetCard.tacticId) sameCopies += 1
+    }
+    if (sameCopies >= MAX_TACTIC_COPIES_PER_DECK) return false
+  }
   active.push(tacticUid)
   campaign.activeTacticDeckUids = active
   state.sounds.push({ kind: 'equip' })
