@@ -116,8 +116,12 @@ function joinContinuedLines(source: string): string {
 }
 
 function substituteMacroArgs(body: string, params: readonly string[], args: readonly string[]): string {
-  // Replace whole-word occurrences of parameter names in macro body.
-  return body.replace(/\b[A-Za-z_][A-Za-z0-9_]*\b/g, ident => {
+  // Replace whole-word occurrences of parameter names in macro body,
+  // skipping member/swizzle accesses preceded by `.` (e.g. `uv.x`).
+  return body.replace(/\b[A-Za-z_][A-Za-z0-9_]*\b/g, (ident, offset: number, src: string) => {
+    let prev = offset - 1
+    while (prev >= 0 && (src[prev] === ' ' || src[prev] === '\t')) prev--
+    if (prev >= 0 && src[prev] === '.') return ident
     const idx = params.indexOf(ident)
     return idx >= 0 ? `(${args[idx] ?? ''})` : ident
   })
@@ -136,7 +140,11 @@ function expandMacrosInLine(line: string, macros: ReadonlyMap<string, MacroDef>,
       i++
       while (i < n && /[A-Za-z0-9_]/.test(line[i])) i++
       const ident = line.slice(start, i)
-      const macro = macros.get(ident)
+      const isPartOfNumber = start > 0 && /[0-9]/.test(line[start - 1])
+      let prev = start - 1
+      while (prev >= 0 && (line[prev] === ' ' || line[prev] === '\t')) prev--
+      const isMemberAccess = prev >= 0 && line[prev] === '.'
+      const macro = (isPartOfNumber || isMemberAccess) ? undefined : macros.get(ident)
       if (!macro) {
         out += ident
         continue
@@ -188,18 +196,224 @@ function expandMacrosInLine(line: string, macros: ReadonlyMap<string, MacroDef>,
   return changed ? expandMacrosInLine(out, macros, depth + 1) : out
 }
 
+interface PpToken {
+  readonly kind: 'num' | 'ident' | 'op' | 'eof'
+  readonly value: string
+}
+
+function tokenizePpExpr(expr: string): PpToken[] {
+  const tokens: PpToken[] = []
+  let i = 0
+  const n = expr.length
+  while (i < n) {
+    const ch = expr[i]
+    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') { i++; continue }
+    if (ch >= '0' && ch <= '9') {
+      const start = i
+      if (ch === '0' && i + 1 < n && (expr[i + 1] === 'x' || expr[i + 1] === 'X')) {
+        i += 2
+        while (i < n && /[0-9a-fA-F]/.test(expr[i])) i++
+      } else {
+        while (i < n && /[0-9]/.test(expr[i])) i++
+        if (i < n && expr[i] === '.') {
+          i++
+          while (i < n && /[0-9]/.test(expr[i])) i++
+        }
+      }
+      while (i < n && /[uUlLfF]/.test(expr[i])) i++
+      tokens.push({ kind: 'num', value: expr.slice(start, i) })
+      continue
+    }
+    if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || ch === '_') {
+      const start = i
+      i++
+      while (i < n && /[A-Za-z0-9_]/.test(expr[i])) i++
+      tokens.push({ kind: 'ident', value: expr.slice(start, i) })
+      continue
+    }
+    const two = expr.slice(i, i + 2)
+    if (two === '&&' || two === '||' || two === '==' || two === '!=' || two === '<=' || two === '>=' || two === '<<' || two === '>>') {
+      tokens.push({ kind: 'op', value: two })
+      i += 2
+      continue
+    }
+    tokens.push({ kind: 'op', value: ch })
+    i++
+  }
+  tokens.push({ kind: 'eof', value: '' })
+  return tokens
+}
+
+function resolveDefinedOps(expr: string, macros: ReadonlyMap<string, MacroDef>): string {
+  return expr.replace(
+    /\bdefined\s*(?:\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)|([A-Za-z_][A-Za-z0-9_]*))/g,
+    (_m, a: string | undefined, b: string | undefined) => (macros.has(a ?? b ?? '') ? '1' : '0')
+  )
+}
+
 function evaluateIfCondition(expr: string, macros: ReadonlyMap<string, MacroDef>): boolean {
-  const expanded = expandMacrosInLine(expr, macros).trim()
-  if (expanded === '0' || expanded === 'false' || expanded === '') return false
-  if (expanded === '1' || expanded === 'true') return true
-  const definedMatch = /^defined\s*\(?\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)?$/.exec(expanded)
-  if (definedMatch) return macros.has(definedMatch[1])
-  const notDefinedMatch = /^!\s*defined\s*\(?\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)?$/.exec(expanded)
-  if (notDefinedMatch) return !macros.has(notDefinedMatch[1])
-  const num = Number(expanded)
-  if (Number.isFinite(num)) return num !== 0
-  // In GLSL/C preprocessors, undefined identifiers evaluate to 0 (false).
-  return false
+  const withDefined = resolveDefinedOps(expr, macros)
+  const expanded = resolveDefinedOps(expandMacrosInLine(withDefined, macros), macros).trim()
+  if (expanded === '') return false
+
+  const tokens = tokenizePpExpr(expanded)
+  let pos = 0
+  const peek = () => tokens[pos]
+  const next = () => tokens[pos++]
+  const match = (v: string) => {
+    if (peek().value === v) { pos++; return true }
+    return false
+  }
+
+  function parseTernary(): number {
+    const cond = parseLogicalOr()
+    if (match('?')) {
+      const thenVal = parseTernary()
+      match(':')
+      const elseVal = parseTernary()
+      return cond !== 0 ? thenVal : elseVal
+    }
+    return cond
+  }
+
+  function parseLogicalOr(): number {
+    let left = parseLogicalAnd()
+    while (match('||')) {
+      const right = parseLogicalAnd()
+      left = (left !== 0 || right !== 0) ? 1 : 0
+    }
+    return left
+  }
+
+  function parseLogicalAnd(): number {
+    let left = parseBitOr()
+    while (match('&&')) {
+      const right = parseBitOr()
+      left = (left !== 0 && right !== 0) ? 1 : 0
+    }
+    return left
+  }
+
+  function parseBitOr(): number {
+    let left = parseBitXor()
+    while (match('|')) {
+      left = left | parseBitXor()
+    }
+    return left
+  }
+
+  function parseBitXor(): number {
+    let left = parseBitAnd()
+    while (match('^')) {
+      left = left ^ parseBitAnd()
+    }
+    return left
+  }
+
+  function parseBitAnd(): number {
+    let left = parseEquality()
+    while (match('&')) {
+      left = left & parseEquality()
+    }
+    return left
+  }
+
+  function parseEquality(): number {
+    let left = parseRelational()
+    while (peek().value === '==' || peek().value === '!=') {
+      const op = next().value
+      const right = parseRelational()
+      left = op === '==' ? (left === right ? 1 : 0) : (left !== right ? 1 : 0)
+    }
+    return left
+  }
+
+  function parseRelational(): number {
+    let left = parseShift()
+    while (peek().value === '<' || peek().value === '<=' || peek().value === '>' || peek().value === '>=') {
+      const op = next().value
+      const right = parseShift()
+      if (op === '<') left = left < right ? 1 : 0
+      else if (op === '<=') left = left <= right ? 1 : 0
+      else if (op === '>') left = left > right ? 1 : 0
+      else left = left >= right ? 1 : 0
+    }
+    return left
+  }
+
+  function parseShift(): number {
+    let left = parseAdditive()
+    while (peek().value === '<<' || peek().value === '>>') {
+      const op = next().value
+      const right = parseAdditive()
+      left = op === '<<' ? (left << right) : (left >> right)
+    }
+    return left
+  }
+
+  function parseAdditive(): number {
+    let left = parseMultiplicative()
+    while (peek().value === '+' || peek().value === '-') {
+      const op = next().value
+      const right = parseMultiplicative()
+      left = op === '+' ? left + right : left - right
+    }
+    return left
+  }
+
+  function parseMultiplicative(): number {
+    let left = parseUnary()
+    while (peek().value === '*' || peek().value === '/' || peek().value === '%') {
+      const op = next().value
+      const right = parseUnary()
+      if (op === '*') left = left * right
+      else if (op === '/') left = right === 0 ? 0 : Math.trunc(left / right)
+      else left = right === 0 ? 0 : left % right
+    }
+    return left
+  }
+
+  function parseUnary(): number {
+    const v = peek().value
+    if (v === '+') { next(); return +parseUnary() }
+    if (v === '-') { next(); return -parseUnary() }
+    if (v === '!') { next(); return parseUnary() === 0 ? 1 : 0 }
+    if (v === '~') { next(); return ~parseUnary() }
+    return parsePrimary()
+  }
+
+  function parsePrimary(): number {
+    const tok = peek()
+    if (tok.value === '(') {
+      next()
+      const val = parseTernary()
+      match(')')
+      return val
+    }
+    if (tok.kind === 'num') {
+      next()
+      const isHex = /^0[xX]/.test(tok.value)
+      const cleaned = isHex ? tok.value.replace(/[uUlL]+$/, '') : tok.value.replace(/[uUlLfF]+$/, '')
+      const n = isHex
+        ? Number.parseInt(cleaned, 16)
+        : /^0[0-7]+$/.test(cleaned)
+          ? Number.parseInt(cleaned, 8)
+          : Number(cleaned)
+      return Number.isFinite(n) ? n : 0
+    }
+    if (tok.kind === 'ident') {
+      next()
+      if (tok.value === 'true') return 1
+      if (tok.value === 'false') return 0
+      // In GLSL/C preprocessors, undefined identifiers evaluate to 0 (false).
+      return 0
+    }
+    if (tok.kind !== 'eof') next()
+    return 0
+  }
+
+  const val = parseTernary()
+  return Number.isFinite(val) && val !== 0
 }
 
 /**
@@ -242,17 +456,17 @@ export function composeGlslSources(sources: string | readonly string[]): string 
         output.push('')
         continue
       }
-      if (/^if\s+/.test(dir)) {
+      if (/^if(?:\s+|(?=[(!~+-]))/.test(dir)) {
         const parentActive = isActive()
-        const active = parentActive && evaluateIfCondition(dir.replace(/^if\s+/, ''), macros)
+        const active = parentActive && evaluateIfCondition(dir.slice(2), macros)
         condStack.push({ active, parentActive, seenTrue: active })
         output.push('')
         continue
       }
-      if (/^elif\s+/.test(dir)) {
+      if (/^elif(?:\s+|(?=[(!~+-]))/.test(dir)) {
         const top = condStack[condStack.length - 1]
         if (top) {
-          const active = top.parentActive && !top.seenTrue && evaluateIfCondition(dir.replace(/^elif\s+/, ''), macros)
+          const active = top.parentActive && !top.seenTrue && evaluateIfCondition(dir.slice(4), macros)
           top.active = active
           if (active) top.seenTrue = true
         }
@@ -1328,7 +1542,8 @@ function wgslNumber(raw: string, isFloat: boolean, isUint: boolean): string {
 }
 
 const WGSL_RESERVED_WORDS = new Set([
-  'ref', 'type', 'fn', 'let', 'var', 'loop', 'override', 'ptr', 'alias', 'target', 'self', 'fn', 'continuing', 'fallthrough'
+  'ref', 'type', 'fn', 'let', 'var', 'loop', 'override', 'ptr', 'alias', 'target', 'self',
+  'continuing', 'fallthrough', 'match', 'in', 'out', 'diagnostic', 'enable', 'requires', 'const_assert'
 ])
 
 function wgslIdent(name: string): string {
@@ -1364,6 +1579,7 @@ class WgslEmitter {
   private readonly ptrVars = new Set<string>()
   private readonly globalTypes = new Map<string, string>()
   private readonly scopeTypes: Map<string, string>[] = []
+  private readonly preStmtsStack: string[][] = []
   private inMain = false
   private tempCounter = 0
   private needsModF = false
@@ -1551,7 +1767,7 @@ class WgslEmitter {
     ]
     for (const u of this.reflection.customUniforms) {
       if (u.type === 'sampler2D') continue
-      header.push(`  ${u.name}: vec4f,`)
+      header.push(`  ${wgslIdent(u.name)}: vec4f,`)
     }
     header.push('}')
     header.push('@group(0) @binding(0) var<uniform> rt_u: RtUniforms;')
@@ -1649,6 +1865,39 @@ class WgslEmitter {
     return lines.join('\n')
   }
 
+  private capturePreStmts<T>(fn: () => T): { value: T; pre: string[] } {
+    const bucket: string[] = []
+    this.preStmtsStack.push(bucket)
+    try {
+      const value = fn()
+      return { value, pre: bucket }
+    } finally {
+      this.preStmtsStack.pop()
+    }
+  }
+
+  private addPreStmt(line: string): void {
+    const top = this.preStmtsStack[this.preStmtsStack.length - 1]
+    if (top) top.push(line)
+  }
+
+  private incDecStmt(target: string, op: string, ty: string | undefined): string {
+    const assignOp = op === '++' ? '+=' : '-='
+    if (ty === 'f32') return `${target} ${assignOp} 1.0`
+    if (ty === 'u32') return `${target} ${assignOp} 1u`
+    if (isWgslFloatVec(ty)) return `${target} ${assignOp} ${ty}(1.0)`
+    if (ty === 'vec2i' || ty === 'vec3i' || ty === 'vec4i') return `${target} ${assignOp} ${ty}(1)`
+    if (ty === 'vec2u' || ty === 'vec3u' || ty === 'vec4u') return `${target} ${assignOp} ${ty}(1u)`
+    return `${target} ${assignOp} 1`
+  }
+
+  private flattenCommaExpr(expr: GlslExpr): GlslExpr[] {
+    if (expr.kind === 'binary' && expr.op === ',') {
+      return [...this.flattenCommaExpr(expr.left), ...this.flattenCommaExpr(expr.right)]
+    }
+    return [expr]
+  }
+
   private emitStmt(stmt: GlslStmt, indent: string): string {
     switch (stmt.kind) {
       case 'empty':
@@ -1663,59 +1912,172 @@ class WgslEmitter {
         const lines: string[] = []
         const baseTy = wgslType(stmt.typeName)
         for (const d of stmt.declarators) {
+          const { value: arrExpr, pre: arrPre } = this.capturePreStmts(() => d.arraySize ? this.emitExpr(d.arraySize) : '')
+          const { value: initExpr, pre: initPre } = this.capturePreStmts(() => d.init ? this.emitExpr(d.init) : '')
           this.declareLocal(d.name, baseTy)
-          const ty = d.arraySize ? `array<${baseTy}, ${this.emitExpr(d.arraySize)}>` : baseTy
+          for (const p of arrPre) lines.push(`${indent}${p}`)
+          for (const p of initPre) lines.push(`${indent}${p}`)
+          const ty = d.arraySize ? `array<${baseTy}, ${arrExpr}>` : baseTy
           const kw = stmt.isConst && d.init ? 'let' : 'var'
-          const init = d.init ? ` = ${this.emitExpr(d.init)}` : ''
+          const init = d.init ? ` = ${initExpr}` : ''
           lines.push(`${indent}${kw} ${wgslIdent(d.name)}: ${ty}${init};`)
         }
         return lines.join('\n')
       }
       case 'if': {
+        const { value: condStr, pre } = this.capturePreStmts(() => this.emitExpr(stmt.cond))
         const thenStr = stmt.thenBranch.kind === 'block'
           ? this.emitStmt(stmt.thenBranch, indent)
           : `${indent}{\n${this.emitStmt(stmt.thenBranch, indent + '  ')}\n${indent}}`
-        let res = `${indent}if (${this.emitExpr(stmt.cond)}) ${thenStr.trimStart()}`
+        let res = `${indent}if (${condStr}) ${thenStr.trimStart()}`
         if (stmt.elseBranch) {
-          const elseStr = stmt.elseBranch.kind === 'block' || stmt.elseBranch.kind === 'if'
-            ? this.emitStmt(stmt.elseBranch, indent)
-            : `${indent}{\n${this.emitStmt(stmt.elseBranch, indent + '  ')}\n${indent}}`
-          res += ` else ${elseStr.trimStart()}`
+          if (stmt.elseBranch.kind === 'block') {
+            const elseStr = this.emitStmt(stmt.elseBranch, indent)
+            res += ` else ${elseStr.trimStart()}`
+          } else if (stmt.elseBranch.kind === 'if') {
+            const elseStr = this.emitStmt(stmt.elseBranch, indent)
+            if (elseStr.trimStart().startsWith('if (')) {
+              res += ` else ${elseStr.trimStart()}`
+            } else {
+              const indented = elseStr.split('\n').map(l => '  ' + l).join('\n')
+              res += ` else {\n${indented}\n${indent}}`
+            }
+          } else {
+            res += ` else {\n${this.emitStmt(stmt.elseBranch, indent + '  ')}\n${indent}}`
+          }
+        }
+        if (pre.length > 0) {
+          return [...pre.map(p => `${indent}${p}`), res].join('\n')
         }
         return res
       }
       case 'for': {
         this.pushScope()
+        const hoistedInitLines: string[] = []
         let initStr = ''
         if (stmt.init) {
           if (stmt.init.kind === 'var') {
-            initStr = this.emitStmt(stmt.init, '').replace(/;\s*$/, '')
+            if (stmt.init.declarators.length > 1) {
+              hoistedInitLines.push(...this.emitStmt(stmt.init, '').split('\n').filter(Boolean))
+            } else {
+              const d = stmt.init.declarators[0]
+              const baseTy = wgslType(stmt.init.typeName)
+              const { value: arrExpr, pre: arrPre } = this.capturePreStmts(() => d.arraySize ? this.emitExpr(d.arraySize) : '')
+              const { value: initExpr, pre: initPre } = this.capturePreStmts(() => d.init ? this.emitExpr(d.init) : '')
+              this.declareLocal(d.name, baseTy)
+              const ty = d.arraySize ? `array<${baseTy}, ${arrExpr}>` : baseTy
+              const kw = stmt.init.isConst && d.init ? 'let' : 'var'
+              const declLine = `${kw} ${wgslIdent(d.name)}: ${ty}${d.init ? ` = ${initExpr}` : ''}`
+              const allPre = [...arrPre, ...initPre]
+              if (allPre.length > 0) {
+                hoistedInitLines.push(...allPre, `${declLine};`)
+              } else {
+                initStr = declLine
+              }
+            }
+          } else if (stmt.init.kind === 'binary' && stmt.init.op === ',') {
+            for (const part of this.flattenCommaExpr(stmt.init)) {
+              const { value, pre } = this.capturePreStmts(() => this.emitExprStmt(part))
+              hoistedInitLines.push(...pre, `${value};`)
+            }
           } else {
-            initStr = this.emitExpr(stmt.init)
+            const initExpr = stmt.init
+            const { value, pre } = this.capturePreStmts(() => this.emitExprStmt(initExpr))
+            if (pre.length > 0) {
+              hoistedInitLines.push(...pre, `${value};`)
+            } else {
+              initStr = value
+            }
           }
         }
-        const condStr = stmt.cond ? this.emitExpr(stmt.cond) : ''
-        const stepStr = stmt.step ? this.emitForStep(stmt.step) : ''
-        const bodyStr = stmt.body.kind === 'block'
-          ? this.emitStmt(stmt.body, indent)
-          : `${indent}{\n${this.emitStmt(stmt.body, indent + '  ')}\n${indent}}`
+
+        const { value: condStr, pre: condPre } = this.capturePreStmts(() => stmt.cond ? this.emitExpr(stmt.cond) : '')
+        const stepParts = stmt.step ? this.flattenCommaExpr(stmt.step) : []
+        const multiStep = stepParts.length > 1
+        let stepStr = ''
+        const stepStmts: string[] = []
+        if (multiStep) {
+          for (const part of stepParts) {
+            const { value, pre } = this.capturePreStmts(() => this.emitForStep(part))
+            stepStmts.push(...pre, `${value};`)
+          }
+        } else if (stmt.step) {
+          const stepExpr = stmt.step
+          const { value, pre } = this.capturePreStmts(() => this.emitForStep(stepExpr))
+          if (pre.length > 0) {
+            stepStmts.push(...pre, `${value};`)
+          } else {
+            stepStr = value
+          }
+        }
+
+        if (stepStmts.length > 0 && initStr) {
+          hoistedInitLines.push(`${initStr};`)
+          initStr = ''
+        }
+        const loopIndent = hoistedInitLines.length > 0 ? indent + '  ' : indent
+
+        let loopCode: string
+        if (stepStmts.length > 0) {
+          // Use WGSL `loop { ... continuing { ... } }` when step requires multiple statements
+          const innerBody = stmt.body.kind === 'block'
+            ? stmt.body.stmts.map(s => this.emitStmt(s, loopIndent + '  ')).filter(Boolean)
+            : [this.emitStmt(stmt.body, loopIndent + '  ')].filter(Boolean)
+          const condLines = stmt.cond
+            ? [...condPre.map(p => `${loopIndent}  ${p}`), `${loopIndent}  if (!(${condStr})) { break; }`]
+            : []
+          const contLines = stepStmts.map(s => `${loopIndent}    ${s}`)
+          loopCode = `${loopIndent}loop {\n${[...condLines, ...innerBody].join('\n')}\n${loopIndent}  continuing {\n${contLines.join('\n')}\n${loopIndent}  }\n${loopIndent}}`
+        } else if (condPre.length > 0) {
+          const innerBody = stmt.body.kind === 'block'
+            ? stmt.body.stmts.map(s => this.emitStmt(s, loopIndent + '  ')).filter(Boolean)
+            : [this.emitStmt(stmt.body, loopIndent + '  ')].filter(Boolean)
+          const condLines = [...condPre.map(p => `${loopIndent}  ${p}`), `${loopIndent}  if (!(${condStr})) { break; }`]
+          loopCode = `${loopIndent}for (${initStr}; ; ${stepStr}) {\n${[...condLines, ...innerBody].join('\n')}\n${loopIndent}}`
+        } else {
+          const bodyStr = stmt.body.kind === 'block'
+            ? this.emitStmt(stmt.body, loopIndent)
+            : `${loopIndent}{\n${this.emitStmt(stmt.body, loopIndent + '  ')}\n${loopIndent}}`
+          loopCode = `${loopIndent}for (${initStr}; ${condStr}; ${stepStr}) ${bodyStr.trimStart()}`
+        }
+
         this.popScope()
-        return `${indent}for (${initStr}; ${condStr}; ${stepStr}) ${bodyStr.trimStart()}`
+        if (hoistedInitLines.length > 0) {
+          const hoisted = hoistedInitLines.map(l => `${loopIndent}${l}`).join('\n')
+          return `${indent}{\n${hoisted}\n${loopCode}\n${indent}}`
+        }
+        return loopCode
       }
       case 'while': {
+        const { value: condStr, pre } = this.capturePreStmts(() => this.emitExpr(stmt.cond))
+        if (pre.length > 0) {
+          let inner: string[]
+          if (stmt.body.kind === 'block') {
+            this.pushScope()
+            inner = stmt.body.stmts.map(s => this.emitStmt(s, indent + '  ')).filter(Boolean)
+            this.popScope()
+          } else {
+            inner = [this.emitStmt(stmt.body, indent + '  ')].filter(Boolean)
+          }
+          const condLines = [...pre.map(p => `${indent}  ${p}`), `${indent}  if (!(${condStr})) { break; }`]
+          return `${indent}loop {\n${[...condLines, ...inner].join('\n')}\n${indent}}`
+        }
         const bodyStr = stmt.body.kind === 'block'
           ? this.emitStmt(stmt.body, indent)
           : `${indent}{\n${this.emitStmt(stmt.body, indent + '  ')}\n${indent}}`
-        return `${indent}while (${this.emitExpr(stmt.cond)}) ${bodyStr.trimStart()}`
+        return `${indent}while (${condStr}) ${bodyStr.trimStart()}`
       }
       case 'doWhile': {
         const inner = stmt.body.kind === 'block'
           ? stmt.body.stmts.map(s => this.emitStmt(s, indent + '  ')).join('\n')
           : this.emitStmt(stmt.body, indent + '  ')
-        return `${indent}loop {\n${inner}\n${indent}  if (!(${this.emitExpr(stmt.cond)})) { break; }\n${indent}}`
+        const { value: condStr, pre } = this.capturePreStmts(() => this.emitExpr(stmt.cond))
+        const preLines = pre.length > 0 ? pre.map(p => `${indent}  ${p}`).join('\n') + '\n' : ''
+        return `${indent}loop {\n${inner}\n${preLines}${indent}  if (!(${condStr})) { break; }\n${indent}}`
       }
       case 'switch': {
-        const lines = [`${indent}switch (${this.emitExpr(stmt.expr)}) {`]
+        const { value: switchExpr, pre } = this.capturePreStmts(() => this.emitExpr(stmt.expr))
+        const lines = [...pre.map(p => `${indent}${p}`), `${indent}switch (${switchExpr}) {`]
         let hasDefault = false
         for (const c of stmt.cases) {
           if (!c.test) hasDefault = true
@@ -1732,7 +2094,13 @@ class WgslEmitter {
         return lines.join('\n')
       }
       case 'return':
-        if (stmt.expr) return `${indent}return ${this.emitExpr(stmt.expr)};`
+        if (stmt.expr) {
+          const retExpr = stmt.expr
+          const { value, pre } = this.capturePreStmts(() => this.emitExpr(retExpr))
+          const lines = pre.map(p => `${indent}${p}`)
+          lines.push(`${indent}return ${value};`)
+          return lines.join('\n')
+        }
         return this.inMain
           ? `${indent}return ${wgslIdent(this.reflection.outputVar)};`
           : `${indent}return;`
@@ -1747,20 +2115,24 @@ class WgslEmitter {
         if (stmt.expr.kind === 'assign' && stmt.expr.left.kind === 'member' && isSwizzle(stmt.expr.left.property)) {
           const leftObjTy = this.inferType(stmt.expr.left.object)
           if (!(leftObjTy && this.structFields.has(leftObjTy))) {
-            const obj = this.emitExpr(stmt.expr.left.object)
+            const leftObj = stmt.expr.left.object
+            const rhsNode = stmt.expr.right
+            const { value: obj, pre: objPre } = this.capturePreStmts(() => this.emitExpr(leftObj))
             const swiz = mapWgslSwizzle(stmt.expr.left.property)
-            const rhsTy = this.inferType(stmt.expr.right)
+            const rhsTy = this.inferType(rhsNode)
+            const { value: rhsExpr, pre: rhsPre } = this.capturePreStmts(() => this.emitExpr(rhsNode))
             const tmp = `rt_sw_${++this.tempCounter}`
             const comps = ['x', 'y', 'z', 'w']
+            const preLines = [...objPre, ...rhsPre].map(p => `${indent}${p}`)
             if (stmt.expr.op === '*=' && rhsTy?.startsWith('mat')) {
-              const outLines = [`${indent}let ${tmp} = (${obj}.${swiz} * ${this.emitExpr(stmt.expr.right)});`]
+              const outLines = [...preLines, `${indent}let ${tmp} = (${obj}.${swiz} * ${rhsExpr});`]
               for (let i = 0; i < swiz.length; i++) {
                 outLines.push(`${indent}${obj}.${swiz[i]} = ${tmp}.${comps[i]};`)
               }
               return outLines.join('\n')
             }
             const rhsScalar = rhsTy === 'f32' || rhsTy === 'i32' || rhsTy === 'u32' || stmt.expr.right.kind === 'number'
-            const outLines = [`${indent}let ${tmp} = ${this.emitExpr(stmt.expr.right)};`]
+            const outLines = [...preLines, `${indent}let ${tmp} = ${rhsExpr};`]
             for (let i = 0; i < swiz.length; i++) {
               const rhsRef = rhsScalar ? tmp : `${tmp}.${comps[i]}`
               outLines.push(`${indent}${obj}.${swiz[i]} ${stmt.expr.op} ${rhsRef};`)
@@ -1768,21 +2140,35 @@ class WgslEmitter {
             return outLines.join('\n')
           }
         }
-        return `${indent}${this.emitExprStmt(stmt.expr)};`
+        if (stmt.expr.kind === 'binary' && stmt.expr.op === ',') {
+          const lines: string[] = []
+          for (const part of this.flattenCommaExpr(stmt.expr)) {
+            const { value, pre } = this.capturePreStmts(() => this.emitExprStmt(part))
+            for (const p of pre) lines.push(`${indent}${p}`)
+            lines.push(`${indent}${value};`)
+          }
+          return lines.join('\n')
+        }
+        const { value, pre } = this.capturePreStmts(() => this.emitExprStmt(stmt.expr))
+        const lines = pre.map(p => `${indent}${p}`)
+        lines.push(`${indent}${value};`)
+        return lines.join('\n')
       }
     }
   }
 
   private emitForStep(expr: GlslExpr): string {
     if (expr.kind === 'unary' && (expr.op === '++' || expr.op === '--')) {
-      return `${this.emitExpr(expr.expr)}${expr.op}`
+      const target = this.emitExpr(expr.expr)
+      return this.incDecStmt(target, expr.op, this.inferType(expr.expr))
     }
     return this.emitExpr(expr)
   }
 
   private emitExprStmt(expr: GlslExpr): string {
     if (expr.kind === 'unary' && (expr.op === '++' || expr.op === '--')) {
-      return `${this.emitExpr(expr.expr)}${expr.op}`
+      const target = this.emitExpr(expr.expr)
+      return this.incDecStmt(target, expr.op, this.inferType(expr.expr))
     }
     return this.emitExpr(expr)
   }
@@ -1803,11 +2189,12 @@ class WgslEmitter {
     if (name === 'uCameraDir') return 'rt_u.uCameraDir.xyz'
     const custom = this.customUniformMap.get(name)
     if (custom) {
-      if (custom.type === 'float') return `rt_u.${name}.x`
-      if (custom.type === 'int') return `i32(rt_u.${name}.x)`
-      if (custom.type === 'vec2') return `rt_u.${name}.xy`
-      if (custom.type === 'vec3') return `rt_u.${name}.xyz`
-      if (custom.type === 'vec4') return `rt_u.${name}`
+      const field = wgslIdent(name)
+      if (custom.type === 'float') return `rt_u.${field}.x`
+      if (custom.type === 'int') return `i32(rt_u.${field}.x)`
+      if (custom.type === 'vec2') return `rt_u.${field}.xy`
+      if (custom.type === 'vec3') return `rt_u.${field}.xyz`
+      if (custom.type === 'vec4') return `rt_u.${field}`
     }
     return wgslIdent(name)
   }
@@ -1821,6 +2208,19 @@ class WgslEmitter {
       case 'bool':
         return expr.value ? 'true' : 'false'
       case 'unary':
+        if (expr.op === '++' || expr.op === '--') {
+          const target = this.emitExpr(expr.expr)
+          const step = this.incDecStmt(target, expr.op, this.inferType(expr.expr))
+          const tmp = `rt_inc_${++this.tempCounter}`
+          if (expr.prefix) {
+            this.addPreStmt(`${step};`)
+            this.addPreStmt(`let ${tmp} = ${target};`)
+            return tmp
+          }
+          this.addPreStmt(`let ${tmp} = ${target};`)
+          this.addPreStmt(`${step};`)
+          return tmp
+        }
         if (expr.prefix) return `(${expr.op}${this.emitExpr(expr.expr)})`
         return `(${this.emitExpr(expr.expr)}${expr.op})`
       case 'binary': {
@@ -1973,7 +2373,231 @@ class WgslEmitter {
 
 // --- Godot 4 `.gdshader` Emitter ---
 
-function emitGodotShader(composedSource: string, reflection: ShaderReflection): CompiledShaderResult {
+function rewriteGodotOutputVar(body: string, outputVar: string, structNames: ReadonlySet<string>): string {
+  const fragMatch = /\bvoid\s+fragment\s*\(\s*\)\s*\{/.exec(body)
+  if (!fragMatch) return body
+  const openBrace = fragMatch.index + fragMatch[0].length - 1
+  let depth = 0
+  let closeBrace = -1
+  for (let i = openBrace; i < body.length; i++) {
+    if (body[i] === '{') depth++
+    else if (body[i] === '}') {
+      depth--
+      if (depth === 0) { closeBrace = i; break }
+    }
+  }
+  if (closeBrace < 0) return body
+
+  const inner = body.slice(openBrace + 1, closeBrace)
+  const scopeStack: Set<string>[] = [new Set()]
+  const isShadowed = () => scopeStack.some(s => s.has(outputVar))
+  let out = ''
+  let i = 0
+  const n = inner.length
+  let atStmtStart = true
+  let inDecl = false
+  let expectDeclName = false
+  let declParenDepth = 0
+  let declBracketDepth = 0
+  let prevNonWsChar = '{'
+  let prevKeyword = ''
+  // Track `for (...)` header/body scopes so loop-header declarations (e.g. `for (int fragColor = 0; ...)`)
+  // do not leak shadowing past the end of the `for` statement.
+  const forFrames: { state: 'header' | 'awaitBody' | 'block' | 'stmt'; parenDepth: number; braceDepth: number }[] = []
+
+  const popEndedForFrames = () => {
+    while (forFrames.length > 0) {
+      const top = forFrames[forFrames.length - 1]
+      if (top.state === 'stmt' && top.parenDepth === 0 && top.braceDepth === 0) {
+        forFrames.pop()
+        if (scopeStack.length > 1) scopeStack.pop()
+      } else {
+        break
+      }
+    }
+  }
+
+  while (i < n) {
+    const ch = inner[i]
+    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') {
+      out += ch
+      i++
+      continue
+    }
+    if (ch === '{') {
+      if (forFrames.length > 0 && forFrames[forFrames.length - 1].state === 'awaitBody') {
+        forFrames[forFrames.length - 1].state = 'block'
+        forFrames[forFrames.length - 1].braceDepth = 1
+      } else {
+        for (const f of forFrames) if (f.state === 'block' || f.state === 'stmt') f.braceDepth++
+        scopeStack.push(new Set())
+      }
+      atStmtStart = true
+      inDecl = false
+      expectDeclName = false
+      prevKeyword = ''
+      prevNonWsChar = '{'
+      out += ch
+      i++
+      continue
+    }
+    if (ch === '}') {
+      let poppedForBlock = false
+      if (forFrames.length > 0 && forFrames[forFrames.length - 1].state === 'block') {
+        forFrames[forFrames.length - 1].braceDepth--
+        if (forFrames[forFrames.length - 1].braceDepth === 0) {
+          forFrames.pop()
+          poppedForBlock = true
+          if (scopeStack.length > 1) scopeStack.pop()
+        }
+      }
+      if (!poppedForBlock) {
+        for (const f of forFrames) if (f.state === 'block' || f.state === 'stmt') f.braceDepth--
+        if (scopeStack.length > 1) scopeStack.pop()
+      }
+      popEndedForFrames()
+      atStmtStart = true
+      inDecl = false
+      expectDeclName = false
+      prevKeyword = ''
+      prevNonWsChar = '}'
+      out += ch
+      i++
+      continue
+    }
+    if (ch === ';') {
+      if (forFrames.length > 0 && forFrames[forFrames.length - 1].state === 'awaitBody') {
+        forFrames.pop()
+        if (scopeStack.length > 1) scopeStack.pop()
+      }
+      popEndedForFrames()
+      atStmtStart = true
+      inDecl = false
+      expectDeclName = false
+      declParenDepth = 0
+      declBracketDepth = 0
+      prevKeyword = ''
+      prevNonWsChar = ';'
+      out += ch
+      i++
+      continue
+    }
+    if (ch === '(') {
+      if (inDecl) declParenDepth++
+      if (prevKeyword === 'for') {
+        scopeStack.push(new Set())
+        forFrames.push({ state: 'header', parenDepth: 1, braceDepth: 0 })
+        atStmtStart = true
+      } else if (forFrames.length > 0) {
+        const top = forFrames[forFrames.length - 1]
+        if (top.state === 'header') top.parenDepth++
+        else if (top.state === 'awaitBody') { top.state = 'stmt'; top.parenDepth = 1 }
+        else if (top.state === 'stmt') top.parenDepth++
+      }
+      prevKeyword = ''
+      prevNonWsChar = '('
+      out += ch
+      i++
+      continue
+    }
+    if (ch === ')') {
+      if (inDecl && declParenDepth > 0) declParenDepth--
+      if (forFrames.length > 0) {
+        const top = forFrames[forFrames.length - 1]
+        if (top.state === 'header') {
+          top.parenDepth--
+          if (top.parenDepth === 0) {
+            top.state = 'awaitBody'
+            atStmtStart = true
+            inDecl = false
+            expectDeclName = false
+          }
+        } else if (top.state === 'stmt' && top.parenDepth > 0) {
+          top.parenDepth--
+        }
+      }
+      prevKeyword = ''
+      prevNonWsChar = ')'
+      out += ch
+      i++
+      continue
+    }
+    if (ch === '[') {
+      if (inDecl) declBracketDepth++
+      prevKeyword = ''
+      prevNonWsChar = '['
+      out += ch
+      i++
+      continue
+    }
+    if (ch === ']') {
+      if (inDecl && declBracketDepth > 0) declBracketDepth--
+      prevKeyword = ''
+      prevNonWsChar = ']'
+      out += ch
+      i++
+      continue
+    }
+    if (ch === ',') {
+      if (inDecl && declParenDepth === 0 && declBracketDepth === 0) expectDeclName = true
+      prevKeyword = ''
+      prevNonWsChar = ','
+      out += ch
+      i++
+      continue
+    }
+    if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || ch === '_') {
+      const start = i
+      i++
+      while (i < n && /[A-Za-z0-9_]/.test(inner[i])) i++
+      const ident = inner.slice(start, i)
+      let look = i
+      while (look < n && (inner[look] === ' ' || inner[look] === '\t' || inner[look] === '\r' || inner[look] === '\n')) look++
+      const nextChar = look < n ? inner[look] : ''
+
+      if (atStmtStart && (ident === 'const' || PRECISION_QUALIFIERS.has(ident))) {
+        out += ident
+        prevNonWsChar = ident[ident.length - 1]
+        continue
+      }
+      if (atStmtStart && (BUILTIN_TYPES.has(ident) || structNames.has(ident)) &&
+          ((nextChar >= 'A' && nextChar <= 'Z') || (nextChar >= 'a' && nextChar <= 'z') || nextChar === '_')) {
+        inDecl = true
+        expectDeclName = true
+        declParenDepth = 0
+        declBracketDepth = 0
+        atStmtStart = false
+        prevKeyword = ''
+        prevNonWsChar = ident[ident.length - 1]
+        out += ident
+        continue
+      }
+
+      atStmtStart = false
+      prevKeyword = ident
+      if (inDecl && expectDeclName && declParenDepth === 0 && declBracketDepth === 0) {
+        expectDeclName = false
+        if (ident === outputVar) scopeStack[scopeStack.length - 1].add(outputVar)
+        out += ident
+      } else if (ident === outputVar && prevNonWsChar !== '.' && nextChar !== '(' && !isShadowed()) {
+        out += 'COLOR'
+      } else {
+        out += ident
+      }
+      prevNonWsChar = ident[ident.length - 1]
+      continue
+    }
+    atStmtStart = false
+    prevKeyword = ''
+    prevNonWsChar = ch
+    out += ch
+    i++
+  }
+
+  return body.slice(0, openBrace + 1) + out + body.slice(closeBrace)
+}
+
+function emitGodotShader(composedSource: string, program: GlslProgram, reflection: ShaderReflection): CompiledShaderResult {
   const header: string[] = ['shader_type canvas_item;']
   for (const u of reflection.customUniforms) {
     if (u.type === 'sampler2D') {
@@ -1990,6 +2614,11 @@ function emitGodotShader(composedSource: string, reflection: ShaderReflection): 
     header.push('vec4 rt_sample_scene(vec2 uv) { return texture(uScene, vec2(uv.x, 1.0 - uv.y)); }')
   }
 
+  const structNames = new Set<string>()
+  for (const decl of program.decls) {
+    if (decl.kind === 'struct') structNames.add(decl.name)
+  }
+
   // Strip GLSL ES 3.00 uniform/out declarations (with optional precision/layout qualifiers), rewrite main() -> fragment()
   let body = composedSource
     .replace(/^\s*(?:layout\s*\([^)]*\)\s*)?out\s+(?:(?:lowp|mediump|highp)\s+)?vec4\s+[A-Za-z_][A-Za-z0-9_]*\s*;\s*$/gm, '')
@@ -1998,8 +2627,9 @@ function emitGodotShader(composedSource: string, reflection: ShaderReflection): 
     .replace(/\buResolution\b/g, '(1.0 / SCREEN_PIXEL_SIZE)')
     .replace(/\biResolution\b/g, reflection.iResolutionComponents === 2 ? '(1.0 / SCREEN_PIXEL_SIZE)' : 'vec3(1.0 / SCREEN_PIXEL_SIZE, 1.0)')
     .replace(/\bgl_FragCoord\b/g, 'vec4(FRAGCOORD.x, (1.0 / SCREEN_PIXEL_SIZE.y) - FRAGCOORD.y, FRAGCOORD.z, FRAGCOORD.w)')
-    .replace(new RegExp(`\\b${reflection.outputVar}\\b`, 'g'), 'COLOR')
-    .replace(/\bvoid\s+main\s*\(\s*(?:void)?\s*\)/, 'void fragment()')
+    .replace(/\bvoid\s+main\s*\(\s*(?:void)?\s*\)(?=\s*\{)/, 'void fragment()')
+
+  body = rewriteGodotOutputVar(body, reflection.outputVar, structNames)
 
   if (reflection.usesScene) {
     body = body.replace(/\btexture\s*\(\s*uScene\s*,/g, 'rt_sample_scene(')
@@ -2043,6 +2673,6 @@ export function transpileGlslShader(
 
   if (target === 'glsl') return emitGlsl(composed, program, reflection)
   if (target === 'wgsl') return new WgslEmitter(program, reflection).emit(program)
-  if (target === 'gdshader') return emitGodotShader(composed, reflection)
+  if (target === 'gdshader') return emitGodotShader(composed, program, reflection)
   throw new GlslTranspileError(`Unknown shader target: ${String(target)}`)
 }

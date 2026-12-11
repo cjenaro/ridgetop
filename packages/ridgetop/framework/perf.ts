@@ -105,56 +105,75 @@ function readHeapMemoryMB(): number | null {
  * Tracks smoothed FPS, p95 and worst-frame spikes, per-phase CPU ms, and renderer draw/upload stats.
  */
 export function createPerfMonitor(windowSize = 60): PerfMonitor {
-  const size = Math.max(8, Math.min(240, Math.floor(windowSize)))
+  const size = Math.max(8, Math.min(240, Math.floor(Number.isFinite(windowSize) ? windowSize : 60)))
   const frameTimes = new Float32Array(size)
   const scratchSort = new Float32Array(size)
   let head = 0
   let count = 0
+  let hasLastNow = false
   let lastNow = -1
   let emaSim = 0
   let emaRender = 0
   let emaHud = 0
   let emaUi = 0
 
-  let current: PerfSnapshot = {
-    fps: 0,
-    minFps: 0,
-    frameMs: 0,
-    p95Ms: 0,
-    worstMs: 0,
-    simMs: 0,
-    renderMs: 0,
-    hudMs: 0,
-    uiMs: 0,
-    backend: '',
-    gpu: '',
-    width: 0,
-    height: 0,
-    dpr: 1,
-    drawCalls: 0,
-    triangles: 0,
-    instances: 0,
-    uploadBytes: 0,
-    memoryMB: null,
-    sampleCount: 0
+  function emptySnapshot(): PerfSnapshot {
+    return {
+      fps: 0,
+      minFps: 0,
+      frameMs: 0,
+      p95Ms: 0,
+      worstMs: 0,
+      simMs: 0,
+      renderMs: 0,
+      hudMs: 0,
+      uiMs: 0,
+      backend: '',
+      gpu: '',
+      width: 0,
+      height: 0,
+      dpr: 1,
+      drawCalls: 0,
+      triangles: 0,
+      instances: 0,
+      uploadBytes: 0,
+      memoryMB: null,
+      sampleCount: 0
+    }
   }
+
+  let current: PerfSnapshot = emptySnapshot()
 
   return {
     record(sample) {
       const now = sample.now ?? (typeof performance !== 'undefined' ? performance.now() : 0)
-      if (lastNow >= 0) {
-        const dt = Math.max(0.1, Math.min(500, now - lastNow))
-        frameTimes[head] = dt
-        head = (head + 1) % size
-        if (count < size) count++
+      if (Number.isFinite(now)) {
+        if (hasLastNow) {
+          const rawDt = now - lastNow
+          if (Number.isFinite(rawDt)) {
+            const dt = Math.max(0.1, Math.min(500, rawDt))
+            frameTimes[head] = dt
+            head = (head + 1) % size
+            if (count < size) count++
+          }
+        }
+        lastNow = now
+        hasLastNow = true
       }
-      lastNow = now
 
       const alpha = count <= 1 ? 1 : 0.14
-      if (sample.simMs !== undefined) emaSim += (sample.simMs - emaSim) * alpha
-      if (sample.renderMs !== undefined) emaRender += (sample.renderMs - emaRender) * alpha
-      if (sample.hudMs !== undefined) emaHud += (sample.hudMs - emaHud) * alpha
-      if (sample.uiMs !== undefined) emaUi += (sample.uiMs - emaUi) * alpha
+      if (sample.simMs !== undefined && Number.isFinite(sample.simMs)) {
+        emaSim += (Math.max(0, sample.simMs) - emaSim) * alpha
+      }
+      if (sample.renderMs !== undefined && Number.isFinite(sample.renderMs)) {
+        emaRender += (Math.max(0, sample.renderMs) - emaRender) * alpha
+      }
+      if (sample.hudMs !== undefined && Number.isFinite(sample.hudMs)) {
+        emaHud += (Math.max(0, sample.hudMs) - emaHud) * alpha
+      }
+      if (sample.uiMs !== undefined && Number.isFinite(sample.uiMs)) {
+        emaUi += (Math.max(0, sample.uiMs) - emaUi) * alpha
+      }
 
       let sum = 0
       let worst = 0
@@ -186,13 +205,15 @@ export function createPerfMonitor(windowSize = 60): PerfMonitor {
         uiMs: emaUi,
         backend: sample.backend ?? current.backend,
         gpu: sample.gpu ?? current.gpu,
-        width: sample.width ?? current.width,
-        height: sample.height ?? current.height,
-        dpr: sample.dpr ?? (typeof globalThis.devicePixelRatio === 'number' ? globalThis.devicePixelRatio : current.dpr),
-        drawCalls: sample.stats?.drawCalls ?? current.drawCalls,
-        triangles: sample.stats?.triangles ?? current.triangles,
-        instances: sample.stats?.instances ?? current.instances,
-        uploadBytes: sample.stats?.uploadBytes ?? current.uploadBytes,
+        width: sample.width !== undefined && Number.isFinite(sample.width) ? sample.width : current.width,
+        height: sample.height !== undefined && Number.isFinite(sample.height) ? sample.height : current.height,
+        dpr: sample.dpr !== undefined && Number.isFinite(sample.dpr)
+          ? sample.dpr
+          : (typeof globalThis.devicePixelRatio === 'number' && Number.isFinite(globalThis.devicePixelRatio) ? globalThis.devicePixelRatio : current.dpr),
+        drawCalls: sample.stats?.drawCalls !== undefined && Number.isFinite(sample.stats.drawCalls) ? sample.stats.drawCalls : current.drawCalls,
+        triangles: sample.stats?.triangles !== undefined && Number.isFinite(sample.stats.triangles) ? sample.stats.triangles : current.triangles,
+        instances: sample.stats?.instances !== undefined && Number.isFinite(sample.stats.instances) ? sample.stats.instances : current.instances,
+        uploadBytes: sample.stats?.uploadBytes !== undefined && Number.isFinite(sample.stats.uploadBytes) ? sample.stats.uploadBytes : current.uploadBytes,
         memoryMB: readHeapMemoryMB(),
         sampleCount: count
       }
@@ -205,8 +226,10 @@ export function createPerfMonitor(windowSize = 60): PerfMonitor {
       frameTimes.fill(0)
       head = 0
       count = 0
+      hasLastNow = false
       lastNow = -1
       emaSim = emaRender = emaHud = emaUi = 0
+      current = emptySnapshot()
     }
   }
 }

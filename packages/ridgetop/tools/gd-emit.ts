@@ -5,13 +5,21 @@ import {
   gdString,
   isAssignmentOp,
   safeIdent,
-  switchHasOuterContinue,
   unwrapTs
 } from './gd-analysis.ts'
 
 export interface HoistFrame {
   readonly indent: string
   readonly lines: string[]
+}
+
+export interface LoopBoundary {
+  readonly kind: 'loop' | 'switch' | 'label_block'
+  readonly labels: readonly string[]
+  breakFlag: string | null
+  contFlag: string | null
+  readonly propBreaks: Set<LoopBoundary>
+  readonly propConts: Set<LoopBoundary>
 }
 
 /** Explicit mutable emission state threaded through all expression and statement emitters. */
@@ -26,6 +34,8 @@ export interface GdEmitContext {
   readonly hoistStack: HoistFrame[]
   readonly thisStack: string[]
   readonly switchContStack: (string | null)[]
+  readonly loopStack: LoopBoundary[]
+  pendingLabels: string[]
   tempCounter: number
 }
 
@@ -41,6 +51,8 @@ export function createEmitContext(analysis: ModuleAnalysis): GdEmitContext {
     hoistStack: [],
     thisStack: ['self'],
     switchContStack: [],
+    loopStack: [],
+    pendingLabels: [],
     tempCounter: 0
   }
 }
@@ -64,6 +76,94 @@ const HOST_UNDEFINED_GLOBALS: ReadonlySet<string> = new Set([
 
 function nextTemp(ctx: GdEmitContext, prefix = '_t'): string {
   return `${prefix}${++ctx.tempCounter}`
+}
+
+function consumePendingLabels(ctx: GdEmitContext): string[] {
+  const labels = ctx.pendingLabels
+  ctx.pendingLabels = []
+  return labels
+}
+
+function pushLoopBoundary(ctx: GdEmitContext, kind: LoopBoundary['kind'], labels: readonly string[]): LoopBoundary {
+  const boundary: LoopBoundary = {
+    kind,
+    labels,
+    breakFlag: null,
+    contFlag: null,
+    propBreaks: new Set(),
+    propConts: new Set()
+  }
+  ctx.loopStack.push(boundary)
+  return boundary
+}
+
+function emitBoundaryPrelude(boundary: LoopBoundary, indent: string): string[] {
+  const out: string[] = []
+  if (boundary.breakFlag) out.push(`${indent}var ${boundary.breakFlag} := false`)
+  if (boundary.contFlag) out.push(`${indent}var ${boundary.contFlag} := false`)
+  return out
+}
+
+function emitLoopPostChecks(ctx: GdEmitContext, boundary: LoopBoundary, indent: string): string[] {
+  const out: string[] = []
+  const parent = ctx.loopStack[ctx.loopStack.length - 1]
+  for (const target of boundary.propBreaks) {
+    if (!target.breakFlag) continue
+    out.push(`${indent}if ${target.breakFlag}:`)
+    if (parent === target) {
+      out.push(`${indent}\t${target.breakFlag} = false`)
+      out.push(`${indent}\tbreak`)
+    } else {
+      out.push(`${indent}\tbreak`)
+    }
+  }
+  for (const target of boundary.propConts) {
+    if (!target.contFlag) continue
+    out.push(`${indent}if ${target.contFlag}:`)
+    if (parent === target) {
+      out.push(`${indent}\t${target.contFlag} = false`)
+      out.push(`${indent}\tcontinue`)
+    } else {
+      out.push(`${indent}\tbreak`)
+    }
+  }
+  return out
+}
+
+function emitJump(ctx: GdEmitContext, kind: 'break' | 'continue', label: string | undefined, indent: string): string[] {
+  const topIdx = ctx.loopStack.length - 1
+  let targetIdx = -1
+  for (let i = topIdx; i >= 0; i--) {
+    const b = ctx.loopStack[i]
+    if (label) {
+      if (b.labels.includes(label) && (kind === 'break' || b.kind === 'loop')) {
+        targetIdx = i
+        break
+      }
+    } else if (kind === 'break') {
+      if (b.kind === 'loop' || b.kind === 'switch') {
+        targetIdx = i
+        break
+      }
+    } else {
+      if (b.kind === 'loop') {
+        targetIdx = i
+        break
+      }
+    }
+  }
+  if (targetIdx < 0 || targetIdx === topIdx) {
+    return [`${indent}${kind}`]
+  }
+  const target = ctx.loopStack[targetIdx]
+  if (kind === 'break') {
+    if (!target.breakFlag) target.breakFlag = nextTemp(ctx, '_lbrk')
+    for (let k = targetIdx + 1; k <= topIdx; k++) ctx.loopStack[k].propBreaks.add(target)
+    return [`${indent}${target.breakFlag} = true`, `${indent}break`]
+  }
+  if (!target.contFlag) target.contFlag = nextTemp(ctx, '_lcnt')
+  for (let k = targetIdx + 1; k <= topIdx; k++) ctx.loopStack[k].propConts.add(target)
+  return [`${indent}${target.contFlag} = true`, `${indent}break`]
 }
 
 function makeHoistFrame(indent: string): HoistFrame {
@@ -249,6 +349,9 @@ function emitLambda(ctx: GdEmitContext, params: readonly ts.ParameterDeclaration
   const hostIndent = hoist ? hoist.indent : '\t'
   const innerIndent = hostIndent + '\t'
   pushFuncScope(ctx, true)
+  const savedLoopStack = ctx.loopStack.splice(0)
+  const savedPendingLabels = ctx.pendingLabels
+  ctx.pendingLabels = []
   try {
     const { sig, prelude } = emitParams(ctx, params, innerIndent)
     let bodyLines: string[]
@@ -276,6 +379,9 @@ function emitLambda(ctx: GdEmitContext, params: readonly ts.ParameterDeclaration
     }
     return `func(${sig}):\n${bodyLines.join('\n')}`
   } finally {
+    ctx.loopStack.length = 0
+    ctx.loopStack.push(...savedLoopStack)
+    ctx.pendingLabels = savedPendingLabels
     popFuncScope(ctx)
   }
 }
@@ -1016,9 +1122,126 @@ function applyAssignOp(op: ts.SyntaxKind, cur: string, val: string): string {
   return val
 }
 
+function emitDestructureAssign(ctx: GdEmitContext, rawTarget: ts.Expression, valExpr: string, indent: string): string[] {
+  let target = unwrapTs(rawTarget)
+  while (ts.isParenthesizedExpression(target)) target = unwrapTs(target.expression)
+
+  if (ts.isBinaryExpression(target) && target.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+    const lines: string[] = []
+    const checkTmp = nextTemp(ctx, '_opt')
+    lines.push(`${indent}var ${checkTmp} = ${valExpr}`)
+    const defFrame = makeHoistFrame(indent + '\t')
+    ctx.hoistStack.push(defFrame)
+    let defExpr: string
+    try {
+      defExpr = emitExpr(ctx, target.right, indent + '\t')
+    } finally {
+      ctx.hoistStack.pop()
+    }
+    lines.push(`${indent}if ${checkTmp} == null:`)
+    lines.push(...defFrame.lines)
+    lines.push(`${indent}\t${checkTmp} = ${defExpr}`)
+    lines.push(...emitDestructureAssign(ctx, target.left, checkTmp, indent))
+    return lines
+  }
+
+  if (ts.isIdentifier(target)) {
+    return [`${indent}${varRef(ctx, target.text)} = ${valExpr}`]
+  }
+
+  if (ts.isPropertyAccessExpression(target)) {
+    return withHoist(ctx, indent, () => {
+      const objExpr = emitExpr(ctx, target.expression, indent)
+      return [`${indent}RT.set_prop(${objExpr}, ${gdString(target.name.text)}, ${valExpr})`]
+    })
+  }
+
+  if (ts.isElementAccessExpression(target)) {
+    return withHoist(ctx, indent, () => {
+      const objExpr = emitExpr(ctx, target.expression, indent)
+      const keyExpr = emitExpr(ctx, target.argumentExpression, indent)
+      return [`${indent}RT.set_prop(${objExpr}, ${keyExpr}, ${valExpr})`]
+    })
+  }
+
+  if (ts.isArrayLiteralExpression(target)) {
+    const lines: string[] = []
+    const tmp = /^[A-Za-z_][A-Za-z0-9_]*$/.test(valExpr) ? valExpr : nextTemp(ctx, '_da')
+    if (tmp !== valExpr) lines.push(`${indent}var ${tmp} = ${valExpr}`)
+    for (const [idx, el] of target.elements.entries()) {
+      if (ts.isOmittedExpression(el)) continue
+      if (ts.isSpreadElement(el)) {
+        lines.push(...emitDestructureAssign(ctx, el.expression, `RT.slice(${tmp}, ${idx})`, indent))
+        continue
+      }
+      lines.push(...emitDestructureAssign(ctx, el, `RT.get_prop(${tmp}, ${idx})`, indent))
+    }
+    return lines
+  }
+
+  if (ts.isObjectLiteralExpression(target)) {
+    const lines: string[] = []
+    const tmp = /^[A-Za-z_][A-Za-z0-9_]*$/.test(valExpr) ? valExpr : nextTemp(ctx, '_da')
+    if (tmp !== valExpr) lines.push(`${indent}var ${tmp} = ${valExpr}`)
+    const excludedKeys: string[] = []
+    const hasRest = target.properties.some(p => ts.isSpreadAssignment(p))
+    for (const prop of target.properties) {
+      if (ts.isSpreadAssignment(prop)) {
+        const restAccess = `RT.omit_dict(${tmp}, ${formatList('[', excludedKeys, ']')})`
+        lines.push(...emitDestructureAssign(ctx, prop.expression, restAccess, indent))
+        continue
+      }
+      if (ts.isShorthandPropertyAssignment(prop)) {
+        const keyExpr = gdString(prop.name.text)
+        excludedKeys.push(keyExpr)
+        const access = `RT.get_prop(${tmp}, ${keyExpr})`
+        if (prop.objectAssignmentInitializer) {
+          const checkTmp = nextTemp(ctx, '_opt')
+          lines.push(`${indent}var ${checkTmp} = ${access}`)
+          const defFrame = makeHoistFrame(indent + '\t')
+          ctx.hoistStack.push(defFrame)
+          let defExpr: string
+          try {
+            defExpr = emitExpr(ctx, prop.objectAssignmentInitializer, indent + '\t')
+          } finally {
+            ctx.hoistStack.pop()
+          }
+          lines.push(`${indent}if ${checkTmp} == null:`)
+          lines.push(...defFrame.lines)
+          lines.push(`${indent}\t${checkTmp} = ${defExpr}`)
+          lines.push(`${indent}${varRef(ctx, prop.name.text)} = ${checkTmp}`)
+        } else {
+          lines.push(`${indent}${varRef(ctx, prop.name.text)} = ${access}`)
+        }
+        continue
+      }
+      if (ts.isPropertyAssignment(prop)) {
+        let keyExpr = ''
+        const keyLines = withHoist(ctx, indent, () => {
+          keyExpr = propKeyExpr(ctx, prop.name, indent)
+          return []
+        })
+        lines.push(...keyLines)
+        if (hasRest && ts.isComputedPropertyName(prop.name)) {
+          const keyTmp = nextTemp(ctx, '_dk')
+          lines.push(`${indent}var ${keyTmp} = ${keyExpr}`)
+          keyExpr = keyTmp
+        }
+        excludedKeys.push(keyExpr)
+        const access = `RT.get_prop(${tmp}, ${keyExpr})`
+        lines.push(...emitDestructureAssign(ctx, prop.initializer, access, indent))
+      }
+    }
+    return lines
+  }
+
+  return []
+}
+
 function emitAssignValue(ctx: GdEmitContext, node: ts.BinaryExpression, indent: string): { lines: string[]; value: string } {
   const op = node.operatorToken.kind
-  const lhs = unwrapTs(node.left)
+  let lhs = unwrapTs(node.left)
+  while (ts.isParenthesizedExpression(lhs)) lhs = unwrapTs(lhs.expression)
 
   // Logical assignments (&&=, ||=, ??=) must short-circuit RHS evaluation and avoid redundant set_prop.
   if (op === ts.SyntaxKind.AmpersandAmpersandEqualsToken || op === ts.SyntaxKind.BarBarEqualsToken || op === ts.SyntaxKind.QuestionQuestionEqualsToken) {
@@ -1143,6 +1366,12 @@ function emitAssignValue(ctx: GdEmitContext, node: ts.BinaryExpression, indent: 
     const nextVal = op === ts.SyntaxKind.EqualsToken ? rhs.value : applyAssignOp(op, `RT.get_prop(${objTmp}, ${keyTmp})`, rhs.value)
     lines.push(`${indent}var ${valTmp} = RT.set_prop(${objTmp}, ${keyTmp}, ${nextVal})`)
     return { lines, value: valTmp }
+  } else if (ts.isArrayLiteralExpression(lhs) || ts.isObjectLiteralExpression(lhs)) {
+    const rhs = emitRhs()
+    const daTmp = nextTemp(ctx, '_da')
+    const lines: string[] = [...rhs.lines, `${indent}var ${daTmp} = ${rhs.value}`]
+    lines.push(...emitDestructureAssign(ctx, lhs, daTmp, indent))
+    return { lines, value: daTmp }
   }
   const rhs = emitRhs()
   return { lines: [...rhs.lines], value: rhs.value }
@@ -1216,7 +1445,8 @@ function emitScopedBody(ctx: GdEmitContext, stmt: ts.Statement, indent: string):
 }
 
 function emitExprStmt(ctx: GdEmitContext, expr: ts.Expression, indent: string): string[] {
-  const node = unwrapTs(expr)
+  let node = unwrapTs(expr)
+  while (ts.isParenthesizedExpression(node)) node = unwrapTs(node.expression)
   if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.CommaToken) {
     return [...emitExprStmt(ctx, node.left, indent), ...emitExprStmt(ctx, node.right, indent)]
   }
@@ -1371,11 +1601,42 @@ export function emitStmt(ctx: GdEmitContext, stmt: ts.Statement, indent: string,
   if (ts.isReturnStatement(stmt)) {
     return withHoist(ctx, indent, () => [stmt.expression ? `${indent}return ${emitExpr(ctx, stmt.expression, indent)}` : `${indent}return`])
   }
-  if (ts.isBreakStatement(stmt)) return [`${indent}break`]
-  if (ts.isContinueStatement(stmt)) {
-    const swCont = ctx.switchContStack[ctx.switchContStack.length - 1]
-    if (swCont) return [`${indent}${swCont} = true`, `${indent}break`]
-    return [`${indent}continue`]
+  if (ts.isBreakStatement(stmt)) return emitJump(ctx, 'break', stmt.label?.text, indent)
+  if (ts.isContinueStatement(stmt)) return emitJump(ctx, 'continue', stmt.label?.text, indent)
+  if (ts.isLabeledStatement(stmt)) {
+    const labels: string[] = []
+    let inner: ts.Statement = stmt
+    while (ts.isLabeledStatement(inner)) {
+      labels.push(inner.label.text)
+      inner = inner.statement
+    }
+    if (
+      ts.isForStatement(inner) || ts.isForOfStatement(inner) || ts.isForInStatement(inner) ||
+      ts.isWhileStatement(inner) || ts.isDoStatement(inner) || ts.isSwitchStatement(inner)
+    ) {
+      ctx.pendingLabels = labels
+      try {
+        return emitStmt(ctx, inner, indent, isModuleTop)
+      } finally {
+        ctx.pendingLabels = []
+      }
+    }
+    const boundary = pushLoopBoundary(ctx, 'label_block', labels)
+    let body: string[]
+    try {
+      body = ts.isBlock(inner)
+        ? emitScopedBody(ctx, inner, indent + '\t')
+        : emitStmt(ctx, inner, indent + '\t', isModuleTop)
+    } finally {
+      ctx.loopStack.pop()
+    }
+    return [
+      ...emitBoundaryPrelude(boundary, indent),
+      `${indent}while true:`,
+      ...(body.length ? body : [`${indent}\tpass`]),
+      `${indent}\tbreak`,
+      ...emitLoopPostChecks(ctx, boundary, indent)
+    ]
   }
   if (ts.isThrowStatement(stmt)) {
     return withHoist(ctx, indent, () => [`${indent}assert(false, str(${emitExpr(ctx, stmt.expression, indent)}))`])
@@ -1404,6 +1665,7 @@ export function emitStmt(ctx: GdEmitContext, stmt: ts.Statement, indent: string,
     return lines
   }
   if (ts.isSwitchStatement(stmt)) {
+    const labels = consumePendingLabels(ctx)
     const disc = nextTemp(ctx, '_sw')
     const idxVar = nextTemp(ctx, '_swi')
     const lines = withHoist(ctx, indent, () => [
@@ -1427,11 +1689,8 @@ export function emitStmt(ctx: GdEmitContext, stmt: ts.Statement, indent: string,
     if (defaultIndex >= 0) {
       lines.push(`${indent}if ${idxVar} == -1:`, `${indent}\t${idxVar} = ${defaultIndex}`)
     }
-    const needsCont = switchHasOuterContinue(stmt.caseBlock)
-    const contFlag = needsCont ? nextTemp(ctx, '_swc') : null
-    if (contFlag) lines.push(`${indent}var ${contFlag} := false`)
+    const boundary = pushLoopBoundary(ctx, 'switch', labels)
     lines.push(`${indent}while true:`)
-    ctx.switchContStack.push(contFlag)
     try {
       for (let i = 0; i < clauses.length; i++) {
         pushBlockScope(ctx)
@@ -1443,45 +1702,39 @@ export function emitStmt(ctx: GdEmitContext, stmt: ts.Statement, indent: string,
         }
       }
     } finally {
-      ctx.switchContStack.pop()
+      ctx.loopStack.pop()
     }
     lines.push(`${indent}\tbreak`)
-    if (contFlag) {
-      const outerSwCont = ctx.switchContStack[ctx.switchContStack.length - 1]
-      lines.push(`${indent}if ${contFlag}:`)
-      if (outerSwCont) {
-        lines.push(`${indent}\t${outerSwCont} = true`)
-        lines.push(`${indent}\tbreak`)
-      } else {
-        lines.push(`${indent}\tcontinue`)
-      }
-    }
-    return lines
+    return [...emitBoundaryPrelude(boundary, indent), ...lines, ...emitLoopPostChecks(ctx, boundary, indent)]
   }
   if (ts.isForOfStatement(stmt)) {
+    const labels = consumePendingLabels(ctx)
+    const boundary = pushLoopBoundary(ctx, 'loop', labels)
     pushBlockScope(ctx)
-    ctx.switchContStack.push(null)
+    const lines: string[] = []
     try {
       const loopVar = nextTemp(ctx, '_el')
       const header = withHoist(ctx, indent, () => [`${indent}for ${loopVar} in RT.iter(${emitExpr(ctx, stmt.expression, indent)}):`])
-      const lines = [...header]
+      lines.push(...header)
       if (ts.isVariableDeclarationList(stmt.initializer)) {
         const decl = stmt.initializer.declarations[0]
         lines.push(...withHoist(ctx, indent + '\t', () => emitBindingDecls(ctx, decl.name, loopVar, indent + '\t', false)))
-      } else if (ts.isIdentifier(stmt.initializer)) {
-        lines.push(`${indent}\t${varRef(ctx, stmt.initializer.text)} = ${loopVar}`)
+      } else {
+        lines.push(...emitDestructureAssign(ctx, stmt.initializer, loopVar, indent + '\t'))
       }
       const body = emitScopedBody(ctx, stmt.statement, indent + '\t')
       lines.push(...(body.length ? body : [`${indent}\tpass`]))
-      return lines
     } finally {
-      ctx.switchContStack.pop()
+      ctx.loopStack.pop()
       popBlockScope(ctx)
     }
+    return [...emitBoundaryPrelude(boundary, indent), ...lines, ...emitLoopPostChecks(ctx, boundary, indent)]
   }
   if (ts.isForInStatement(stmt)) {
+    const labels = consumePendingLabels(ctx)
+    const boundary = pushLoopBoundary(ctx, 'loop', labels)
     pushBlockScope(ctx)
-    ctx.switchContStack.push(null)
+    const lines: string[] = []
     try {
       const loopVar = nextTemp(ctx, '_k')
       const srcVar = nextTemp(ctx, '_obj')
@@ -1489,26 +1742,27 @@ export function emitStmt(ctx: GdEmitContext, stmt: ts.Statement, indent: string,
         `${indent}var ${srcVar} = ${emitExpr(ctx, stmt.expression, indent)}`,
         `${indent}for ${loopVar} in (${srcVar}.keys() if ${srcVar} is Dictionary else range(RT.len_of(${srcVar}))):`
       ])
-      const lines = [...header]
+      lines.push(...header)
       if (ts.isVariableDeclarationList(stmt.initializer)) {
         const decl = stmt.initializer.declarations[0]
         lines.push(...withHoist(ctx, indent + '\t', () => emitBindingDecls(ctx, decl.name, `RT.js_str(${loopVar})`, indent + '\t', false)))
-      } else if (ts.isIdentifier(stmt.initializer)) {
-        lines.push(`${indent}\t${varRef(ctx, stmt.initializer.text)} = RT.js_str(${loopVar})`)
+      } else {
+        lines.push(...emitDestructureAssign(ctx, stmt.initializer, `RT.js_str(${loopVar})`, indent + '\t'))
       }
       const body = emitScopedBody(ctx, stmt.statement, indent + '\t')
       lines.push(...(body.length ? body : [`${indent}\tpass`]))
-      return lines
     } finally {
-      ctx.switchContStack.pop()
+      ctx.loopStack.pop()
       popBlockScope(ctx)
     }
+    return [...emitBoundaryPrelude(boundary, indent), ...lines, ...emitLoopPostChecks(ctx, boundary, indent)]
   }
   if (ts.isForStatement(stmt)) {
+    const labels = consumePendingLabels(ctx)
+    const boundary = pushLoopBoundary(ctx, 'loop', labels)
     pushBlockScope(ctx)
-    ctx.switchContStack.push(null)
+    const lines: string[] = []
     try {
-      const lines: string[] = []
       const initializer = stmt.initializer
       if (initializer) {
         if (ts.isVariableDeclarationList(initializer)) {
@@ -1552,48 +1806,50 @@ export function emitStmt(ctx: GdEmitContext, stmt: ts.Statement, indent: string,
         const body = emitScopedBody(ctx, stmt.statement, indent + '\t')
         lines.push(...(body.length ? body : [`${indent}\tpass`]))
       }
-      return lines
     } finally {
-      ctx.switchContStack.pop()
+      ctx.loopStack.pop()
       popBlockScope(ctx)
     }
+    return [...emitBoundaryPrelude(boundary, indent), ...lines, ...emitLoopPostChecks(ctx, boundary, indent)]
   }
   if (ts.isWhileStatement(stmt)) {
-    ctx.switchContStack.push(null)
+    const labels = consumePendingLabels(ctx)
+    const boundary = pushLoopBoundary(ctx, 'loop', labels)
+    const lines = [`${indent}while true:`]
     try {
-      const lines = [`${indent}while true:`]
       lines.push(...withHoist(ctx, indent + '\t', () => [
         `${indent}\tif not RT.truthy(${emitExpr(ctx, stmt.expression, indent + '\t')}):`,
         `${indent}\t\tbreak`
       ]))
       const body = emitScopedBody(ctx, stmt.statement, indent + '\t')
       lines.push(...(body.length ? body : [`${indent}\tpass`]))
-      return lines
     } finally {
-      ctx.switchContStack.pop()
+      ctx.loopStack.pop()
     }
+    return [...emitBoundaryPrelude(boundary, indent), ...lines, ...emitLoopPostChecks(ctx, boundary, indent)]
   }
   if (ts.isDoStatement(stmt)) {
-    ctx.switchContStack.push(null)
+    const labels = consumePendingLabels(ctx)
+    const boundary = pushLoopBoundary(ctx, 'loop', labels)
+    const firstFlag = nextTemp(ctx, '_df')
+    const lines = [
+      `${indent}var ${firstFlag} := true`,
+      `${indent}while true:`,
+      `${indent}\tif ${firstFlag}:`,
+      `${indent}\t\t${firstFlag} = false`,
+      `${indent}\telse:`,
+      ...withHoist(ctx, indent + '\t\t', () => [
+        `${indent}\t\tif not RT.truthy(${emitExpr(ctx, stmt.expression, indent + '\t\t')}):`,
+        `${indent}\t\t\tbreak`
+      ])
+    ]
     try {
-      const firstFlag = nextTemp(ctx, '_df')
-      const lines = [
-        `${indent}var ${firstFlag} := true`,
-        `${indent}while true:`,
-        `${indent}\tif ${firstFlag}:`,
-        `${indent}\t\t${firstFlag} = false`,
-        `${indent}\telse:`,
-        ...withHoist(ctx, indent + '\t\t', () => [
-          `${indent}\t\tif not RT.truthy(${emitExpr(ctx, stmt.expression, indent + '\t\t')}):`,
-          `${indent}\t\t\tbreak`
-        ])
-      ]
       const body = emitScopedBody(ctx, stmt.statement, indent + '\t')
       lines.push(...(body.length ? body : [`${indent}\tpass`]))
-      return lines
     } finally {
-      ctx.switchContStack.pop()
+      ctx.loopStack.pop()
     }
+    return [...emitBoundaryPrelude(boundary, indent), ...lines, ...emitLoopPostChecks(ctx, boundary, indent)]
   }
   if (ts.isBlock(stmt)) {
     return emitScopedBody(ctx, stmt, indent)

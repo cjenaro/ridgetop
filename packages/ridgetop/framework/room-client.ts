@@ -531,7 +531,10 @@ export function connectRoom<T extends RoomEntity = RoomPlayer, Input = RoomInput
     get transport() { return activeTransport },
     flush,
     step,
-    restart() { restart++ },
+    restart() {
+      restart++
+      pendingInputs.length = 0
+    },
     sample(now: number): T[] {
       if (!latest) return predicted ? [predicted] : []
       const interval = previous ? (latest.tick - previous.tick) * STEP * 1000 : 0

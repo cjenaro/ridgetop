@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer'
-import type { InstanceBatch } from './types.ts'
+import type { BlendMode, InstanceBatch } from './types.ts'
 
 function pad4(length: number) {
   return (4 - (length % 4)) % 4
@@ -11,9 +11,9 @@ function srgbToLinear(c: number) {
 
 /** Encode one or more Ridgetop InstanceBatches into a valid binary glTF 2.0 (.glb) mesh with flat normals and per-color PBR/emissive materials. */
 export function encodeGlb(batches: readonly InstanceBatch[], name = 'RidgetopModel'): Buffer {
-  // Group geometry by quantized (r, g, b, unlit) so every glTF viewer (Godot 4, Blender, Switch) renders exact colors & glow natively.
+  // Group geometry by quantized (r, g, b, alpha, unlit, blend) so every glTF viewer (Godot 4, Blender, Switch) renders exact colors, translucency & glow natively.
   type Bucket = {
-    r: number; g: number; b: number; unlit: number; hasColors: boolean
+    r: number; g: number; b: number; alpha: number; unlit: number; blend: BlendMode; hasColors: boolean
     positions: number[]
     normals: number[]
     colors: number[]
@@ -26,9 +26,12 @@ export function encodeGlb(batches: readonly InstanceBatch[], name = 'RidgetopMod
     const hasColors = Boolean(vColors && vColors.length >= batch.mesh.vertexCount * 3)
     const vCount = batch.mesh.vertexCount
     const iData = batch.data
+    const blend: BlendMode = batch.blend ?? 'opaque'
     for (let i = 0; i < batch.count; i++) {
       const base = i * 16
       const px = iData[base], py = iData[base + 1], pz = iData[base + 2]
+      const rawAlpha = iData[base + 3]
+      const alpha = blend === 'opaque' ? 1 : (Number.isFinite(rawAlpha) ? Math.max(0, Math.min(1, rawAlpha)) : 1)
       const sx = iData[base + 4], sy = iData[base + 5], sz = iData[base + 6]
       const invSx = sx !== 0 ? 1 / sx : 1
       const invSy = sy !== 0 ? 1 / sy : 1
@@ -48,10 +51,10 @@ export function encodeGlb(batches: readonly InstanceBatch[], name = 'RidgetopMod
       const m21 = 2 * (qy * qz + qx * qw)
       const m22 = 1 - 2 * (qx * qx + qy * qy)
 
-      const key = `${Math.round(r * 1000)}:${Math.round(g * 1000)}:${Math.round(b * 1000)}:${Math.round(unlit * 100)}:${hasColors ? 1 : 0}`
+      const key = `${Math.round(r * 1000)}:${Math.round(g * 1000)}:${Math.round(b * 1000)}:${Math.round(alpha * 1000)}:${Math.round(unlit * 100)}:${blend}:${hasColors ? 1 : 0}`
       let bucket = buckets.get(key)
       if (!bucket) {
-        bucket = { r, g, b, unlit, hasColors, positions: [], normals: [], colors: [] }
+        bucket = { r, g, b, alpha, unlit, blend, hasColors, positions: [], normals: [], colors: [] }
         buckets.set(key, bucket)
       }
 
@@ -144,10 +147,13 @@ export function encodeGlb(batches: readonly InstanceBatch[], name = 'RidgetopMod
     const mat: Record<string, unknown> = {
       name: `Flat_${matIndex}`,
       pbrMetallicRoughness: {
-        baseColorFactor: [bucket.r * litWeight, bucket.g * litWeight, bucket.b * litWeight, 1],
+        baseColorFactor: [bucket.r * litWeight, bucket.g * litWeight, bucket.b * litWeight, bucket.alpha],
         metallicFactor: 0,
         roughnessFactor: 0.92
       }
+    }
+    if (bucket.blend !== 'opaque' || bucket.alpha < 0.999) {
+      mat.alphaMode = 'BLEND'
     }
     if (bucket.unlit > 0.02) {
       mat.emissiveFactor = [bucket.r * bucket.unlit, bucket.g * bucket.unlit, bucket.b * bucket.unlit]

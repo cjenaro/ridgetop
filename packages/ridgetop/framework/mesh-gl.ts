@@ -474,7 +474,7 @@ export function glMeshes(
     if (shadowsEnabled) {
       const targetSize = Math.min(maxDimension, Math.max(128, Math.round(lighting.shadowResolution || SHADOW_MAP_SIZE)))
       ensureShadowResources(targetSize)
-    } else if (hasShadowApi && shadowTexSize === 0) {
+    } else if (hasShadowApi && (shadowTexSize === 0 || shadowTexSize > 1)) {
       ensureShadowResources(1)
     }
     useProgram(program)
@@ -670,7 +670,36 @@ void main() { pixel = texture(uScene, vUv); }`
     return backdropBlitProgram
   }
 
+  function isContextLost(): boolean {
+    return contextWasLost || (typeof gl.isContextLost === 'function' && gl.isContextLost())
+  }
+
+  function pruneDisposedShaders(): void {
+    if (shaderPrograms.size === 0) return
+    const lostCtx = isContextLost()
+    for (const [shader, entry] of shaderPrograms) {
+      if (shader.disposed) {
+        if (!lostCtx && entry.program) {
+          if (activeProgram === entry.program) activeProgram = null
+          gl.deleteProgram(entry.program)
+        }
+        shaderPrograms.delete(shader)
+      }
+    }
+  }
+
   function ensureShaderEntry(shader: ProceduralShader): GlShaderEntry | null {
+    if (shader.disposed) {
+      const existing = shaderPrograms.get(shader)
+      if (existing) {
+        if (!isContextLost() && existing.program) {
+          if (activeProgram === existing.program) activeProgram = null
+          gl.deleteProgram(existing.program)
+        }
+        shaderPrograms.delete(shader)
+      }
+      return null
+    }
     let entry = shaderPrograms.get(shader)
     if (entry) return entry.failed ? null : entry
     try {
@@ -827,11 +856,31 @@ void main() { pixel = texture(uScene, vUv); }`
       backdropShader = shader
       backdropLastDrawMs = -1e9
       backdropLastRevision = -1
+      if (!shader || (shader.resolutionScale === 1 && shader.fps === undefined)) {
+        if (!isContextLost()) destroyColorTarget(backdropTarget)
+        backdropTarget = null
+      }
+      pruneDisposedShaders()
     },
     setPostProcess(shaders) {
       postShaders = shaders
+      if (shaders.length === 0) {
+        if (!isContextLost()) {
+          destroyColorTarget(postTargets[0])
+          destroyColorTarget(postTargets[1])
+          destroyMsaaTarget(msaaTarget)
+        }
+        postTargets[0] = null
+        postTargets[1] = null
+        msaaTarget = null
+      } else if (shaders.length === 1 && postTargets[1]) {
+        if (!isContextLost()) destroyColorTarget(postTargets[1])
+        postTargets[1] = null
+      }
+      pruneDisposedShaders()
     },
     draw(matrix, clear, visible, stats, shadowCasters, alphaBatchesSorted) {
+      pruneDisposedShaders()
       const cameraChanged = cameraTracker.update(matrix)
 
       // Tier 2 Directional Shadow Pass (cached until light or caster batch revisions change)

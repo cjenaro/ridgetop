@@ -26,7 +26,9 @@ type Point = readonly [number, number]
 
 /** Sample a looping clip using elapsed milliseconds. Pass zero for its first pose. */
 export function spriteColumn(clip: SpriteClip, elapsedMs: number) {
-  return clip.column + Math.floor(Math.max(0, elapsedMs) / clip.frameMs) % clip.frames
+  const safeMs = Number.isFinite(elapsedMs) && elapsedMs > 0 ? elapsedMs : 0
+  const frameIndex = Math.floor(safeMs / clip.frameMs)
+  return clip.column + (Number.isFinite(frameIndex) ? frameIndex % clip.frames : 0)
 }
 
 async function readManifest(url: string | URL): Promise<SpriteAtlasSource> {
@@ -93,18 +95,18 @@ export async function createSpriteAtlas(canvas: HTMLCanvasElement, source: Sprit
   }
 
   function drawInternal(column: number, row: number, point: Point, { height, anchor = .9, flip = false }: DrawOptions, clipInfo?: { clip: string; frame: number }) {
-    const h = canvas.height * height
-    const w = h * frameWidth / frameHeight
+    const h = Math.max(1, Math.round(canvas.height * height))
+    const w = Math.max(1, Math.round(h * frameWidth / frameHeight))
     const x = Math.round((point[0] + 1) * canvas.width / 2)
     const y = Math.round((1 - point[1]) * canvas.height / 2)
-    const left = x - w / 2
-    const top = y - h * anchor
+    const left = Math.round(x - w / 2)
+    const top = Math.round(y - h * anchor)
     if (left + w <= 0 || left >= canvas.width || top + h <= 0 || top >= canvas.height) return
     if (flip) {
       context.save()
-      context.translate(x, y)
+      context.translate(left + w, top)
       context.scale(-1, 1)
-      context.drawImage(image, column * frameWidth, row * frameHeight, frameWidth, frameHeight, -w / 2, -h * anchor, w, h)
+      context.drawImage(image, column * frameWidth, row * frameHeight, frameWidth, frameHeight, 0, 0, w, h)
       context.restore()
     } else {
       context.drawImage(image, column * frameWidth, row * frameHeight, frameWidth, frameHeight, left, top, w, h)

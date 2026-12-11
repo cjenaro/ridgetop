@@ -430,9 +430,37 @@ function transformBatch(
       const b0x = vertices[face], b0y = vertices[face + 1], b0z = vertices[face + 2]
       const b1x = vertices[face + 6], b1y = vertices[face + 7], b1z = vertices[face + 8]
       const b2x = vertices[face + 12], b2y = vertices[face + 13], b2z = vertices[face + 14]
-      const fnx = vertices[face + 3], fny = vertices[face + 4], fnz = vertices[face + 5]
+      const n0x = vertices[face + 3], n0y = vertices[face + 4], n0z = vertices[face + 5]
+      const n1x = vertices[face + 9], n1y = vertices[face + 10], n1z = vertices[face + 11]
+      const n2x = vertices[face + 15], n2y = vertices[face + 16], n2z = vertices[face + 17]
+      let fnx = n0x, fny = n0y, fnz = n0z
+      if (
+        Math.abs(n0x - n1x) + Math.abs(n0y - n1y) + Math.abs(n0z - n1z) +
+        Math.abs(n0x - n2x) + Math.abs(n0y - n2y) + Math.abs(n0z - n2z) > 1e-4
+      ) {
+        // Smooth per-vertex normals vary across a triangle: flat-shading with v0 or (n0+n1+n2)
+        // biases each triangle toward its diagonal split and breaks symmetry on quad meshes
+        // (bevelBox, capsuleMesh, revolvedMesh). Use the planar geometric face normal oriented
+        // to match the averaged vertex normal, falling back to (n0+n1+n2) on degenerate tris.
+        const anx = n0x + n1x + n2x, any = n0y + n1y + n2y, anz = n0z + n1z + n2z
+        const e1x = b1x - b0x, e1y = b1y - b0y, e1z = b1z - b0z
+        const e2x = b2x - b0x, e2y = b2y - b0y, e2z = b2z - b0z
+        const gx = e1y * e2z - e1z * e2y
+        const gy = e1z * e2x - e1x * e2z
+        const gz = e1x * e2y - e1y * e2x
+        if (gx * gx + gy * gy + gz * gz > 1e-12) {
+          if (gx * anx + gy * any + gz * anz < 0) {
+            fnx = -gx; fny = -gy; fnz = -gz
+          } else {
+            fnx = gx; fny = gy; fnz = gz
+          }
+        } else if (anx * anx + any * any + anz * anz > 1e-12) {
+          fnx = anx; fny = any; fnz = anz
+        }
+      }
       const nx = fnx * invSx, ny = fny * invSy, nz = fnz * invSz
-      const invNLen = 1 / Math.sqrt(nx * nx + ny * ny + nz * nz)
+      const nLen = Math.sqrt(nx * nx + ny * ny + nz * nz)
+      const invNLen = nLen > 1e-12 ? 1 / nLen : 0
       // Subdivide 2D floor slabs (8x8) and 1D long beams/rims (4 strips, skipping narrow bevel slivers)
       // in Painter's mode so back-half props, rims & shadows sort cleanly with minimal extra faces.
       let subMode = 0 // 0 = single face, 1 = 1D 4-strip beam, 2 = 2D 8x8 floor slab

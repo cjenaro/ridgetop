@@ -493,8 +493,9 @@ export async function gpuMeshes(
 
     // Procedural backdrop & post-process state (allocated lazily; zero overhead when unused)
     interface GpuShaderEntry {
+      shader: ProceduralShader
       pipeline: GPURenderPipeline | null
-      uniformBuffer: GPUBuffer
+      uniformBuffer: GPUBuffer | null
       bindGroup: GPUBindGroup | null
       sceneBgView0?: GPUTextureView
       sceneBg0?: GPUBindGroup
@@ -675,17 +676,46 @@ struct BlitOut {
       }
     }
 
+    function pruneDisposedShaders(): void {
+      if (shaderEntries.size === 0) return
+      for (const [key, entry] of shaderEntries) {
+        if (entry.shader.disposed) {
+          entry.uniformBuffer?.destroy()
+          entry.uniformBuffer = null
+          entry.pipeline = null
+          entry.bindGroup = null
+          entry.sceneBgView0 = undefined
+          entry.sceneBg0 = undefined
+          entry.sceneBgView1 = undefined
+          entry.sceneBg1 = undefined
+          entry.failed = true
+          shaderEntries.delete(key)
+        }
+      }
+    }
+
     function ensureGpuShaderEntry(shader: ProceduralShader, depthMode: 'none' | 'always' | 'sky'): GpuShaderEntry | null {
       const key = `${shader.id}:${depthMode}`
+      if (shader.disposed) {
+        const existing = shaderEntries.get(key)
+        if (existing) {
+          existing.uniformBuffer?.destroy()
+          existing.uniformBuffer = null
+          existing.failed = true
+          shaderEntries.delete(key)
+        }
+        return null
+      }
       let entry = shaderEntries.get(key)
-      if (entry) return entry.failed || !entry.pipeline ? null : entry
+      if (entry) return entry.failed || !entry.pipeline || !entry.uniformBuffer ? null : entry
       const withDepth = depthMode !== 'none'
+      let uniformBuffer: GPUBuffer | null = null
       try {
         const compiled = shader.compile('wgsl')
         const samplesScene = compiled.code.includes('@binding(1)')
         const mod = device.createShaderModule({ code: compiled.code })
         const byteSize = Math.max(64, compiled.reflection.uniformBufferFloats * 4)
-        const uniformBuffer = device.createBuffer({
+        uniformBuffer = device.createBuffer({
           size: byteSize,
           usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
         })
@@ -712,30 +742,42 @@ struct BlitOut {
                 layout: pipe.getBindGroupLayout(0),
                 entries: [{ binding: 0, resource: { buffer: uniformBuffer } }]
               })
-          entry = { pipeline: pipe, uniformBuffer, bindGroup: bg, samplesScene }
+          entry = { shader, pipeline: pipe, uniformBuffer, bindGroup: bg, samplesScene }
           shaderEntries.set(key, entry)
           return entry
         }
-        entry = { pipeline: null, uniformBuffer, bindGroup: null, samplesScene, pending: true }
+        entry = { shader, pipeline: null, uniformBuffer, bindGroup: null, samplesScene, pending: true }
         shaderEntries.set(key, entry)
         device.createRenderPipelineAsync(desc).then(pipe => {
-          if (gpuDisposed || !entry || entry.failed) return
+          if (gpuDisposed || !entry || entry.failed || entry.shader.disposed || !entry.uniformBuffer) {
+            if (entry && entry.shader.disposed && entry.uniformBuffer) {
+              entry.uniformBuffer.destroy()
+              entry.uniformBuffer = null
+              shaderEntries.delete(key)
+            }
+            return
+          }
           entry.pipeline = pipe
           entry.pending = false
           if (!samplesScene) {
             entry.bindGroup = device.createBindGroup({
               layout: pipe.getBindGroupLayout(0),
-              entries: [{ binding: 0, resource: { buffer: uniformBuffer } }]
+              entries: [{ binding: 0, resource: { buffer: entry.uniformBuffer } }]
             })
           }
         }).catch(() => {
-          if (entry) entry.failed = true
+          if (entry) {
+            entry.failed = true
+            entry.pending = false
+            entry.uniformBuffer?.destroy()
+            entry.uniformBuffer = null
+          }
         })
         return null
       } catch (error) {
+        uniformBuffer?.destroy()
         console.warn(`Failed to compile WebGPU procedural shader "${shader.label}"`, error)
-        const dummyBuf = device.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM })
-        shaderEntries.set(key, { pipeline: null, uniformBuffer: dummyBuf, bindGroup: null, samplesScene: false, failed: true })
+        shaderEntries.set(key, { shader, pipeline: null, uniformBuffer: null, bindGroup: null, samplesScene: false, failed: true })
         return null
       }
     }
@@ -776,6 +818,7 @@ struct BlitOut {
     function getPostSceneBindGroup(
       entry: GpuShaderEntry,
       pipe: GPURenderPipeline,
+      uniformBuffer: GPUBuffer,
       srcView: GPUTextureView,
       samp: GPUSampler
     ): GPUBindGroup {
@@ -784,7 +827,7 @@ struct BlitOut {
       const bg = device.createBindGroup({
         layout: ensurePostSceneLayout()?.bindLayout ?? pipe.getBindGroupLayout(0),
         entries: [
-          { binding: 0, resource: { buffer: entry.uniformBuffer } },
+          { binding: 0, resource: { buffer: uniformBuffer } },
           { binding: 1, resource: srcView },
           { binding: 2, resource: samp }
         ]
@@ -828,11 +871,42 @@ struct BlitOut {
         backdropShader = shader
         backdropLastDrawMs = -1e9
         backdropLastRevision = -1
+        if (!shader || (shader.resolutionScale === 1 && shader.fps === undefined)) {
+          backdropTex?.destroy()
+          backdropTex = undefined
+          backdropView = undefined
+          backdropW = 0
+          backdropH = 0
+          backdropBlitBgView = undefined
+          backdropBlitBgPipe = null
+          backdropBlitBg = null
+          backdropColorAttachment = null
+          backdropPassDesc = null
+        }
+        pruneDisposedShaders()
       },
       setPostProcess(shaders) {
         postShaders = shaders
+        if (shaders.length === 0) {
+          postTex0?.destroy()
+          postTex1?.destroy()
+          postTex0 = undefined
+          postView0 = undefined
+          postTex1 = undefined
+          postView1 = undefined
+          postW = 0
+          postH = 0
+          invalidatePostBindGroups()
+        } else if (shaders.length === 1 && postTex1) {
+          postTex1.destroy()
+          postTex1 = undefined
+          postView1 = undefined
+          invalidatePostBindGroups()
+        }
+        pruneDisposedShaders()
       },
       draw(matrix, clear, visible, stats, shadowCasters, alphaBatchesSorted) {
+        pruneDisposedShaders()
         if (canvas.width <= 0 || canvas.height <= 0) return
         if (cameraTracker.update(matrix)) {
           device.queue.writeBuffer(camera, 0, matrix)
@@ -911,7 +985,7 @@ struct BlitOut {
           const entry = ensureGpuShaderEntry(backdropShader, 'none')
           const samp = ensureLinearSampler()
           const blit = ensureBlitPipeline(backdropDepthMode)
-          if (entry && entry.pipeline && entry.bindGroup && samp && blit) {
+          if (entry && entry.pipeline && entry.bindGroup && entry.uniformBuffer && samp && blit) {
             const maxDim = device.limits.maxTextureDimension2D
             const bw = Math.min(maxDim, Math.max(1, Math.round(canvas.width * backdropShader.resolutionScale)))
             const bh = Math.min(maxDim, Math.max(1, Math.round(canvas.height * backdropShader.resolutionScale)))
@@ -1017,7 +1091,7 @@ struct BlitOut {
             pass.draw(3, 1)
           } else if (backdropShader.resolutionScale === 1 && backdropShader.fps === undefined) {
             const entry = ensureGpuShaderEntry(backdropShader, depthMode)
-            if (entry && entry.pipeline && entry.bindGroup) {
+            if (entry && entry.pipeline && entry.bindGroup && entry.uniformBuffer) {
               const packed = backdropShader.packUniforms(canvas.width, canvas.height, timeSec, lighting.sunDir)
               device.queue.writeBuffer(entry.uniformBuffer, 0, packed)
               pass.setPipeline(entry.pipeline)
@@ -1074,10 +1148,10 @@ struct BlitOut {
             const pingView = (((i + 1) & 1) === 1 ? postView1 : postView0) ?? postView0
             const dstView = isLast ? screenView : pingView
             const entry = !ps.disposed ? ensureGpuShaderEntry(ps, 'none') : null
-            const pbg = entry && entry.pipeline
-              ? (entry.samplesScene ? getPostSceneBindGroup(entry, entry.pipeline, srcView, linearSampler) : entry.bindGroup)
+            const pbg = entry && entry.pipeline && entry.uniformBuffer
+              ? (entry.samplesScene ? getPostSceneBindGroup(entry, entry.pipeline, entry.uniformBuffer, srcView, linearSampler) : entry.bindGroup)
               : null
-            if (entry && entry.pipeline && pbg) {
+            if (entry && entry.pipeline && entry.uniformBuffer && pbg) {
               const packed = ps.packUniforms(canvas.width, canvas.height, timeSec, lighting.sunDir)
               device.queue.writeBuffer(entry.uniformBuffer, 0, packed)
               if (!postColorAttachment || !postPassDesc) {
@@ -1128,6 +1202,8 @@ struct BlitOut {
         if (shadowsEnabled && hasShadowSupport) {
           const wantSize = targetShadowSize()
           if (shadowSizeActive !== wantSize) rebuildBindGroups(wantSize)
+        } else if (!shadowsEnabled && hasShadowSupport && shadowSizeActive > 1) {
+          rebuildBindGroups(1)
         }
         shadowTracker.markDirty()
         writeLightingUniforms()
@@ -1150,7 +1226,7 @@ struct BlitOut {
         gpuDisposed = true
         for (const entry of buffers.values()) entry.buffer.destroy()
         for (const buf of meshes.values()) buf.destroy()
-        for (const entry of shaderEntries.values()) entry.uniformBuffer.destroy()
+        for (const entry of shaderEntries.values()) entry.uniformBuffer?.destroy()
         invalidatePostBindGroups()
         shaderEntries.clear()
         buffers.clear()

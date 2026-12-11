@@ -292,6 +292,9 @@ export function mergeHero(state: GameState, heroUid: string): boolean {
   // Remove sacrificed copies (their equipment automatically stays in campaign.equipment, unequipped)
   campaign.heroes = campaign.heroes.filter(h => !sacrificeSet.has(h.uid))
   campaign.squadUids = campaign.squadUids.filter(uid => !sacrificeSet.has(uid))
+  if (campaign.selectedCampHeroUid && sacrificeSet.has(campaign.selectedCampHeroUid)) {
+    campaign.selectedCampHeroUid = target.uid
+  }
 
   // Upgrade star tier:
   // - 1★ → 2★: unlocks Skill 2
@@ -304,7 +307,14 @@ export function mergeHero(state: GameState, heroUid: string): boolean {
   } else if (target.stars === 4) {
     delete target.tier4SpecId
   }
-  if (!campaign.squadUids.includes(target.uid) && campaign.squadUids.length < maxSquadSize(campaign)) {
+  const hasSameClassInSquad = campaign.squadUids.some(
+    uid => getHeroByUid(campaign, uid)?.heroId === target.heroId
+  )
+  if (
+    !campaign.squadUids.includes(target.uid) &&
+    !hasSameClassInSquad &&
+    campaign.squadUids.length < maxSquadSize(campaign)
+  ) {
     campaign.squadUids.push(target.uid)
   }
   state.sounds.push({ kind: 'merge' })

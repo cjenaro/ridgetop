@@ -42,15 +42,40 @@ export function instances(
       if (meta?.tags) meta.tags.length = 0
     },
     add(position = origin, scale = uniformScale, rotation: number | Quaternion = 0, color: Vec3 | Color = white, unlit = 0, tag?: InstanceTag, material = 0) {
+      const x = position[0], y = position[1], z = position[2]
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+        throw new RangeError('Instance position must contain three finite values')
+      }
+      const sx = scale[0], sy = scale[1], sz = scale[2]
+      if (!(sx > 0 && sy > 0 && sz > 0 && Number.isFinite(sx + sy + sz))) {
+        throw new RangeError('Instance scale must contain three finite, positive values')
+      }
+      let rqx = 0, rqy = 0, rqz = 0, rqw = 1
+      if (typeof rotation === 'number') {
+        if (!Number.isFinite(rotation)) {
+          throw new RangeError('Instance rotation requires a finite angle')
+        }
+        if (rotation !== 0) {
+          const half = rotation * 0.5
+          rqy = Math.sin(half)
+          rqw = Math.cos(half)
+        }
+      } else {
+        const qx = rotation[0], qy = rotation[1], qz = rotation[2], qw = rotation[3]
+        const sq = qx * qx + qy * qy + qz * qz + qw * qw
+        if (Math.abs(sq - 1) < 1e-6) {
+          rqx = qx; rqy = qy; rqz = qz; rqw = qw
+        } else {
+          const norm = sq > 0 && Number.isFinite(sq) ? Math.sqrt(sq) : Math.hypot(qx, qy, qz, qw)
+          if (!Number.isFinite(norm) || !norm) throw new RangeError('Rotation requires a finite, nonzero quaternion')
+          const inv = 1 / norm
+          rqx = qx * inv; rqy = qy * inv; rqz = qz * inv; rqw = qw * inv
+        }
+      }
       if (count * INSTANCE_SIZE === data.length) {
         const enlarged = new Float32Array(data.length * 2)
         enlarged.set(data)
         data = enlarged
-      }
-      const x = position[0], y = position[1], z = position[2]
-      const sx = scale[0], sy = scale[1], sz = scale[2]
-      if (!(sx > 0 && sy > 0 && sz > 0 && Number.isFinite(sx + sy + sz))) {
-        throw new RangeError('Instance scale must contain three finite, positive values')
       }
       const r = color[0], g = color[1], b = color[2]
       const rawA = color.length === 4 ? color[3] : 1
@@ -70,36 +95,11 @@ export function instances(
       data[at + 10] = b
       const clampedUnlit = Number.isFinite(unlit) ? (unlit <= 0 ? 0 : unlit >= 1 ? 1 : unlit) : 0
       data[at + 11] = clampedUnlit
+      data[at + 12] = rqx
+      data[at + 13] = rqy
+      data[at + 14] = rqz
+      data[at + 15] = rqw
       if (clampedUnlit <= 0.65) castsShadows = true
-      if (typeof rotation === 'number') {
-        data[at + 12] = 0
-        data[at + 14] = 0
-        if (rotation === 0) {
-          data[at + 13] = 0
-          data[at + 15] = 1
-        } else {
-          const half = rotation * 0.5
-          data[at + 13] = Math.sin(half)
-          data[at + 15] = Math.cos(half)
-        }
-      } else {
-        const qx = rotation[0], qy = rotation[1], qz = rotation[2], qw = rotation[3]
-        const sq = qx * qx + qy * qy + qz * qz + qw * qw
-        if (Math.abs(sq - 1) < 1e-6) {
-          data[at + 12] = qx
-          data[at + 13] = qy
-          data[at + 14] = qz
-          data[at + 15] = qw
-        } else {
-          const norm = sq > 0 && Number.isFinite(sq) ? Math.sqrt(sq) : Math.hypot(qx, qy, qz, qw)
-          if (!Number.isFinite(norm) || !norm) throw new RangeError('Rotation requires a finite, nonzero quaternion')
-          const inv = 1 / norm
-          data[at + 12] = qx * inv
-          data[at + 13] = qy * inv
-          data[at + 14] = qz * inv
-          data[at + 15] = qw * inv
-        }
-      }
       if (tag) {
         meta ??= {}
         meta.tags ??= []

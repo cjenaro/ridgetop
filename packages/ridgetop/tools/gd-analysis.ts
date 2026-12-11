@@ -6,10 +6,14 @@ export const GD_KEYWORDS: ReadonlySet<string> = new Set([
   'class', 'class_name', 'extends', 'is', 'in', 'as', 'self', 'super', 'signal', 'func',
   'static', 'const', 'enum', 'var', 'breakpoint', 'preload', 'await', 'yield', 'assert',
   'void', 'PI', 'TAU', 'INF', 'NAN', 'and', 'or', 'not', 'true', 'false', 'null',
+  'trait', 'namespace',
   // Common Godot built-in functions/types/Object methods/singletons that collide with JS variable names
   'RT', 'get', 'set', 'call', 'free', 'new', 'duplicate', 'connect', 'Input', 'Time', 'OS', 'Engine', 'JSON',
   'str', 'int', 'float', 'bool', 'range', 'load', 'print', 'len', 'min', 'max', 'abs', 'sign',
-  'round', 'floor', 'ceil', 'clamp', 'lerp', 'sqrt', 'sin', 'cos', 'tan', 'atan2', 'exp', 'pow',
+  'minf', 'mini', 'maxf', 'maxi', 'absf', 'absi', 'signf', 'signi',
+  'round', 'roundf', 'roundi', 'floor', 'floorf', 'floori', 'ceil', 'ceilf', 'ceili',
+  'clamp', 'clampf', 'clampi', 'lerp', 'sqrt', 'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'atan2',
+  'exp', 'log', 'pow', 'randf', 'randi', 'seed', 'typeof', 'is_nan', 'is_inf', 'is_finite', 'is_same', 'hash',
   'Vector2', 'Vector3', 'Color', 'Array', 'Dictionary', 'String', 'Node', 'Object', 'Resource', 'Callable', 'Variant', 'Rect2'
 ])
 
@@ -161,6 +165,31 @@ export function findBoxedVars(root: ts.Node): Set<string> {
     if (ts.isTypeNode(p) || ts.isTypeReferenceNode(p)) return false
     return true
   }
+  function markAssignTargets(expr: ts.Expression) {
+    let target = unwrapTs(expr)
+    while (ts.isParenthesizedExpression(target)) target = unwrapTs(target.expression)
+    if (ts.isIdentifier(target)) {
+      markRef(target.text, true)
+    } else if (ts.isBinaryExpression(target) && target.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+      markAssignTargets(target.left)
+    } else if (ts.isArrayLiteralExpression(target)) {
+      for (const el of target.elements) {
+        if (ts.isOmittedExpression(el)) continue
+        if (ts.isSpreadElement(el)) markAssignTargets(el.expression)
+        else markAssignTargets(el)
+      }
+    } else if (ts.isObjectLiteralExpression(target)) {
+      for (const prop of target.properties) {
+        if (ts.isShorthandPropertyAssignment(prop)) {
+          markRef(prop.name.text, true)
+        } else if (ts.isPropertyAssignment(prop)) {
+          markAssignTargets(prop.initializer)
+        } else if (ts.isSpreadAssignment(prop)) {
+          markAssignTargets(prop.expression)
+        }
+      }
+    }
+  }
   function pass2(node: ts.Node) {
     if (isFuncBoundary(node)) {
       if (ts.isFunctionDeclaration(node) && node.name && stack.length > 1) {
@@ -175,12 +204,12 @@ export function findBoxedVars(root: ts.Node): Set<string> {
       return
     }
     if (ts.isBinaryExpression(node) && isAssignmentOp(node.operatorToken.kind)) {
-      if (ts.isIdentifier(node.left)) markRef(node.left.text, true)
+      markAssignTargets(node.left)
     } else if ((ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
       (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken)) {
       if (ts.isIdentifier(node.operand)) markRef(node.operand.text, true)
-    } else if ((ts.isForOfStatement(node) || ts.isForInStatement(node)) && ts.isIdentifier(node.initializer)) {
-      markRef(node.initializer.text, true)
+    } else if ((ts.isForOfStatement(node) || ts.isForInStatement(node)) && !ts.isVariableDeclarationList(node.initializer)) {
+      markAssignTargets(node.initializer)
     } else if (ts.isIdentifier(node) && isRefIdentifier(node)) {
       markRef(node.text, false)
     }

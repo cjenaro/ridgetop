@@ -59,6 +59,7 @@ export interface OtaReleaseResult {
 
 const ED25519_SPKI_PREFIX = Buffer.from('302a300506032b6570032100', 'hex')
 const VALID_HOST_HEADER_RE = /^[a-zA-Z0-9.-]+(?::\d{1,5})?$/
+const MAX_RETAINED_DEV_BUNDLES = 8
 
 const ALREADY_COMPRESSED_EXTS = new Set([
   '.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif',
@@ -97,16 +98,31 @@ export function generateOtaSigningKeyPair(): OtaSigningKeyPair {
   }
 }
 
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code <= 0x1f || code === 0x7f) return true
+  }
+  return false
+}
+
+function assertOtaSigningField(name: string, value: string): string {
+  if (typeof value !== 'string' || !value || hasControlChar(value)) {
+    throw new RangeError(`Invalid OTA manifest field "${name}": must be a non-empty string without control characters or newlines`)
+  }
+  return value
+}
+
 /** Canonical byte payload signed by Ed25519 and verified identically in JS, Swift, and Java. */
 export function canonicalOtaSigningPayload(manifest: Pick<OtaManifest, 'appId' | 'channel' | 'version' | 'minNativeVersion' | 'sha256'>): Buffer {
   return Buffer.from(
     [
       'ridgetop-ota-v1',
-      manifest.appId,
-      manifest.channel,
-      manifest.version,
-      manifest.minNativeVersion,
-      manifest.sha256.toLowerCase()
+      assertOtaSigningField('appId', manifest.appId),
+      assertOtaSigningField('channel', manifest.channel),
+      assertOtaSigningField('version', manifest.version),
+      assertOtaSigningField('minNativeVersion', manifest.minNativeVersion),
+      assertOtaSigningField('sha256', manifest.sha256).toLowerCase()
     ].join('\n'),
     'utf8'
   )
@@ -412,30 +428,59 @@ export async function startOtaDevServer(options: OtaDevServerOptions): Promise<O
   const rebuildToken = options.rebuildToken ?? randomBytes(24).toString('hex')
   let buildCounter = 0
   let current: { manifest: OtaManifest; zipData: Buffer; bundleFileName: string } | null = null
-  let rebuildInFlight: Promise<OtaManifest> | null = null
+  const bundles = new Map<string, Buffer>()
+  let activeBuild: Promise<OtaManifest> | null = null
+  let queuedBuild: Promise<OtaManifest> | null = null
+
+  async function runSingleBuild(): Promise<OtaManifest> {
+    buildCounter++
+    const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)
+    const version = `${baseVersion}+local.${stamp}.${buildCounter}`
+    const built = await options.buildBundle(version)
+    const bundleFileName = `bundle-${sanitizeOtaVersion(built.manifest.version)}.zip`
+    const manifest: OtaManifest = {
+      ...built.manifest,
+      channel,
+      bundleUrl: `./${bundleFileName}`
+    }
+    if (bundles.has(bundleFileName)) bundles.delete(bundleFileName)
+    bundles.set(bundleFileName, built.zipData)
+    while (bundles.size > MAX_RETAINED_DEV_BUNDLES) {
+      const oldestKey = bundles.keys().next().value
+      if (oldestKey === undefined) break
+      bundles.delete(oldestKey)
+    }
+    current = {
+      manifest,
+      zipData: built.zipData,
+      bundleFileName
+    }
+    return manifest
+  }
 
   function rebuild(): Promise<OtaManifest> {
-    if (rebuildInFlight) return rebuildInFlight
-    rebuildInFlight = (async () => {
-      buildCounter++
-      const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)
-      const version = `${baseVersion}+local.${stamp}.${buildCounter}`
-      const built = await options.buildBundle(version)
-      const bundleFileName = `bundle-${sanitizeOtaVersion(built.manifest.version)}.zip`
-      current = {
-        manifest: {
-          ...built.manifest,
-          channel,
-          bundleUrl: `./${bundleFileName}`
-        },
-        zipData: built.zipData,
-        bundleFileName
-      }
-      return current.manifest
-    })().finally(() => {
-      rebuildInFlight = null
-    })
-    return rebuildInFlight
+    if (!activeBuild && !queuedBuild) {
+      const promise = runSingleBuild().finally(() => {
+        if (activeBuild === promise) activeBuild = null
+      })
+      activeBuild = promise
+      return promise
+    }
+    if (!queuedBuild) {
+      const waitFor = activeBuild ?? Promise.resolve()
+      const queued = waitFor.then(
+        () => undefined,
+        () => undefined
+      ).then(() => {
+        if (queuedBuild === queued) queuedBuild = null
+        activeBuild = queued
+        return runSingleBuild()
+      }).finally(() => {
+        if (activeBuild === queued) activeBuild = null
+      })
+      queuedBuild = queued
+    }
+    return queuedBuild
   }
 
   await rebuild()
@@ -496,13 +541,18 @@ export async function startOtaDevServer(options: OtaDevServerOptions): Promise<O
       return
     }
 
-    if (req.method === 'GET' && current && pathname === `/${channel}/${current.bundleFileName}`) {
-      res.writeHead(200, {
-        'Content-Type': 'application/zip',
-        'Content-Length': String(current.zipData.length)
-      })
-      res.end(current.zipData)
-      return
+    const bundlePrefix = `/${channel}/`
+    if (req.method === 'GET' && pathname.startsWith(bundlePrefix)) {
+      const requestedFile = pathname.slice(bundlePrefix.length)
+      const bundleZip = bundles.get(requestedFile)
+      if (bundleZip) {
+        res.writeHead(200, {
+          'Content-Type': 'application/zip',
+          'Content-Length': String(bundleZip.length)
+        })
+        res.end(bundleZip)
+        return
+      }
     }
 
     res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
@@ -533,6 +583,8 @@ export async function startOtaDevServer(options: OtaDevServerOptions): Promise<O
     rebuildToken,
     rebuild,
     close: () => new Promise<void>((resolveClose, rejectClose) => {
+      bundles.clear()
+      current = null
       server.close(err => (err ? rejectClose(err) : resolveClose()))
       server.closeIdleConnections?.()
     })

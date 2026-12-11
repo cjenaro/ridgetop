@@ -129,10 +129,11 @@ function normalizeUniformValue(info: ShaderUniformInfo, value: ShaderUniformValu
   if (value.length < info.components) {
     throw new RangeError(`Uniform '${info.name}' (${info.type}) expects at least ${info.components} numbers, got ${value.length}`)
   }
+  for (let i = 0; i < info.components; i++) {
+    if (!Number.isFinite(value[i])) throw new RangeError(`Uniform '${info.name}' component ${i} must be finite`)
+  }
   for (let i = 0; i < 4; i++) {
-    const v = i < info.components ? value[i] : 0
-    if (!Number.isFinite(v)) throw new RangeError(`Uniform '${info.name}' component ${i} must be finite`)
-    out[offset + i] = v
+    out[offset + i] = i < info.components ? value[i] : 0
   }
 }
 

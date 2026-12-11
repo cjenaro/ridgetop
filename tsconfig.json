@@ -10,5 +10,5 @@
     "noEmit": true
   },
   "include": ["*.ts", "models/**/*.ts", "test/**/*.ts", "tools/**/*.ts"],
-  "exclude": ["dist", "node_modules", "packages", "examples"]
+  "exclude": ["dist", "node_modules", "packages", "examples", "test/**/*.tear.ts"]
 }

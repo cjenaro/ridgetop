@@ -286,7 +286,7 @@ function createRoomServiceImpl<World, Player, Snapshot extends object, Input>({
     world: World,
     identity: string | undefined,
     resume: string
-  ): { ok: true; room: Room; isNewRoom: boolean; member: Member; token: string } | { ok: false; status: number; message: string } {
+  ): { ok: true; room: Room; isNewRoom: boolean; isNewMember: boolean; member: Member; token: string } | { ok: false; status: number; message: string } {
     let room = rooms.get(key)
     const isNewRoom = !room
     if (!room) {
@@ -297,6 +297,7 @@ function createRoomServiceImpl<World, Player, Snapshot extends object, Input>({
     if (member && member.identity !== identity) return { ok: false, status: 401, message: '' }
     if (member?.transport) return { ok: false, status: 409, message: 'Player already connected' }
     let token = resume
+    const isNewMember = !member
     if (!member) {
       const used = new Set(Array.from(room.members.values(), item => item.slot))
       if (used.size >= 8) return { ok: false, status: 409, message: 'Room is full' }
@@ -322,7 +323,7 @@ function createRoomServiceImpl<World, Player, Snapshot extends object, Input>({
       room.members.set(token, member)
     }
     if (isNewRoom) rooms.set(key, room)
-    return { ok: true, room, isNewRoom, member, token }
+    return { ok: true, room, isNewRoom, isNewMember, member, token }
   }
 
   function applyInputPayload(room: Room, member: Member, raw: unknown): boolean {
@@ -436,7 +437,8 @@ function createRoomServiceImpl<World, Player, Snapshot extends object, Input>({
       return false
     }
 
-    const { room, member, token } = result
+    const { room, isNewMember, member, token } = result
+    const previousExpiresAt = member.expiresAt
     const welcomeFrame = encodeWsFrame(0x1, Buffer.from(JSON.stringify({ type: 'welcome', id: member.id, token }), 'utf8'))
     let transport: MemberTransport | undefined
 
@@ -476,8 +478,13 @@ function createRoomServiceImpl<World, Player, Snapshot extends object, Input>({
     })
 
     if (!conn) {
-      member.expiresAt = performance.now() + resumeMs
-      startTimer()
+      if (isNewMember) {
+        removeMember(key, room, token, member)
+      } else {
+        member.transport = null
+        member.expiresAt = Number.isFinite(previousExpiresAt) ? previousExpiresAt : performance.now() + resumeMs
+        startTimer()
+      }
       return false
     }
     return true

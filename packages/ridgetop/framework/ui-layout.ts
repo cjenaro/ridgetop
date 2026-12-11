@@ -203,7 +203,8 @@ function arrangeNode(
   let totalGrow = 0
   const sizes = children.map(child => {
     const measured = cache.get(child) ?? { width: 0, height: 0 }
-    const grow = child.style?.grow ?? (child.kind === 'spacer' ? 1 : 0)
+    const rawGrow = child.style?.grow ?? (child.kind === 'spacer' ? 1 : 0)
+    const grow = Number.isFinite(rawGrow) && rawGrow > 0 ? rawGrow : 0
     const baseMain = isRow ? measured.width : measured.height
     fixedMain += grow > 0 ? 0 : baseMain
     totalGrow += grow
@@ -212,7 +213,7 @@ function arrangeNode(
 
   const remaining = Math.max(0, mainAvail - fixedMain - totalGap)
   const allocated = sizes.map(item => {
-    const rawMain = item.grow > 0 ? (remaining * item.grow) / totalGrow : item.baseMain
+    const rawMain = item.grow > 0 && totalGrow > 0 ? (remaining * item.grow) / totalGrow : item.baseMain
     const main = isRow
       ? clamp(rawMain, item.child.style?.minWidth, item.child.style?.maxWidth)
       : clamp(rawMain, item.child.style?.minHeight, item.child.style?.maxHeight)

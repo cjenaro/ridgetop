@@ -613,33 +613,59 @@ export function getActiveTacticDeckUids(
 ): string[] {
   const owned = campaign.tactics
   if (owned.length === 0) return []
-  const ownedSet = new Set<string>(owned.map(t => t.uid))
+  const ownedByUid = new Map<string, OwnedTacticCard>()
+  for (const t of owned) ownedByUid.set(t.uid, t)
   const minFloor = Math.min(MIN_TACTIC_DECK, owned.length)
 
   if (Array.isArray(campaign.activeTacticDeckUids) && campaign.activeTacticDeckUids.length > 0) {
     const valid: string[] = []
     const seen = new Set<string>()
+    const copiesById = new Map<string, number>()
     for (const uid of campaign.activeTacticDeckUids) {
-      if (!ownedSet.has(uid) || seen.has(uid)) continue
+      const card = ownedByUid.get(uid)
+      if (!card || seen.has(uid)) continue
+      const copies = copiesById.get(card.tacticId) ?? 0
+      if (copies >= MAX_TACTIC_COPIES_PER_DECK) continue
       seen.add(uid)
+      copiesById.set(card.tacticId, copies + 1)
       valid.push(uid)
       if (valid.length >= MAX_TACTIC_DECK) break
     }
     if (valid.length > 0) {
       // Top up only if corrupted/salvaged below minimum playable floor
       if (valid.length < minFloor) {
-        for (const t of owned) {
+        const candidates: { card: OwnedTacticCard; score: number; idx: number }[] = []
+        const tempCopies = new Map<string, number>(copiesById)
+        for (let i = 0; i < owned.length; i++) {
+          const t = owned[i]
           if (seen.has(t.uid)) continue
-          seen.add(t.uid)
-          valid.push(t.uid)
+          const copies = tempCopies.get(t.tacticId) ?? 0
+          if (copies >= MAX_TACTIC_COPIES_PER_DECK) continue
+          tempCopies.set(t.tacticId, copies + 1)
+          candidates.push({ card: t, score: tacticRoleScore(t.tacticId, copies), idx: i })
+        }
+        candidates.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.idx - b.idx))
+        for (const entry of candidates) {
           if (valid.length >= minFloor) break
+          seen.add(entry.card.uid)
+          copiesById.set(entry.card.tacticId, (copiesById.get(entry.card.tacticId) ?? 0) + 1)
+          valid.push(entry.card.uid)
         }
       }
       return valid
     }
   }
 
-  return owned.slice(0, MAX_TACTIC_DECK).map(t => t.uid)
+  const fallback: string[] = []
+  const copiesById = new Map<string, number>()
+  for (const t of owned) {
+    const copies = copiesById.get(t.tacticId) ?? 0
+    if (copies >= MAX_TACTIC_COPIES_PER_DECK) continue
+    copiesById.set(t.tacticId, copies + 1)
+    fallback.push(t.uid)
+    if (fallback.length >= MAX_TACTIC_DECK) break
+  }
+  return fallback
 }
 
 /**
@@ -704,13 +730,13 @@ export function autoBuildTacticDeck(state: GameState): string[] {
     return []
   }
 
-  const targetCount = Math.min(MAX_TACTIC_DECK, owned.length)
   const seenPerId = new Map<string, number>()
   const scored: { card: OwnedTacticCard; score: number; cost: number; idx: number }[] = []
 
   for (let i = 0; i < owned.length; i++) {
     const card = owned[i]
     const copyIndex = seenPerId.get(card.tacticId) ?? 0
+    if (copyIndex >= MAX_TACTIC_COPIES_PER_DECK) continue
     seenPerId.set(card.tacticId, copyIndex + 1)
     const spec = TACTIC_BY_ID[card.tacticId]
     scored.push({
@@ -720,6 +746,7 @@ export function autoBuildTacticDeck(state: GameState): string[] {
       idx: i
     })
   }
+  const targetCount = Math.min(MAX_TACTIC_DECK, scored.length)
 
   scored.sort((a, b) => {
     if (b.score !== a.score) return b.score - a.score

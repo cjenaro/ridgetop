@@ -9,7 +9,7 @@ import { modelFromArtRecipe } from './art-recipe.ts'
 import type { ArtReview } from './art-review.ts'
 import { sendJson } from './host.ts'
 import {
-  REVIEW_UUID_RE, checkPin, checkReview, checkSpriteManifest, isRecord, isReviewStatus,
+  REVIEW_UUID_RE, TestingProtocolError, checkPin, checkReview, checkSpriteManifest, isRecord, isReviewStatus,
   protocolError, validateReviewComment, validateReviewId
 } from './testing-protocol.ts'
 
@@ -203,7 +203,12 @@ export function createArtReviewHandler(root: URL, options: ArtReviewHandlerOptio
       const entries: Awaited<ReturnType<typeof note>>[] = []
       const errors: string[] = []
       await Promise.all(files.map(async file => {
-        try { entries.push(await note(file.slice(0, -5))) } catch { errors.push(file) }
+        try {
+          entries.push(await note(file.slice(0, -5)))
+        } catch (error) {
+          if (errorCode(error) === 'ENOENT' || (error instanceof TestingProtocolError && error.status === 404)) return
+          errors.push(file)
+        }
       }))
       sendJson(res, { entries: entries.sort((a, b) => b.note.created.localeCompare(a.note.created)), errors })
     } else if (path === '/__testing/reviews' && req.method === 'POST') {
