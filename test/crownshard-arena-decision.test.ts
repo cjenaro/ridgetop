@@ -675,3 +675,39 @@ test('Honest 1-step JEV has zero 2-ply spoilers and falls for Preset 3 (prism_ga
   assert.equal(humanArena.phase, 'victory')
   assert.equal(humanArena.units.filter((u) => u.team === 'ally' && u.alive).length, 3)
 })
+
+test('Arena Decision Agent: suppresses repeated no-op Prism Twist spins while preserving beam-bending twists', () => {
+  // Preset 1 has Prism at (2,3) whose first twist bends Bone Archer into Pulse (2,2) (high value),
+  // and after that twist, spinning (2,3) again has no immediate telegraph gain.
+  const arena = createArenaState(1)
+  const agent = createArenaDecisionAgent({
+    getArena: () => arena,
+    getScreen: () => 'arena',
+    enterArena: () => {},
+    onActed: () => {}
+  })
+
+  const obs1 = agent.observe()
+  assert.ok(obs1 && obs1.ready)
+  const firstTwist = obs1.options.find((o) => o.id === 'card:prism_twist:2,3')
+  assert.ok(firstTwist, 'beam-bending Prism Twist (2,3) must be offered')
+  assert.equal(
+    firstTwist.description.includes('no immediate telegraph gain'),
+    false,
+    'beam-bending Prism Twist must not be tagged as no-op'
+  )
+
+  // Execute the valuable twist
+  assert.equal(agent.act('card:prism_twist:2,3'), true)
+
+  // Immediately after twisting (2,3), a second consecutive twist on (2,3) has no immediate gain
+  // and must be suppressed to prevent 360-degree spin loops.
+  const obs2 = agent.observe()
+  assert.ok(obs2 && obs2.ready)
+  const repeatTwist = obs2.options.find((o) => o.id === 'card:prism_twist:2,3')
+  assert.equal(
+    repeatTwist,
+    undefined,
+    'consecutive no-op Prism Twist on the same tile must be suppressed'
+  )
+})

@@ -101,9 +101,9 @@ const MAX_MOVES_IN_SELECTION = 3
 const MAX_DEPLOYS_IN_SELECTION = 4
 
 const ARENA_TACTICAL_RUBRIC =
-  'Select the best tactical action in Crownshard Shard Arena to defeat all enemies while keeping all 3 heroes alive. ' +
+  'Select the best tactical action in Crownshard Shard Arena to defeat all enemies while keeping all heroes alive. ' +
   'Prioritize: (1) instant Chasm/Cliff KOs and Pulse Shard chain detonations, ' +
-  '(2) bending enemy line telegraphs with Prism Shards (0 AP Prism Twist or Deploy Prism) to trigger 4 DMG friendly fire or detonate Pulse Shards, ' +
+  '(2) bending enemy line telegraphs with Prism Shards (Deploy Prism, or 0 AP Prism Twist ONLY when its preview shows a beam bend, friendly fire, Pulse trap, or reduced ally threat — never pick a no-op Prism Twist), ' +
   '(3) neutralizing threats to allies via forced movement or repositioning, ' +
   '(4) using hero skills and AP cards before ending turn. Choose end_turn when it wins via friendly fire or once all threats are neutralized and heroes have acted.'
 
@@ -500,6 +500,15 @@ function buildOptionDescription(
     notes.unshift('VICTORY!')
   }
 
+  if (
+    act.kind === 'card' &&
+    act.cardId === 'prism_twist' &&
+    notes.length === 1 &&
+    notes[0]?.startsWith('Prism ')
+  ) {
+    notes.push('no immediate telegraph gain (0 DMG)')
+  }
+
   if (notes.length === 0) {
     return `${legal.label} -> reposition/setup`
   }
@@ -536,7 +545,8 @@ function heroOrCardKeyFor(action: ArenaAction): string {
 
 function scoreAndRankOptions(
   arena: ArenaState,
-  beforeTele: TelegraphSummary
+  beforeTele: TelegraphSummary,
+  consecutiveTwistsByTile?: ReadonlyMap<string, number>
 ): readonly ScoredArenaCandidate[] {
   const legalActions = listLegalArenaActions(arena)
   const scored: ScoredArenaCandidate[] = []
@@ -631,8 +641,16 @@ function scoreAndRankOptions(
         const spec = ARENA_USABLE_CARD_BY_ID[act.cardId]
         // 0-AP prism twist: honest 1-step evaluation only (no 2-ply lookahead)
         if (act.cardId === 'prism_twist') {
-          if (threatReduced <= 0 && ffGained <= 0 && pulseTrapsGained <= 0) {
-            score -= 20
+          const tileKey = `${act.col},${act.row}`
+          const priorTwists = consecutiveTwistsByTile?.get(tileKey) ?? 0
+          const hasImmediateGain = threatReduced > 0 || ffGained > 0 || pulseTrapsGained > 0
+          // Never allow a 4th consecutive twist on the same prism (full 360° cycle),
+          // and suppress repeated no-op twists on a prism that already produced no gain.
+          if (priorTwists >= 3 || (!hasImmediateGain && priorTwists >= 1)) {
+            continue
+          }
+          if (!hasImmediateGain) {
+            score -= 65
           }
         } else {
           // Small AP conservation bias so free hero skills beat spending AP for identical low value
@@ -730,7 +748,8 @@ function scoreAndRankOptions(
     }
   }
 
-  // 2b. Ensure each available tactic card kind (including quiet deploy/twist/shift setups) gets representation
+  // 2b. Ensure each available tactic card kind (including quiet deploy/shift setups) gets representation.
+  // Never force-inject a no-op prism_twist (score <= 0) just to fill diversity.
   const cardKeys: readonly string[] = [
     'card:deploy_prism',
     'card:deploy_pulse',
@@ -740,7 +759,7 @@ function scoreAndRankOptions(
   for (const cardKey of cardKeys) {
     if ((keyCounts.get(cardKey) ?? 0) > 0) continue
     const cardCand = scored.find((c) => c.heroOrCardKey === cardKey)
-    if (cardCand) {
+    if (cardCand && (cardKey !== 'card:prism_twist' || cardCand.score > 0)) {
       tryAdd(cardCand)
     }
   }
@@ -771,10 +790,19 @@ function scoreAndRankOptions(
 export function createArenaDecisionAgent(host: ArenaDecisionAgentHost): DecisionAgentAdapter {
   let latestChoices = new Map<string, ArenaLegalAction>()
   let latestSnapshot: ArenaSnapshotToken | null = null
+  const consecutiveTwistsByTile = new Map<string, number>()
+  let twistArenaRef: ArenaState | null = null
+  let twistTurn = -1
 
   const clearSnapshot = () => {
     latestChoices.clear()
     latestSnapshot = null
+  }
+
+  const resetTwistTracking = () => {
+    consecutiveTwistsByTile.clear()
+    twistArenaRef = null
+    twistTurn = -1
   }
 
   return {
@@ -786,12 +814,14 @@ export function createArenaDecisionAgent(host: ArenaDecisionAgentHost): Decision
       const screen = host.getScreen?.()
       if (!arena || (screen !== undefined && screen !== 'arena')) {
         clearSnapshot()
+        resetTwistTracking()
         host.enterArena()
         host.onActed()
         return
       }
       if (arena.phase === 'victory' || arena.phase === 'defeat') {
         clearSnapshot()
+        resetTwistTracking()
         if (host.restartArena) {
           host.restartArena(arena.presetIndex)
         } else {
@@ -842,9 +872,15 @@ export function createArenaDecisionAgent(host: ArenaDecisionAgentHost): Decision
         }
       }
 
+      if (arena !== twistArenaRef || arena.turn !== twistTurn) {
+        consecutiveTwistsByTile.clear()
+        twistArenaRef = arena
+        twistTurn = arena.turn
+      }
+
       const projectedTelegraphs = getProjectedTelegraphs(arena)
       const teleSummary = analyzeTelegraphs(arena, projectedTelegraphs)
-      const ranked = scoreAndRankOptions(arena, teleSummary)
+      const ranked = scoreAndRankOptions(arena, teleSummary, consecutiveTwistsByTile)
 
       latestChoices = new Map()
       latestSnapshot = captureArenaToken(arena)
@@ -939,6 +975,13 @@ export function createArenaDecisionAgent(host: ArenaDecisionAgentHost): Decision
 
       const res = executeArenaAction(arena, chosen.action)
       if (!res.valid) return false
+
+      if (chosen.action.kind === 'card' && chosen.action.cardId === 'prism_twist') {
+        const tileKey = `${chosen.action.col},${chosen.action.row}`
+        consecutiveTwistsByTile.set(tileKey, (consecutiveTwistsByTile.get(tileKey) ?? 0) + 1)
+      } else {
+        consecutiveTwistsByTile.clear()
+      }
 
       host.onActed()
       return true

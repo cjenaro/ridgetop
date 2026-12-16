@@ -1,6 +1,7 @@
 import process from 'node:process'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { createDecisionApi, resolveDecisionEnv } from 'ridgetop/server'
 import {
   ARENA_CAMPAIGN_STAGES,
   createArenaStateForCampaignStage,
@@ -77,9 +78,33 @@ export interface CurveCheck {
   readonly detail: string
 }
 
+export interface LiveJevStepTranscript {
+  readonly step: number
+  readonly turn: number
+  readonly choice: string
+  readonly choiceLabel: string
+  readonly confidence: number | null
+  readonly topProbability: number | null
+  readonly latencyMs: number
+  readonly optionCount: number
+}
+
+export interface LiveJevStageResult {
+  readonly stageIndex: ArenaCampaignStageIndex
+  readonly stageId: string
+  readonly title: string
+  readonly curveBand: ArenaCampaignCurveBand
+  readonly model: string
+  readonly run: AgentRunResult
+  readonly avgLatencyMs: number
+  readonly transcript: readonly LiveJevStepTranscript[]
+  readonly error?: string
+}
+
 export interface CampaignBenchmarkReport {
   readonly stages: readonly StageBenchmarkReport[]
   readonly checks: readonly CurveCheck[]
+  readonly liveJev?: readonly LiveJevStageResult[]
 }
 
 interface HonestOptionView {
@@ -533,8 +558,144 @@ function formatOutcome(run: AgentRunResult): string {
   return `${tag} ${run.heroesAlive}/${run.heroesDeployed} T${run.turns}`
 }
 
+export async function runLiveJevCampaignStage(
+  stage: ArenaCampaignStageSpec,
+  options: { readonly token: string; readonly model?: string }
+): Promise<LiveJevStageResult> {
+  let arena = createArenaStateForCampaignStage(stage.stageId)
+  const heroesDeployed = countAliveHeroes(arena)
+  const agent = createArenaDecisionAgent({
+    getArena: () => arena,
+    getScreen: () => 'arena',
+    enterArena: () => {
+      arena = createArenaStateForCampaignStage(stage.stageId)
+    },
+    restartArena: () => {
+      arena = createArenaStateForCampaignStage(stage.stageId)
+    },
+    onActed: () => {}
+  })
+
+  const transcript: LiveJevStepTranscript[] = []
+  let totalLatencyMs = 0
+  let reportedModel = options.model ?? 'jev-latest'
+  let runError: string | undefined
+  const maxLiveSteps = 28
+
+  try {
+    for (let step = 1; step <= maxLiveSteps && arena.phase === 'player' && arena.turn <= MAX_TURNS; step++) {
+      const obs = agent.observe()
+      if (!obs || !obs.ready || obs.options.length === 0) break
+
+      const allowed = obs.options.filter((option) => isOptionAllowedForStage(option.id, stage))
+      if (allowed.length === 0) break
+
+      const turnBefore = arena.turn
+      if (allowed.length === 1) {
+        const only = allowed[0]
+        const ok = await agent.act(only.id, {
+          choice: only.id,
+          provider: 'jev',
+          model: reportedModel,
+          confidence: 1,
+          probabilities: { [only.id]: 1 },
+          latencyMs: 0,
+          cached: false
+        })
+        transcript.push({
+          step,
+          turn: turnBefore,
+          choice: only.id,
+          choiceLabel: only.label,
+          confidence: 1,
+          topProbability: 1,
+          latencyMs: 0,
+          optionCount: 1
+        })
+        if (ok === false) {
+          runError = `Action rejected at step ${step}: ${only.id}`
+          break
+        }
+        continue
+      }
+
+      const labels = allowed.map((o) => o.id)
+      const criteria = Object.fromEntries(allowed.map((o) => [o.id, o.description]))
+      const evidencePayload = obs.evidence.map((e) => ({ id: e.id, value: e.value }))
+
+      const api = createDecisionApi({
+        provider: 'jev',
+        token: options.token,
+        model: options.model,
+        labels,
+        rubric: obs.rubric,
+        criteria,
+        maxRequests: 1,
+        maxRequestBytes: 32_768,
+        maxResponseBytes: 32_768,
+        timeoutMs: 20_000
+      })
+
+      const startedAt = Date.now()
+      const detailed = await api.decideDetailed(
+        { input: obs.state, evidence: evidencePayload },
+        { useCache: false }
+      )
+      const stepLatency = detailed.latencyMs ?? Math.max(0, Date.now() - startedAt)
+      totalLatencyMs += stepLatency
+      if (detailed.model) reportedModel = detailed.model
+
+      const chosen = allowed.find((o) => o.id === detailed.label)
+      const ok = await agent.act(detailed.label, {
+        choice: detailed.label,
+        provider: 'jev',
+        model: detailed.model,
+        confidence: detailed.confidence,
+        probabilities: detailed.probabilities,
+        evidence: detailed.evidence,
+        evidenceProbabilities: detailed.evidenceProbabilities,
+        latencyMs: stepLatency,
+        cached: detailed.cached
+      })
+
+      transcript.push({
+        step,
+        turn: turnBefore,
+        choice: detailed.label,
+        choiceLabel: chosen?.label ?? detailed.label,
+        confidence: detailed.confidence ?? null,
+        topProbability: detailed.probabilities?.[detailed.label] ?? null,
+        latencyMs: stepLatency,
+        optionCount: allowed.length
+      })
+
+      if (ok === false) {
+        runError = `Action rejected at step ${step}: ${detailed.label}`
+        break
+      }
+    }
+  } catch (error) {
+    runError = error instanceof Error ? error.message : String(error)
+  }
+
+  const apiSteps = transcript.filter((t) => t.optionCount > 1).length
+  return {
+    stageIndex: stage.stageIndex,
+    stageId: stage.stageId,
+    title: stage.title,
+    curveBand: stage.curveBand,
+    model: reportedModel,
+    run: buildAgentRunResult(arena, heroesDeployed, transcript.length),
+    avgLatencyMs: apiSteps > 0 ? Math.round(totalLatencyMs / apiSteps) : 0,
+    transcript,
+    ...(runError ? { error: runError } : {})
+  }
+}
+
 export function formatCampaignBenchmarkReport(report: CampaignBenchmarkReport): string {
   const lines: string[] = []
+  const liveByStage = new Map(report.liveJev?.map((entry) => [entry.stageId, entry]) ?? [])
+  const hasLiveJev = liveByStage.size > 0
   const header =
     padRight('#', 2) +
     padRight('Stage', 18) +
@@ -542,17 +703,30 @@ export function formatCampaignBenchmarkReport(report: CampaignBenchmarkReport): 
     padRight('Heroes', 7) +
     padRight('Naive Greedy', 20) +
     padRight('Honest 1-Step', 20) +
+    (hasLiveJev ? padRight('Live JEV', 26) : '') +
     padRight('Multi-Step Solver', 20) +
     padRight('Lines', 7) +
     padRight('Sens', 7) +
     padRight('Min', 5) +
     'Diff'
   lines.push('Crownshard Shard Campaign — 7-Stage Pacing Benchmark')
+  if (hasLiveJev && report.liveJev?.[0]) {
+    lines.push(`Live JEV model: ${report.liveJev[0].model}`)
+  }
   lines.push('')
   lines.push(header)
   lines.push('-'.repeat(header.length))
   for (const stage of report.stages) {
     const sensPct = `${Math.round(stage.orderSensitivity * 100)}%`
+    const liveEntry = liveByStage.get(stage.stageId)
+    const liveCol = hasLiveJev
+      ? padRight(
+          liveEntry
+            ? `${formatOutcome(liveEntry.run)} (${liveEntry.run.steps}s)`
+            : '-',
+          26
+        )
+      : ''
     lines.push(
       padRight(String(stage.stageIndex), 2) +
         padRight(stage.stageId, 18) +
@@ -560,6 +734,7 @@ export function formatCampaignBenchmarkReport(report: CampaignBenchmarkReport): 
         padRight(String(stage.heroesDeployed), 7) +
         padRight(formatOutcome(stage.naive), 20) +
         padRight(formatOutcome(stage.honestOneStep), 20) +
+        liveCol +
         padRight(formatOutcome(stage.solver), 20) +
         padRight(String(stage.distinctWinningLines), 7) +
         padRight(sensPct, 7) +
@@ -572,20 +747,61 @@ export function formatCampaignBenchmarkReport(report: CampaignBenchmarkReport): 
   for (const check of report.checks) {
     lines.push(`${check.pass ? 'PASS' : 'VIOLATION'}  ${check.id}: ${check.detail}`)
   }
+  if (report.liveJev && report.liveJev.length > 0) {
+    const cleanWins = report.liveJev.filter((entry) => entry.run.cleanWin).length
+    const anyWins = report.liveJev.filter((entry) => entry.run.phase === 'victory').length
+    lines.push('')
+    lines.push(`Live JEV Summary -> Clean Wins: ${cleanWins}/${report.liveJev.length} | Any Victory: ${anyWins}/${report.liveJev.length}`)
+    for (const entry of report.liveJev) {
+      lines.push(`\n[${entry.stageIndex}: ${entry.title} (${entry.curveBand})] (${entry.model}, avg ${entry.avgLatencyMs}ms):`)
+      for (const step of entry.transcript) {
+        const probStr = step.topProbability !== null ? ` p=${step.topProbability.toFixed(2)}` : ''
+        const confStr = step.confidence !== null ? ` conf=${step.confidence.toFixed(2)}` : ''
+        lines.push(`  #${step.step} T${step.turn}: ${step.choiceLabel} (${step.choice})${probStr}${confStr} [${step.latencyMs}ms]`)
+      }
+      if (entry.error) {
+        lines.push(`  Error: ${entry.error}`)
+      }
+    }
+  }
   return lines.join('\n')
 }
 
 interface CliArgs {
   readonly json: boolean
+  readonly liveJev: boolean
 }
 
 function parseCliArgs(argv: readonly string[]): CliArgs {
-  return { json: argv.includes('--json') }
+  return {
+    json: argv.includes('--json'),
+    liveJev: argv.includes('--live-jev')
+  }
 }
 
-function main(): void {
+async function main(): Promise<void> {
   const args = parseCliArgs(process.argv.slice(2))
-  const report = runCampaignBenchmark()
+  const baseReport = runCampaignBenchmark()
+  let report: CampaignBenchmarkReport = baseReport
+
+  if (args.liveJev) {
+    const envResolved = resolveDecisionEnv(process.env, process.cwd(), 'jev')
+    if (!envResolved.configuredProviders.jev || !envResolved.token) {
+      console.error('Note: --live-jev requested, but TYPESAFE_API_KEY / JEV_API_KEY is not configured.')
+    } else {
+      const liveJev: LiveJevStageResult[] = []
+      for (const stage of ARENA_CAMPAIGN_STAGES) {
+        liveJev.push(
+          await runLiveJevCampaignStage(stage, {
+            token: envResolved.token,
+            model: envResolved.model
+          })
+        )
+      }
+      report = { ...baseReport, liveJev }
+    }
+  }
+
   if (args.json) {
     console.log(JSON.stringify(report, null, 2))
   } else {
@@ -598,5 +814,5 @@ const isMain =
   resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 
 if (isMain) {
-  main()
+  await main()
 }
