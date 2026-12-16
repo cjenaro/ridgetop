@@ -40,11 +40,17 @@ async function runNode(scriptPath: string, args: readonly string[], cwd = repoRo
 
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 
+test.describe('cli', { concurrency: true }, () => {
 test('ridgetop CLI prints help, version, and rejects unknown commands', async () => {
   const pkg = JSON.parse(await readFile(ridgetopPkgPath, 'utf8')) as { version: string }
 
-  for (const args of [[], ['--help'], ['-h']]) {
-    const res = await runNode(cliBin, args)
+  const [helpResults, versionResults, unknown] = await Promise.all([
+    Promise.all([[], ['--help'], ['-h']].map(async args => ({ args, res: await runNode(cliBin, args) }))),
+    Promise.all(['--version', '-v'].map(async flag => ({ flag, res: await runNode(cliBin, [flag]) }))),
+    runNode(cliBin, ['does-not-exist'])
+  ])
+
+  for (const { args, res } of helpResults) {
     assert.equal(res.code, 0, `expected exit 0 for ${JSON.stringify(args)}`)
     assert.match(res.stdout, /Ridgetop CLI/)
     assert.match(res.stdout, /create <dir>/)
@@ -54,13 +60,11 @@ test('ridgetop CLI prints help, version, and rejects unknown commands', async ()
     assert.match(res.stdout, /art-library/)
   }
 
-  for (const flag of ['--version', '-v']) {
-    const res = await runNode(cliBin, [flag])
+  for (const { flag, res } of versionResults) {
     assert.equal(res.code, 0, `expected exit 0 for ${flag}`)
     assert.equal(res.stdout.trim(), pkg.version)
   }
 
-  const unknown = await runNode(cliBin, ['does-not-exist'])
   assert.equal(unknown.code, 1)
   assert.match(unknown.stderr, /Unknown ridgetop command "does-not-exist"/)
 })
@@ -472,4 +476,5 @@ test('rt test preserves default test/*.test.ts when value-taking flags are passe
   const res = await runNode(rtBin, ['test', '--test-name-pattern', 'cli-ui detects human vs agent vs json modes accurately'])
   assert.equal(res.code, 0, res.stderr)
   assert.match(res.stdout, /^OK test /m)
+})
 })

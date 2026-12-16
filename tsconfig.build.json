@@ -5,7 +5,7 @@
     "noEmitOnError": true,
     "rootDir": ".",
     "outDir": "dist",
-    "declaration": true,
+    "tsBuildInfoFile": "node_modules/.cache/tsbuildinfo/root.build.tsbuildinfo",
     "sourceMap": true
   },
   "include": ["*.ts", "models/**/*.ts"]

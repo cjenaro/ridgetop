@@ -38,6 +38,7 @@ function parseGlb(buffer: Buffer) {
   return { json, binLength }
 }
 
+test.describe('packaging', { concurrency: true }, () => {
 test('bakeIconPng, encodeGlb, and bakeMotifWav produce valid binary assets', () => {
   const kit = createArtKit()
   const group = kit.group()
@@ -884,4 +885,5 @@ test('canonical ASSET_MIME_TYPES and lookupAssetMime stay consistent across host
   assert.equal(lookupAssetMime('.unknown'), 'application/octet-stream')
   assert.equal(lookupAssetMime(''), 'application/octet-stream')
   assert.ok(Object.isFrozen(ASSET_MIME_TYPES))
+})
 })

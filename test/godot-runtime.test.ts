@@ -14,18 +14,25 @@ import {
   resolveGodotRuntimeTemplatePath
 } from '../packages/ridgetop/framework/server.ts'
 
-async function findGodot(): Promise<string | null> {
-  if (process.env.GODOT_BIN) return process.env.GODOT_BIN
-  const which = spawnSync('which', ['godot4', 'godot'], { encoding: 'utf8' })
-  const found = which.stdout?.trim().split('\n')[0]
-  if (found) return found
-  const appsDir = join(process.env.HOME ?? '', 'Applications')
-  try {
-    const entries = await readdir(appsDir)
-    const match = entries.filter(name => /^Godot_v4\..*linux/i.test(name)).sort().at(-1)
-    if (match) return join(appsDir, match)
-  } catch {}
-  return null
+let cachedGodotPromise: Promise<string | null> | undefined
+
+function findGodot(): Promise<string | null> {
+  if (!cachedGodotPromise) {
+    cachedGodotPromise = (async () => {
+      if (process.env.GODOT_BIN) return process.env.GODOT_BIN
+      const which = spawnSync('which', ['godot4', 'godot'], { encoding: 'utf8' })
+      const found = which.stdout?.trim().split('\n')[0]
+      if (found) return found
+      const appsDir = join(process.env.HOME ?? '', 'Applications')
+      try {
+        const entries = await readdir(appsDir)
+        const match = entries.filter(name => /^Godot_v4\..*linux/i.test(name)).sort().at(-1)
+        if (match) return join(appsDir, match)
+      } catch {}
+      return null
+    })()
+  }
+  return cachedGodotPromise
 }
 
 function makeTestAssets() {
@@ -47,6 +54,7 @@ function makeTestAssets() {
   }
 }
 
+test.describe('godot-runtime', { concurrency: true }, () => {
 test('exportGodotProject emits clean GDScript 4 scripts/ridgetop_runtime.gd and wires main.gd', async t => {
   const outDir = await mkdtemp(join(tmpdir(), 'ridgetop-godot-rt-syntax-'))
   t.after(() => rm(outDir, { recursive: true, force: true }))
@@ -728,4 +736,5 @@ func _has_shader_mat(n: Node) -> bool:
     drew: true,
     measure_ok: true
   })
+})
 })

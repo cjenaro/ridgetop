@@ -13,8 +13,13 @@ function isRuntimeName(name: string): name is RuntimeName {
 }
 
 const names = process.argv.slice(2)
+const targets: RuntimeName[] = []
 for (const name of names.length ? names : Object.keys(runtimes)) {
   if (!isRuntimeName(name)) throw new Error('Unknown runtime: ' + name)
+  targets.push(name)
+}
+
+async function runRuntimeSmoke(name: RuntimeName): Promise<void> {
   const [command, ...args] = runtimes[name]
   const server = await startHostedServer({
     command,
@@ -98,3 +103,5 @@ for (const name of names.length ? names : Object.keys(runtimes)) {
     await server.stop()
   }
 }
+
+await Promise.all(targets.map(name => runRuntimeSmoke(name)))

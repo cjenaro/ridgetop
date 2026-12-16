@@ -22,21 +22,28 @@ import { compileTsProjectToGodot, compileTsToGd, renderRtGd } from '../packages/
 const execFileAsync = promisify(execFile)
 const repoRoot = fileURLToPath(new URL('../', import.meta.url))
 
-async function findGodot(): Promise<string | null> {
-  const candidates = [
-    process.env.RIDGETOP_GODOT,
-    '/home/jenaro/Applications/Godot_v4.7.2-stable_linux.x86_64',
-    'godot',
-    'godot4'
-  ].filter(Boolean) as string[]
-  for (const bin of candidates) {
-    try {
-      if (bin.startsWith('/')) await access(bin)
-      await execFileAsync(bin, ['--version'], { timeout: 5000 })
-      return bin
-    } catch {}
+let cachedGodotPromise: Promise<string | null> | undefined
+
+function findGodot(): Promise<string | null> {
+  if (!cachedGodotPromise) {
+    cachedGodotPromise = (async () => {
+      const candidates = [
+        process.env.RIDGETOP_GODOT,
+        '/home/jenaro/Applications/Godot_v4.7.2-stable_linux.x86_64',
+        'godot',
+        'godot4'
+      ].filter(Boolean) as string[]
+      for (const bin of candidates) {
+        try {
+          if (bin.startsWith('/')) await access(bin)
+          await execFileAsync(bin, ['--version'], { timeout: 5000 })
+          return bin
+        } catch {}
+      }
+      return null
+    })()
   }
-  return null
+  return cachedGodotPromise
 }
 
 async function runGodotHarness(godot: string, projectDir: string, scriptSource: string) {
@@ -52,6 +59,7 @@ async function runGodotHarness(godot: string, projectDir: string, scriptSource: 
   return JSON.parse(line.slice('PARITY_JSON:'.length))
 }
 
+test.describe('ts-to-gd', { concurrency: true }, () => {
 test('TS -> GDScript compiler compiles real Beacon Run simulation and matches Node across all 6 course replays in Godot 4', async t => {
   const projectDir = await mkdtemp(join(tmpdir(), 'ridgetop-gd-beacon-'))
   t.after(() => rm(projectDir, { recursive: true, force: true }))
@@ -1128,4 +1136,5 @@ func _init() -> void:
   assert.deepEqual(gd.sortedNames, ['aldric', 'lyra', 'vesper'])
   assert.equal(gd.optFound, null)
   assert.equal(gd.optSome, null)
+})
 })

@@ -572,12 +572,23 @@ export async function gpuMeshes(
     let shadowPassDesc: GPURenderPassDescriptor | null = null
     let backdropColorAttachment: GPURenderPassColorAttachment | null = null
     let backdropPassDesc: GPURenderPassDescriptor | null = null
+    const backdropClearColor: GPUColorDict = { r: 0, g: 0, b: 0, a: 1 }
     let mainColorAttachment: GPURenderPassColorAttachment | null = null
     let mainDepthAttachment: GPURenderPassDepthStencilAttachment | null = null
     let mainPassDesc: GPURenderPassDescriptor | null = null
+    const mainClearColor: GPUColorDict = { r: 0, g: 0, b: 0, a: 1 }
     let postColorAttachment: GPURenderPassColorAttachment | null = null
     let postPassDesc: GPURenderPassDescriptor | null = null
+    const postClearColor: GPUColorDict = { r: 0, g: 0, b: 0, a: 1 }
     const submitList: GPUCommandBuffer[] = []
+
+    function setGpuColor(dst: GPUColorDict, src: readonly [number, number, number, number]): GPUColorDict {
+      dst.r = src[0]
+      dst.g = src[1]
+      dst.b = src[2]
+      dst.a = src[3]
+      return dst
+    }
 
     function encodeShadowPass(
       encoder: GPUCommandEncoder,
@@ -1015,11 +1026,11 @@ struct BlitOut {
               const packed = backdropShader.packUniforms(bw, bh, timeSec, lighting.sunDir)
               device.queue.writeBuffer(entry.uniformBuffer, 0, packed)
               if (!backdropColorAttachment || !backdropPassDesc) {
-                backdropColorAttachment = { view: backdropView, clearValue: clear, loadOp: 'clear', storeOp: 'store' }
+                backdropColorAttachment = { view: backdropView, clearValue: setGpuColor(backdropClearColor, clear), loadOp: 'clear', storeOp: 'store' }
                 backdropPassDesc = { colorAttachments: [backdropColorAttachment] }
               } else {
                 backdropColorAttachment.view = backdropView
-                backdropColorAttachment.clearValue = clear
+                backdropColorAttachment.clearValue = setGpuColor(backdropClearColor, clear)
               }
               const bpass = encoder.beginRenderPass(backdropPassDesc)
               bpass.setPipeline(entry.pipeline)
@@ -1046,7 +1057,7 @@ struct BlitOut {
           mainColorAttachment = {
             view: targetColorView,
             resolveTarget: useMsaa ? mainColorView : undefined,
-            clearValue: effectiveClear,
+            clearValue: setGpuColor(mainClearColor, effectiveClear),
             loadOp: 'clear',
             storeOp: useMsaa ? 'discard' : 'store'
           }
@@ -1064,7 +1075,7 @@ struct BlitOut {
           mainColorAttachment.view = targetColorView
           mainColorAttachment.resolveTarget = useMsaa ? mainColorView : undefined
           mainColorAttachment.storeOp = useMsaa ? 'discard' : 'store'
-          mainColorAttachment.clearValue = effectiveClear
+          mainColorAttachment.clearValue = setGpuColor(mainClearColor, effectiveClear)
           mainDepthAttachment.view = depthView
         }
 
@@ -1155,11 +1166,11 @@ struct BlitOut {
               const packed = ps.packUniforms(canvas.width, canvas.height, timeSec, lighting.sunDir)
               device.queue.writeBuffer(entry.uniformBuffer, 0, packed)
               if (!postColorAttachment || !postPassDesc) {
-                postColorAttachment = { view: dstView, clearValue: clear, loadOp: 'clear', storeOp: 'store' }
+                postColorAttachment = { view: dstView, clearValue: setGpuColor(postClearColor, clear), loadOp: 'clear', storeOp: 'store' }
                 postPassDesc = { colorAttachments: [postColorAttachment] }
               } else {
                 postColorAttachment.view = dstView
-                postColorAttachment.clearValue = clear
+                postColorAttachment.clearValue = setGpuColor(postClearColor, clear)
               }
               const ppass = encoder.beginRenderPass(postPassDesc)
               ppass.setPipeline(entry.pipeline)
@@ -1175,11 +1186,11 @@ struct BlitOut {
               if (fallbackBlit) {
                 const fbg = getFallbackBlitBindGroup(fallbackBlit, srcView, linearSampler)
                 if (!postColorAttachment || !postPassDesc) {
-                  postColorAttachment = { view: dstView, clearValue: clear, loadOp: 'clear', storeOp: 'store' }
+                  postColorAttachment = { view: dstView, clearValue: setGpuColor(postClearColor, clear), loadOp: 'clear', storeOp: 'store' }
                   postPassDesc = { colorAttachments: [postColorAttachment] }
                 } else {
                   postColorAttachment.view = dstView
-                  postColorAttachment.clearValue = clear
+                  postColorAttachment.clearValue = setGpuColor(postClearColor, clear)
                 }
                 const fpass = encoder.beginRenderPass(postPassDesc)
                 fpass.setPipeline(fallbackBlit)

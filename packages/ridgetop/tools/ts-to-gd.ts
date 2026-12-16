@@ -6,7 +6,7 @@ import ts from 'typescript'
 import { readGodotRuntimeTemplate } from '../framework/export-godot.ts'
 import { RIDGETOP_ALL_SPECIFIER_FILES, renderTestingNoopGd } from '../framework/manifest.ts'
 import { isMain } from '../framework/server.ts'
-import { analyzeModule, bindingContainsName } from './gd-analysis.ts'
+import { analyzeModule } from './gd-analysis.ts'
 import type { ImportResolver, ModuleAnalysis } from './gd-analysis.ts'
 import { emitModuleGd } from './gd-emit.ts'
 
@@ -105,23 +105,45 @@ async function resolveLocalModulePath(fromFile: string, specifier: string): Prom
   return raw
 }
 
-function fileDirectlyExports(sf: ts.SourceFile, symbol: string): boolean {
+const directExportsCache = new WeakMap<ts.SourceFile, Set<string>>()
+
+function getDirectExports(sf: ts.SourceFile): Set<string> {
+  const cached = directExportsCache.get(sf)
+  if (cached) return cached
+  const names = new Set<string>()
   for (const stmt of sf.statements) {
     const modifiers = ts.canHaveModifiers(stmt) ? ts.getModifiers(stmt) : undefined
     const isExported = Boolean(modifiers?.some(m => m.kind === ts.SyntaxKind.ExportKeyword))
     if (isExported) {
-      if (ts.isFunctionDeclaration(stmt) && stmt.name?.text === symbol) return true
+      if (ts.isFunctionDeclaration(stmt) && stmt.name) names.add(stmt.name.text)
       if (ts.isVariableStatement(stmt)) {
         for (const d of stmt.declarationList.declarations) {
-          if (bindingContainsName(d.name, symbol)) return true
+          collectBindingNames(d.name, names)
         }
       }
     }
     if (ts.isExportDeclaration(stmt) && !stmt.isTypeOnly && !stmt.moduleSpecifier && stmt.exportClause && ts.isNamedExports(stmt.exportClause)) {
-      if (stmt.exportClause.elements.some(el => !el.isTypeOnly && el.name.text === symbol)) return true
+      for (const el of stmt.exportClause.elements) {
+        if (!el.isTypeOnly) names.add(el.name.text)
+      }
     }
   }
-  return false
+  directExportsCache.set(sf, names)
+  return names
+}
+
+function collectBindingNames(name: ts.BindingName, out: Set<string>): void {
+  if (ts.isIdentifier(name)) {
+    out.add(name.text)
+    return
+  }
+  for (const el of name.elements) {
+    if (ts.isBindingElement(el)) collectBindingNames(el.name, out)
+  }
+}
+
+function fileDirectlyExports(sf: ts.SourceFile, symbol: string): boolean {
+  return getDirectExports(sf).has(symbol)
 }
 
 /** Resolve re-export barrels (including `export * from '...'` like `framework/index.ts`) to the actual defining `.ts`/`.js` file. */
@@ -129,11 +151,14 @@ async function resolveThroughBarrel(
   filePath: string,
   symbol: string,
   cache: Map<string, ts.SourceFile>,
+  barrelCache: Map<string, { file: string; symbol: string }>,
   depth = 0,
   seen = new Set<string>()
 ): Promise<{ file: string; symbol: string }> {
   if (depth >= 8) return { file: filePath, symbol }
   const key = `${filePath}::${symbol}`
+  const hit = barrelCache.get(key)
+  if (hit) return hit
   if (seen.has(key)) return { file: filePath, symbol }
   seen.add(key)
 
@@ -142,7 +167,11 @@ async function resolveThroughBarrel(
     sf = ts.createSourceFile(filePath, await readFile(filePath, 'utf8'), ts.ScriptTarget.ES2023, true, ts.ScriptKind.TS)
     cache.set(filePath, sf)
   }
-  if (fileDirectlyExports(sf, symbol)) return { file: filePath, symbol }
+  if (fileDirectlyExports(sf, symbol)) {
+    const result = { file: filePath, symbol }
+    barrelCache.set(key, result)
+    return result
+  }
 
   const starTargets: string[] = []
   for (const stmt of sf.statements) {
@@ -155,7 +184,9 @@ async function resolveThroughBarrel(
         if (el.isTypeOnly) continue
         if (el.name.text === symbol) {
           const nextSym = (el.propertyName ?? el.name).text
-          return resolveThroughBarrel(target, nextSym, cache, depth + 1, seen)
+          const result = await resolveThroughBarrel(target, nextSym, cache, barrelCache, depth + 1, seen)
+          barrelCache.set(key, result)
+          return result
         }
       }
     } else if (!stmt.exportClause) {
@@ -164,16 +195,21 @@ async function resolveThroughBarrel(
   }
 
   for (const target of starTargets) {
-    const resolved = await resolveThroughBarrel(target, symbol, cache, depth + 1, seen)
+    const resolved = await resolveThroughBarrel(target, symbol, cache, barrelCache, depth + 1, seen)
     let targetSf = cache.get(resolved.file)
     if (!targetSf) {
       targetSf = ts.createSourceFile(resolved.file, await readFile(resolved.file, 'utf8'), ts.ScriptTarget.ES2023, true, ts.ScriptKind.TS)
       cache.set(resolved.file, targetSf)
     }
-    if (fileDirectlyExports(targetSf, resolved.symbol)) return resolved
+    if (fileDirectlyExports(targetSf, resolved.symbol)) {
+      barrelCache.set(key, resolved)
+      return resolved
+    }
   }
 
-  return { file: filePath, symbol }
+  const fallback = { file: filePath, symbol }
+  barrelCache.set(key, fallback)
+  return fallback
 }
 
 const GODOT_TESTING_NOOP_GD = renderTestingNoopGd()
@@ -189,6 +225,7 @@ export async function compileTsProjectToGodot(options: CompileProjectOptions): P
   const rtPath = join(outDir, 'rt.gd')
 
   const astCache = new Map<string, ts.SourceFile>()
+  const barrelCache = new Map<string, { file: string; symbol: string }>()
   const visited = new Set<string>()
   const emitted: string[] = []
 
@@ -226,7 +263,7 @@ export async function compileTsProjectToGodot(options: CompileProjectOptions): P
           for (const el of bindings.elements) {
             if (el.isTypeOnly) continue
             const imported = (el.propertyName ?? el.name).text
-            const resolved = await resolveThroughBarrel(direct, imported, astCache)
+            const resolved = await resolveThroughBarrel(direct, imported, astCache, barrelCache)
             const relOut = computeRelOutputPath(resolved.file, rootDir).replace(/\.(?:ts|js)$/, '.gd')
             importMap.set(`${spec}::${imported}`, {
               resPath: `${resPrefix}/${relOut}`,
@@ -243,7 +280,7 @@ export async function compileTsProjectToGodot(options: CompileProjectOptions): P
           for (const el of stmt.exportClause.elements) {
             if (el.isTypeOnly) continue
             const imported = (el.propertyName ?? el.name).text
-            const resolved = await resolveThroughBarrel(direct, imported, astCache)
+            const resolved = await resolveThroughBarrel(direct, imported, astCache, barrelCache)
             const relOut = computeRelOutputPath(resolved.file, rootDir).replace(/\.(?:ts|js)$/, '.gd')
             importMap.set(`${spec}::${imported}`, {
               resPath: `${resPrefix}/${relOut}`,
@@ -257,16 +294,15 @@ export async function compileTsProjectToGodot(options: CompileProjectOptions): P
 
     for (const dep of importMap.values()) await compileOne(dep.absTarget)
 
-    const gd = compileTsToGd(source, relDisplay, {
-      rtResPath,
-      resolveImport(specifier, exportedName) {
-        const hit = importMap.get(`${specifier}::${exportedName}`)
-        if (hit) return { resPath: hit.resPath, exportName: hit.exportName }
-        const fallback = computeRelOutputPath(resolve(dirname(normalized), specifier.replace(/\.js$/, '.ts')), rootDir)
-          .replace(/\.(?:ts|js)$/, '.gd')
-        return { resPath: `${resPrefix}/${fallback}`, exportName: exportedName }
-      }
-    })
+    const resolveImport: ImportResolver = (specifier, exportedName) => {
+      const hit = importMap.get(`${specifier}::${exportedName}`)
+      if (hit) return { resPath: hit.resPath, exportName: hit.exportName }
+      const fallback = computeRelOutputPath(resolve(dirname(normalized), specifier.replace(/\.js$/, '.ts')), rootDir)
+        .replace(/\.(?:ts|js)$/, '.gd')
+      return { resPath: `${resPrefix}/${fallback}`, exportName: exportedName }
+    }
+    const analysis = analyzeModule(sf, resolveImport)
+    const gd = emitModuleGd(sf, relDisplay, rtResPath, analysis)
 
     const outFile = join(outDir, relDisplay.replace(/\.(?:ts|js)$/, '.gd'))
     await mkdir(dirname(outFile), { recursive: true })

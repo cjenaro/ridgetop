@@ -461,6 +461,11 @@ export class CliStepRunner {
     })
   }
 
+  async parallel(tasks: readonly (() => Promise<boolean>)[]): Promise<boolean> {
+    const results = await Promise.all(tasks.map(task => task()))
+    return results.every(Boolean)
+  }
+
   finish(): number {
     const totalMs = Math.round(performance.now() - this.startedAt)
     const failed = this.steps.find(step => !step.ok)

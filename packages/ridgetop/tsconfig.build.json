@@ -5,6 +5,7 @@
     "noEmitOnError": true,
     "rootDir": ".",
     "outDir": "dist",
+    "tsBuildInfoFile": "node_modules/.cache/tsbuildinfo/ridgetop.build.tsbuildinfo",
     "declaration": true,
     "sourceMap": true
   },

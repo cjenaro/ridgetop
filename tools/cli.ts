@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { existsSync } from 'node:fs'
 import { chmod, copyFile, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -48,6 +49,34 @@ function localBin(name: string): string {
   const ext = process.platform === 'win32' ? '.cmd' : ''
   return join(repoRoot, 'node_modules', '.bin', `${name}${ext}`)
 }
+
+function resolveTsCompiler(): string {
+  const override = process.env.RIDGETOP_TSC?.trim()
+  if (override) return localBin(override)
+  const tsgo = localBin('tsgo')
+  return existsSync(tsgo) ? tsgo : localBin('tsc')
+}
+
+function nodeEnvWithCompileCache(): NodeJS.ProcessEnv {
+  if (process.env.NODE_COMPILE_CACHE) return process.env
+  return {
+    ...process.env,
+    NODE_COMPILE_CACHE: join(repoRoot, 'node_modules', '.cache', 'node-compile-cache')
+  }
+}
+
+/** Heavy test files scheduled first (Longest Processing Time) so they never sit as a late tail straggler. */
+const HEAVY_TESTS_FIRST: readonly string[] = [
+  'test/ts-to-gd.test.ts',
+  'test/crownshard-level-gen.test.ts',
+  'test/cli.test.ts',
+  'test/packaging.test.ts',
+  'test/godot-runtime.test.ts',
+  'test/crownshard-arena-campaign.test.ts',
+  'test/crownshard-campaign-benchmark.test.ts',
+  'test/architecture.test.ts',
+  'test/physics3d.test.ts'
+]
 
 function rootHelpSpec(): HelpSpec {
   return {
@@ -107,7 +136,7 @@ function isExampleName(value: string): boolean {
 }
 
 async function runBuildSteps(runner: CliStepRunner, target: string): Promise<boolean> {
-  const tsc = localBin('tsc')
+  const tsc = resolveTsCompiler()
 
   if (target === 'all' || target === 'framework') {
     if (!await runner.exec('build:framework', tsc, ['-p', 'packages/ridgetop/tsconfig.build.json'], { cwd: repoRoot })) {
@@ -123,68 +152,76 @@ async function runBuildSteps(runner: CliStepRunner, target: string): Promise<boo
     if (!assetsOk) return false
   }
 
+  const parallelBuilds: (() => Promise<boolean>)[] = []
   if (target === 'all' || target === 'examples') {
     for (const example of EXAMPLES) {
-      if (!await runner.exec(`build:${example}`, tsc, ['-p', `examples/${example}/tsconfig.build.json`], { cwd: repoRoot })) {
-        return false
-      }
+      parallelBuilds.push(() =>
+        runner.exec(`build:${example}`, tsc, ['-p', `examples/${example}/tsconfig.build.json`], { cwd: repoRoot })
+      )
     }
   } else if (isExampleName(target)) {
-    if (!await runner.exec(`build:${target}`, tsc, ['-p', `examples/${target}/tsconfig.build.json`], { cwd: repoRoot })) {
-      return false
-    }
+    parallelBuilds.push(() =>
+      runner.exec(`build:${target}`, tsc, ['-p', `examples/${target}/tsconfig.build.json`], { cwd: repoRoot })
+    )
   }
 
   if (target === 'all' || target === 'root') {
-    if (!await runner.exec('build:root', tsc, ['-p', 'tsconfig.build.json'], { cwd: repoRoot })) {
-      return false
-    }
+    parallelBuilds.push(() =>
+      runner.exec('build:root', tsc, ['-p', 'tsconfig.build.json'], { cwd: repoRoot })
+    )
+  }
+
+  if (parallelBuilds.length > 0 && !await runner.parallel(parallelBuilds)) {
+    return false
   }
 
   if (target === 'all' || target === 'bundles') {
-    for (const [label, script] of BUNDLES) {
-      if (!await runner.exec(label, process.execPath, [script], { cwd: repoRoot })) {
-        return false
-      }
-    }
+    const env = nodeEnvWithCompileCache()
+    const ok = await runner.parallel(
+      BUNDLES.map(([label, script]) => () =>
+        runner.exec(label, process.execPath, [script], { cwd: repoRoot, env })
+      )
+    )
+    if (!ok) return false
   }
 
   return true
 }
 
 async function runTypecheckSteps(runner: CliStepRunner, target: string): Promise<boolean> {
-  const tsc = localBin('tsc')
+  const tsc = resolveTsCompiler()
+  const tasks: (() => Promise<boolean>)[] = []
 
   if (target === 'all' || target === 'framework') {
-    if (!await runner.exec('typecheck:framework', tsc, ['-p', 'packages/ridgetop/tsconfig.json'], { cwd: repoRoot })) {
-      return false
-    }
+    tasks.push(() => runner.exec('typecheck:framework', tsc, ['-p', 'packages/ridgetop/tsconfig.json'], { cwd: repoRoot }))
   }
   if (target === 'all' || target === 'examples') {
     for (const example of EXAMPLES) {
-      if (!await runner.exec(`typecheck:${example}`, tsc, ['-p', `examples/${example}/tsconfig.json`], { cwd: repoRoot })) {
-        return false
-      }
+      tasks.push(() => runner.exec(`typecheck:${example}`, tsc, ['-p', `examples/${example}/tsconfig.json`], { cwd: repoRoot }))
     }
   } else if (isExampleName(target)) {
-    if (!await runner.exec(`typecheck:${target}`, tsc, ['-p', `examples/${target}/tsconfig.json`], { cwd: repoRoot })) {
-      return false
-    }
+    tasks.push(() => runner.exec(`typecheck:${target}`, tsc, ['-p', `examples/${target}/tsconfig.json`], { cwd: repoRoot }))
   }
   if (target === 'all' || target === 'root') {
-    if (!await runner.exec('typecheck:root', tsc, ['-p', 'tsconfig.json'], { cwd: repoRoot })) {
-      return false
-    }
+    tasks.push(() => runner.exec('typecheck:root', tsc, ['-p', 'tsconfig.json'], { cwd: repoRoot }))
   }
-  return true
+  return tasks.length > 0 ? runner.parallel(tasks) : true
 }
 
 async function listUnitTests(): Promise<string[]> {
   const entries = await readdir(join(repoRoot, 'test'))
-  return entries
-    .filter(name => name.endsWith('.test.ts'))
-    .sort()
-    .map(name => join('test', name))
+  const all = new Set(
+    entries
+      .filter(name => name.endsWith('.test.ts'))
+      .sort()
+      .map(name => join('test', name))
+  )
+  const ordered: string[] = []
+  for (const heavy of HEAVY_TESTS_FIRST) {
+    if (all.delete(heavy)) ordered.push(heavy)
+  }
+  for (const rest of all) ordered.push(rest)
+  return ordered
 }
 
 function hasExplicitTestPositionals(args: readonly string[]): boolean {
@@ -299,19 +336,23 @@ async function runUnitTests(args: readonly string[], ui: CliUiOptions): Promise<
     ? ['--test', ...args]
     : ['--test', ...args, ...await listUnitTests()]
   const runner = new CliStepRunner(ui, 'test')
-  await runner.exec('unit tests', process.execPath, testArgs, { cwd: repoRoot })
+  await runner.exec('unit tests', process.execPath, testArgs, { cwd: repoRoot, env: nodeEnvWithCompileCache() })
   return runner.finish()
 }
 
 async function runCheck(ui: CliUiOptions): Promise<number> {
   const runner = new CliStepRunner(ui, 'check')
   if (!await runBuildSteps(runner, 'all')) return runner.finish()
-  if (!await runTypecheckSteps(runner, 'all')) return runner.finish()
-  if (!await runner.exec('lint', localBin('oxlint'), ['-c', '.oxlintrc.json'], { cwd: repoRoot })) {
-    return runner.finish()
-  }
+  // build:framework and build:<example> already typecheck their full source sets (noEmitOnError: true).
+  // Only root tsconfig.json adds test/** and tools/**, so run it concurrently with lint and unit tests.
+  const tsc = resolveTsCompiler()
   const testFiles = await listUnitTests()
-  await runner.exec('test', process.execPath, ['--test', ...testFiles], { cwd: repoRoot })
+  const testEnv = nodeEnvWithCompileCache()
+  await runner.parallel([
+    () => runner.exec('typecheck:root', tsc, ['-p', 'tsconfig.json'], { cwd: repoRoot }),
+    () => runner.exec('lint', localBin('oxlint'), ['-c', '.oxlintrc.json'], { cwd: repoRoot }),
+    () => runner.exec('test', process.execPath, ['--test', ...testFiles], { cwd: repoRoot, env: testEnv })
+  ])
   return runner.finish()
 }
 

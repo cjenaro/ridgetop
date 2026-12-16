@@ -2,6 +2,7 @@ data/
 dist/
 benchmarks/render/
 node_modules/
+*.tsbuildinfo
 *.tgz
 .env
 .env.*
