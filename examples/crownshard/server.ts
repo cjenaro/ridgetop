@@ -1,6 +1,6 @@
 import { createGameHost, isMain, startGameHost } from 'ridgetop/server'
 
-const files = ['index.html', 'game-ui.css']
+const files = ['index.html', 'game-ui.css', 'level-editor.html', 'level-editor.css']
 
 export function createCrownshardServer({ testing }: { testing?: boolean } = {}) {
   const source = import.meta.url.endsWith('.ts')

@@ -13,6 +13,8 @@ import {
 } from './simulation.ts'
 import { isUnitDowned } from './types.ts'
 import type { BattleState, GameState } from './types.ts'
+import { createArenaDecisionAgent } from './arena-decision-agent.ts'
+import type { ArenaDecisionAgentHost } from './arena-decision-agent.ts'
 
 interface PlanSnapshotToken {
   readonly battle: BattleState
@@ -32,6 +34,7 @@ export interface CrownshardDecisionAgentHost {
   readonly confirmDeployment: () => boolean
   readonly dismissOverlays?: () => void
   readonly onActed: () => void
+  readonly arena?: ArenaDecisionAgentHost
 }
 
 function shortActionLabel(plan: AutoBattleActionPlan): string {
@@ -55,12 +58,24 @@ function shortActionLabel(plan: AutoBattleActionPlan): string {
 export function createCrownshardDecisionAgent(host: CrownshardDecisionAgentHost): DecisionAgentAdapter {
   let latestPlans = new Map<string, AutoBattleActionPlan>()
   let latestSnapshot: PlanSnapshotToken | null = null
+  const arenaAdapter = host.arena ? createArenaDecisionAgent(host.arena) : null
+  const isArenaActive = (): boolean => Boolean(arenaAdapter && host.getScreen?.() === 'arena')
 
   return {
     name: 'Crownshard Tactical Agent',
     description: 'Turn-based grid tactics powered by the Ridgetop Decision API',
     stepIntervalMs: 850,
     ensurePlayable() {
+      if (isArenaActive() && arenaAdapter) {
+        arenaAdapter.ensurePlayable?.()
+        return
+      }
+      // Nothing in progress: on builds with the Shard campaign, enter its next uncleared stage
+      // and let the arena adapter drive play. A classic battle in progress keeps the classic path.
+      if (arenaAdapter && !host.state.battle) {
+        arenaAdapter.ensurePlayable?.()
+        return
+      }
       cancelAutoBattle(host.state)
       const battle = host.state.battle
       const screen = host.getScreen?.()
@@ -82,6 +97,12 @@ export function createCrownshardDecisionAgent(host: CrownshardDecisionAgentHost)
       host.onActed()
     },
     observe(): DecisionAgentObservation {
+      if (isArenaActive() && arenaAdapter) {
+        latestPlans.clear()
+        latestSnapshot = null
+        const obs = arenaAdapter.observe()
+        if (obs) return obs
+      }
       const battle = host.state.battle
       const screen = host.getScreen?.()
       if (!battle || (screen && screen !== 'battle')) {
@@ -90,7 +111,7 @@ export function createCrownshardDecisionAgent(host: CrownshardDecisionAgentHost)
         return {
           ready: false,
           status: screen ? `On ${screen} screen` : 'Not in battle',
-          summary: 'Click "▶ Auto-Play", "Step Once", or "Enter Gameplay" to start a campaign battle.',
+          summary: 'Click "▶ Auto-Play", "Step Once", or "Enter Gameplay" to start a Shard campaign battle.',
           rubric: '',
           state: null,
           options: [],
@@ -103,7 +124,7 @@ export function createCrownshardDecisionAgent(host: CrownshardDecisionAgentHost)
         return {
           ready: false,
           status: battle.phase === 'victory' ? 'Battle Won!' : 'Battle Defeated',
-          summary: `Battle ended (${battle.phase}) on Turn ${battle.turn}. Click "Enter Gameplay" to start a fresh battle.`,
+          summary: `Battle ended (${battle.phase}) on Turn ${battle.turn}. Click "Enter Gameplay" to start a fresh Shard campaign battle.`,
           rubric: '',
           state: { screen: screen ?? 'battle', phase: battle.phase, turn: battle.turn },
           options: [],
@@ -225,6 +246,9 @@ export function createCrownshardDecisionAgent(host: CrownshardDecisionAgentHost)
       }
     },
     act(optionId: string): boolean {
+      if (isArenaActive() && arenaAdapter) {
+        return arenaAdapter.act(optionId) === true
+      }
       const screen = host.getScreen?.()
       if (screen !== undefined && screen !== 'battle') {
         latestPlans.clear()

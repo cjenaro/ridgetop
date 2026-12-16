@@ -770,6 +770,85 @@ export const DISCOVERY_TIPS: readonly DiscoveryTipSpec[] = [
     spotlightIds: ['camp-squad-bonds', 'camp-squad-body']
   },
 
+  // ── Shard Campaign Arena tips (7) ─────────────────────────────────────────
+  {
+    id: 'arena_border_watch',
+    screen: 'battle',
+    title: 'Telegraphs & Shove Drops',
+    body: 'Enemy beats ① ② mark exact danger tiles before they strike. Move out of red lanes, then Shield Ram or Kinetic Shot foes off ledges and into water for instant KOs.',
+    touchBody: 'Enemy beats ① ② mark exact danger tiles before they strike. Move out of red lanes, then Shield Ram or Kinetic Shot foes off ledges and into water for instant KOs.',
+    category: 'tactics',
+    icon: 'target',
+    accentHex: '#5eeeff',
+    spotlightKind: 'board'
+  },
+  {
+    id: 'arena_miller_ford',
+    screen: 'battle',
+    title: 'Meteor & Friendly Fire',
+    body: 'Meteor scatters all four adjacent tiles — allies included! Shove a Brute into an Archer beam lane and let the beat ① shot strike its own ally.',
+    touchBody: 'Meteor scatters all four adjacent tiles — allies included! Shove a Brute into an Archer beam lane and let the beat ① shot strike its own ally.',
+    category: 'tactics',
+    icon: 'sparkle',
+    accentHex: '#ffb347',
+    spotlightKind: 'board'
+  },
+  {
+    id: 'arena_sunken_bridge',
+    screen: 'battle',
+    title: 'Pulse Shards & Gale Shift',
+    body: 'Gale Shift slides any unit or Shard two tiles. Detonating a Pulse Shard blasts all four neighbors — line up the target before setting it off.',
+    touchBody: 'Gale Shift slides any unit or Shard two tiles. Detonating a Pulse Shard blasts all four neighbors — line up the target before setting it off.',
+    category: 'tactics',
+    icon: 'bolt',
+    accentHex: '#66e6a3',
+    spotlightKind: 'board'
+  },
+  {
+    id: 'arena_lantern_crypt',
+    screen: 'battle',
+    title: 'Prism Bend & Twist',
+    body: 'Prism Twist rotates any Prism Shard 90° for 0 AP. Bend a Bone Archer beam into a foe or a Pulse Shard so the enemy fires the first shot.',
+    touchBody: 'Prism Twist rotates any Prism Shard 90° for 0 AP. Bend a Bone Archer beam into a foe or a Pulse Shard so the enemy fires the first shot.',
+    category: 'tactics',
+    icon: 'sparkle',
+    accentHex: '#7ce8ff',
+    spotlightKind: 'board'
+  },
+  {
+    id: 'arena_frostspire_pass',
+    screen: 'battle',
+    title: 'Strike, Gravity Well & Beacon Swap',
+    body: 'All Skill 2 abilities and four Tactic Cards are now open. Pull foes together with Gravity Well, swap with a Shard via Beacon Swap, and Deploy your own Prisms and Pulses.',
+    touchBody: 'All second hero skills and four Tactic Cards are now open. Pull foes together with Gravity Well, swap with a Shard via Beacon Swap, and deploy your own Prisms and Pulses.',
+    category: 'tactics',
+    icon: 'sword',
+    accentHex: '#9fd3ff',
+    spotlightKind: 'board'
+  },
+  {
+    id: 'arena_obsidian_gate',
+    screen: 'battle',
+    title: 'Caldera Catharsis',
+    body: 'Chain downhill cliff drops for bonus momentum, then set off Pulse Shards for a multi-tier domino wipe. Every hero skill and Tactic Card is in play — enjoy the fireworks.',
+    touchBody: 'Chain downhill cliff drops for bonus momentum, then set off Pulse Shards for a multi-tier domino wipe. Every hero skill and Tactic Card is in play — enjoy the fireworks.',
+    category: 'tactics',
+    icon: 'bolt',
+    accentHex: '#ff9d3b',
+    spotlightKind: 'board'
+  },
+  {
+    id: 'arena_eclipse_throne',
+    screen: 'battle',
+    title: 'The Prism Gambit',
+    body: 'Greed kills here. Open with a quiet 0-damage setup turn using Prism Twist and Deployed Shards, then spring a Gravity-Well beam-refraction chain that leaves all heroes standing.',
+    touchBody: 'Greed kills here. Open with a quiet 0-damage setup turn using Prism Twist and Deployed Shards, then spring a Gravity-Well beam-refraction chain that leaves all heroes standing.',
+    category: 'tactics',
+    icon: 'star',
+    accentHex: '#ffd24d',
+    spotlightKind: 'board'
+  },
+
   // ── Codex tips (1) ────────────────────────────────────────────────────────
   {
     id: 'codex_overview',
@@ -850,6 +929,13 @@ export const DISCOVERY_TIP_BY_ID: Readonly<Record<DiscoveryTipId, DiscoveryTipSp
   stage_mechanic: requireDiscoveryTip('stage_mechanic'),
   bond_assist: requireDiscoveryTip('bond_assist'),
   bond_tactic: requireDiscoveryTip('bond_tactic'),
+  arena_border_watch: requireDiscoveryTip('arena_border_watch'),
+  arena_miller_ford: requireDiscoveryTip('arena_miller_ford'),
+  arena_sunken_bridge: requireDiscoveryTip('arena_sunken_bridge'),
+  arena_lantern_crypt: requireDiscoveryTip('arena_lantern_crypt'),
+  arena_frostspire_pass: requireDiscoveryTip('arena_frostspire_pass'),
+  arena_obsidian_gate: requireDiscoveryTip('arena_obsidian_gate'),
+  arena_eclipse_throne: requireDiscoveryTip('arena_eclipse_throne'),
   map_overview: requireDiscoveryTip('map_overview'),
   map_mastery: requireDiscoveryTip('map_mastery'),
   map_oakhaven: requireDiscoveryTip('map_oakhaven'),

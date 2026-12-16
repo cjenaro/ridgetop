@@ -4,7 +4,7 @@ import { isTestingActive } from 'ridgetop/testing'
 import { CHAPTERS, CHAPTER_BY_ID, EQUIPMENT_BY_ID, HERO_SPECS, RARITY_ORDER } from '../data.ts'
 import { CROWNLESS_DEEP_MAX_FLOOR, abandonBattle, areDiscoveryTipsEnabled, autoEquipBestFit, cancelAutoBattle, checkDiscoveryTipForBattle, clearSave, createInitialState, dismissDiscoveryTip, draftEndlessBlessing, formatEndlessBiomeLabel, getActiveDiscoveryTip, getHeroByUid, getNextRecommendedStage, getSelectedCrownlessDeepFloor, getStageMasteryRecord, getTutorialSteps, getWorldMapEventById, getWorldMapStageVisibility, isCrownlessDeepStage, isEndlessUnlocked, isStageUnlocked, resetDiscoveryTips, restoreBattleState, selectEndlessWaveStage, setActionCameraEnabled, setDiscoveryTipsEnabled, setSelectedCrownlessDeepFloor, skipAllDiscoveryTips, startChapterBattle, startEndlessRun, startWorldEventBattle, syncTurnBoundaryTracker, isActionCameraEnabled } from '../simulation.ts'
 import type { CodexTab, DiscoveryTipSpec } from '../simulation.ts'
-import { dismissScreenDiscoveryTip, getActiveScreenDiscoveryTip } from '../discovery-tips.ts'
+import { checkDiscoveryTipForArenaCampaign, dismissScreenDiscoveryTip, getActiveScreenDiscoveryTip } from '../discovery-tips.ts'
 import type { DiscoveryTipScreen } from '../discovery-tips.ts'
 import type { BattleSaveSnapshot, EndlessBlessingId, OwnedEquipCard } from '../types.ts'
 import { getUnlockedCampTabs, isCampTabUnlocked, shouldLaunchDirectlyIntoBattle1 } from '../progression-unlocks.ts'
@@ -12,14 +12,45 @@ import { applyOtaStatus, reopenOtaBanner } from '../ota-ui.ts'
 import { resetCombatLogUi, syncBattleGridCursor } from './battle-controller.ts'
 import { startEquipFanfare } from './ceremonies.ts'
 import { defaultWorldMapZoom, resetWorldMapOverview, focusWorldMapOn, getSelectedStage, getStageChallenge } from './world-map-controller.ts'
-import { toCampTabId, fromCampTabId, saveNow, showToast, clearArmoryHover, clearBattleHoverFeedback } from './session-state.ts'
+import { toCampTabId, fromCampTabId, saveNow, showToast, clearArmoryHover, clearBattleHoverFeedback, getViewportProfile } from './session-state.ts'
 import type { Screen, CampTab, CrownshardSession } from './session-state.ts'
+import { createArenaControllerState, createArenaControllerStateFromArena, getArenaHighlightedTiles, resetArenaControllerState, resetArenaControllerStateFromArena, resolveArenaHoverPreview } from './arena-controller.ts'
+import type { ArenaBattleSource, ArenaControllerHost } from './arena-controller.ts'
+import { ARENA_CAMPAIGN_STAGE_BY_ID, createArenaStateForCampaignStage } from '../arena-campaign.ts'
+import { applyArenaLoadout } from '../arena-perks.ts'
+import { loadArenaProgress, saveArenaProgress } from '../arena-progress-store.ts'
+import { closeMechanicTip, computeArenaMapBoardBand, createArenaCampaignControllerState, recordBattleResult } from './arena-campaign-controller.ts'
+import type { ArenaCampaignControllerState, ArenaCampaignHost } from './arena-campaign-controller.ts'
+import { createArenaState } from '../arena-sim.ts'
+import type { ArenaState } from '../arena-sim.ts'
 
 export { refreshBattleDiscoveryTips } from './battle-controller.ts'
 export { PACK_SPIN_DURATION, PACK_FLIP_DURATION, PACK_FLIP_STAGGER, ARMORY_FILTERS, FORGE_CATEGORIES, TERRAIN_LABEL, BIOME_NAME, SPEAKER_PORTRAIT, ACT_ID_ALIASES, TITLE_HINTS, TITLE_HINTS_TOUCH, toCampTabId, fromCampTabId, wrapAngleDelta, isEditableEventTarget, heroCardPortrait, battleUnitPortrait, getViewportProfile, saveNow, showToast, clearArmoryHover, clearBattleHoverFeedback, getTestingBarTopRightClearance } from './session-state.ts'
 export type { Screen, CampTab, WorldInspectorTab, ArmoryFilter, ForgeCategory, PackAnimState, SceneTransitionState, BoardDrag, PinchState, CrownshardSession } from './session-state.ts'
 
 export type SceneTransitionKind = 'none' | 'wipe' | 'dissolve'
+
+export type WebLaunchRoute = 'shard_battle' | 'shard_map'
+
+/**
+ * Pure default entry decision for the web build when no explicit campaign/arena URL override is present.
+ * The web build has a single playable mode (the Shard campaign); any classic save in storage is ignored.
+ * - Shard progress exists: open the Shard map.
+ * - Brand new profile: launch directly into Shard Battle 1 (border_watch).
+ */
+export interface WebLaunchInput {
+  readonly hasShardProgress: boolean
+  /** Legacy classic-save flag is accepted for compatibility but intentionally ignored. */
+  readonly hasClassicSave?: boolean
+  /** Legacy override flag is accepted for compatibility but intentionally ignored. */
+  readonly forceClassic?: boolean
+  /** Legacy capability flag is accepted for compatibility but intentionally ignored on web. */
+  readonly arenaSupported?: boolean
+}
+
+export function decideWebLaunch(input: WebLaunchInput): WebLaunchRoute {
+  return input.hasShardProgress ? 'shard_map' : 'shard_battle'
+}
 
   export function triggerOtaRestart(s: CrownshardSession) {
     if (s.otaState.applying || !s.page.platform.ota.available) return
@@ -199,7 +230,245 @@ export type SceneTransitionKind = 'none' | 'wipe' | 'dissolve'
     return 'wipe'
   }
 
+  export function ensureArenaCampaign(s: CrownshardSession): ArenaCampaignControllerState {
+    if (!s.arenaCampaign) {
+      s.arenaCampaign = createArenaCampaignControllerState(loadArenaProgress(s.page.storage))
+    }
+    return s.arenaCampaign
+  }
+
+  export function createArenaCampaignHost(s: CrownshardSession): ArenaCampaignHost {
+    return {
+      buildBattleState: (stageId: string): ArenaState | null => {
+        const ctrl = ensureArenaCampaign(s)
+        return applyArenaLoadout(createArenaStateForCampaignStage(stageId), ctrl.progress, stageId)
+      },
+      onChanged: () => {
+        const ctrl = s.arenaCampaign
+        if (ctrl) saveArenaProgress(s.page.storage, ctrl.progress)
+        s.uiDirty = true
+        s.hudRev++
+      },
+      onEnterBattle: (state: ArenaState) => {
+        openArenaBattleState(s, state)
+      },
+      onExitToTitle: () => {
+        backFromArenaMap(s)
+      },
+      onOpenCamp: () => openArenaCamp(s),
+      onOpenMap: () => {
+        backFromArenaCamp(s)
+      },
+      onEnterSandbox: (presetIndex) => openArena(s, presetIndex),
+      onSound: (kind) => {
+        if (kind === 'tap') s.state.sounds.push({ kind: 'card', pitch: 1.1 })
+        else if (kind === 'buy') s.state.sounds.push({ kind: 'magic', pitch: 1.18 })
+        else if (kind === 'equip') s.state.sounds.push({ kind: 'card', pitch: 1.04 })
+        else if (kind === 'error') s.state.sounds.push({ kind: 'ko', pitch: 0.9 })
+      }
+    }
+  }
+
+  export function createArenaHost(s: CrownshardSession): ArenaControllerHost {
+    return {
+      get isTouchPrimary() {
+        return getViewportProfile(
+          s,
+          Math.max(1, s.uiCanvas.clientWidth),
+          Math.max(1, s.uiCanvas.clientHeight)
+        ).isTouchPrimary
+      },
+      onChanged() {
+        s.uiDirty = true
+        s.hudRev++
+      },
+      onExitToTitle() {
+        s.audio.unlock()
+        if (s.screen === 'arena' && s.arenaCtrl?.arena.stageId) {
+          openArenaCampaignMap(s)
+          return
+        }
+        setScreen(s, 'title')
+      },
+      onBattleEnd(arena) {
+        if (!arena.stageId || !ARENA_CAMPAIGN_STAGE_BY_ID[arena.stageId]) return null
+        const ctrl = ensureArenaCampaign(s)
+        return recordBattleResult(ctrl, arena.stageId, arena.phase === 'victory', createArenaCampaignHost(s))
+      },
+      onCampaignContinue() {
+        openArenaCampaignMap(s)
+      },
+      onCampaignReplay() {
+        const stageId = s.arenaCtrl?.arena.stageId
+        if (stageId) openArenaCampaignStage(s, stageId)
+      },
+      onCampaignNext(stageId) {
+        openArenaCampaignStage(s, stageId)
+      },
+      onCampaignCamp() {
+        openArenaCamp(s)
+      },
+      onCampaignMap() {
+        openArenaCampaignMap(s)
+      },
+      getCampaignProgress() {
+        return s.arenaCampaign ? s.arenaCampaign.progress : null
+      },
+      onSound(kind) {
+        if (kind === 'tap') s.state.sounds.push({ kind: 'card', pitch: 1.1 })
+        else if (kind === 'move') s.state.sounds.push({ kind: 'step', pitch: 1.0 })
+        else if (kind === 'hit') s.state.sounds.push({ kind: 'hit', pitch: 1.08 })
+        else if (kind === 'shard') s.state.sounds.push({ kind: 'magic', pitch: 1.24 })
+        else if (kind === 'victory') s.state.sounds.push({ kind: 'victory' })
+        else if (kind === 'defeat') s.state.sounds.push({ kind: 'ko', pitch: 0.85 })
+      }
+    }
+  }
+
+  export function openArena(s: CrownshardSession, presetIndex = 0, instant = false) {
+    s.audio.unlock()
+    if (!s.arenaCtrl) {
+      s.arenaCtrl = createArenaControllerState(presetIndex, 'preset')
+    } else {
+      resetArenaControllerState(s.arenaCtrl, presetIndex, 'preset')
+    }
+    if (s.state.campaign.activeScreenTipId?.startsWith('arena_')) {
+      s.state.campaign.activeScreenTipId = null
+    }
+    s.scene.resetCamera()
+    s.scene.setCameraYaw(0, true)
+    s.scene.setHoveredCell(null)
+    if (instant) {
+      commitScreen(s, 'arena')
+    } else {
+      setScreen(s, 'arena')
+    }
+    s.renderer.canvas.focus()
+  }
+
+  export function openArenaBattleState(
+    s: CrownshardSession,
+    arena: ArenaState,
+    instant = false,
+    source?: ArenaBattleSource
+  ) {
+    s.audio.unlock()
+    const resolvedSource: ArenaBattleSource = source
+      ?? (arena.stageId && ARENA_CAMPAIGN_STAGE_BY_ID[arena.stageId] ? 'campaign' : 'blueprint')
+    if (!s.arenaCtrl) {
+      s.arenaCtrl = createArenaControllerStateFromArena(arena, resolvedSource)
+    } else {
+      resetArenaControllerStateFromArena(s.arenaCtrl, arena, resolvedSource)
+    }
+    if (arena.stageId && ARENA_CAMPAIGN_STAGE_BY_ID[arena.stageId]) {
+      checkDiscoveryTipForArenaCampaign(s.state.campaign, arena.stageId)
+    } else if (s.state.campaign.activeScreenTipId?.startsWith('arena_')) {
+      s.state.campaign.activeScreenTipId = null
+    }
+    s.scene.resetCamera()
+    s.scene.setCameraYaw(0, true)
+    s.scene.setHoveredCell(null)
+    if (instant) {
+      commitScreen(s, 'arena')
+    } else {
+      setScreen(s, 'arena')
+    }
+    s.renderer.canvas.focus()
+  }
+
+  const arenaMapPopoverDismissWatch = new WeakSet<CrownshardSession>()
+
+  function ensureArenaMapPopoverDismiss(s: CrownshardSession) {
+    if (arenaMapPopoverDismissWatch.has(s)) return
+    arenaMapPopoverDismissWatch.add(s)
+    s.uiCanvas.addEventListener('pointerdown', event => {
+      if (s.screen !== 'arena_map') return
+      const ctrl = s.arenaCampaign
+      if (!ctrl || !ctrl.mechanicTipOpen) return
+      const box = s.uiCanvas.getBoundingClientRect()
+      const x = event.clientX - box.left
+      const y = event.clientY - box.top
+      const inside = (rect: { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | undefined): boolean =>
+        Boolean(rect && x >= rect.x && x <= rect.x + rect.width && y >= rect.y && y <= rect.y + rect.height)
+      if (inside(s.ui.rects.get('arena-map-mechanic-popover')) || inside(s.ui.rects.get('arena-map-mechanic-title'))) return
+      closeMechanicTip(ctrl, createArenaCampaignHost(s))
+    })
+  }
+
+  export function openArenaCampaignMap(s: CrownshardSession, instant = false) {
+    s.audio.unlock()
+    const ctrl = ensureArenaCampaign(s)
+    ctrl.mechanicTipOpen = false
+    ensureArenaMapPopoverDismiss(s)
+    s.scene.resetCamera()
+    s.scene.setCameraYaw(0, true)
+    s.scene.setHoveredCell(null)
+    if (instant) {
+      commitScreen(s, 'arena_map')
+    } else {
+      setScreen(s, 'arena_map')
+    }
+  }
+
+  export function openArenaCamp(s: CrownshardSession) {
+    s.audio.unlock()
+    ensureArenaCampaign(s)
+    setScreen(s, 'arena_camp')
+  }
+
+  export function backFromArenaCamp(s: CrownshardSession) {
+    s.audio.unlock()
+    openArenaCampaignMap(s)
+  }
+
+  export function backFromArenaMap(s: CrownshardSession) {
+    s.audio.unlock()
+    // The title now leads with the Shard campaign, so it is always a valid place to go back to.
+    // A Back button that stays on its own screen would be a dead control.
+    setScreen(s, 'title')
+  }
+
+  export function openArenaCampaignStage(s: CrownshardSession, stageId: string, instant = false) {
+    const ctrl = ensureArenaCampaign(s)
+    if (!ARENA_CAMPAIGN_STAGE_BY_ID[stageId]) return
+    ctrl.selectedStageId = stageId
+    const arena = applyArenaLoadout(createArenaStateForCampaignStage(stageId), ctrl.progress, stageId)
+    openArenaBattleState(s, arena, instant, 'campaign')
+  }
+
   export function renderCurrentStage(s: CrownshardSession, w: number, h: number, renderDt: number) {
+    if (s.screen === 'arena_map' && s.arenaCampaign) {
+      const mapCtrl = s.arenaCampaign
+      const previewArena = mapCtrl.mapMode === 'sandbox'
+        ? createArenaState(mapCtrl.selectedPresetIndex)
+        : createArenaStateForCampaignStage(mapCtrl.selectedStageId)
+      const vp = getViewportProfile(s, w, h)
+      return s.scene.renderArena(previewArena, renderDt, w, h, {
+        hoveredCell: null,
+        selectedHeroId: previewArena.selectedHeroId,
+        moveTiles: [],
+        targetTiles: [],
+        preview: null,
+        pendingDirOrigin: null,
+        framingRect: computeArenaMapBoardBand(vp, w, h)
+      })
+    }
+    if (s.screen === 'arena' && s.arenaCtrl) {
+      const ctrl = s.arenaCtrl
+      const highlights = getArenaHighlightedTiles(ctrl)
+      const preview = resolveArenaHoverPreview(ctrl)
+      const pendingDirOrigin = ctrl.armed.kind === 'card' && ctrl.armed.cardId === 'gale_shift'
+        ? (ctrl.armed.shiftTarget ?? null)
+        : null
+      return s.scene.renderArena(ctrl.arena, renderDt, w, h, {
+        hoveredCell: ctrl.hoveredCell,
+        selectedHeroId: ctrl.selectedHeroId,
+        moveTiles: highlights.moveTiles,
+        targetTiles: highlights.targetTiles,
+        preview,
+        pendingDirOrigin
+      })
+    }
     if (s.screen === 'world' && !s.state.battle) {
       const clearedIds = new Set(s.state.campaign.clearedStageIds)
       const unlockedIds = new Set(CHAPTERS.filter(ch => isStageUnlocked(s.state.campaign, ch)).map(ch => ch.id))
@@ -396,13 +665,17 @@ export type SceneTransitionKind = 'none' | 'wipe' | 'dissolve'
       s.worldMapPinch = null
     }
     if (next === 'victory' || next === 'defeat') s.resultAnimTime = 0
-    if (next === 'title' || next === 'camp' || next === 'codex' || next === 'story' || next === 'world') {
+    if (next === 'arena_camp') {
+      s.scene.setCampFraming('camp')
+      s.scene.setForecast(null)
+    } else if (next === 'title' || next === 'camp' || next === 'codex' || next === 'story' || next === 'world') {
       s.scene.setCampFraming(next === 'camp' && s.campTab === 'armory' ? 'armory' : next === 'codex' ? 'camp' : next)
       s.scene.setForecast(null)
     }
     if (next === 'world') s.audio.setMusicMode('world')
+    else if (next === 'arena' && s.arenaCtrl) s.audio.setMusicMode('battle', s.arenaCtrl.arena.biome)
     else if (next === 'battle' && s.state.battle) s.audio.setMusicMode('battle', s.state.battle.biome)
-    else if (next === 'camp' || next === 'title' || next === 'story') s.audio.setMusicMode('camp')
+    else if (next === 'camp' || next === 'title' || next === 'story' || next === 'arena_map' || next === 'arena_camp') s.audio.setMusicMode('camp')
     s.uiDirty = true
     s.hudRev++
   }
@@ -655,6 +928,10 @@ export type SceneTransitionKind = 'none' | 'wipe' | 'dissolve'
 
   export function getVisibleTutorialScreen(s: CrownshardSession): DiscoveryTipScreen | null {
     if (!areDiscoveryTipsEnabled(s.state.campaign)) return null
+    if (s.screen === 'arena') {
+      if (s.focusMode) return null
+      return getActiveScreenDiscoveryTip(s.state.campaign, 'battle') ? 'battle' : null
+    }
     if (s.screen === 'battle') {
       if (s.focusMode || s.combatLogOpen) return null
       return getActiveDiscoveryTip(s.state) ? 'battle' : null
@@ -687,7 +964,8 @@ export type SceneTransitionKind = 'none' | 'wipe' | 'dissolve'
   }
 
   export function advanceGuidedTutorial(s: CrownshardSession, screenKey: DiscoveryTipScreen): boolean {
-    const activeTip = screenKey === 'battle'
+    const isArenaBattleTip = screenKey === 'battle' && s.screen === 'arena'
+    const activeTip = screenKey === 'battle' && !isArenaBattleTip
       ? getActiveDiscoveryTip(s.state)
       : getActiveScreenDiscoveryTip(s.state.campaign, screenKey)
     if (!activeTip) return false
@@ -702,7 +980,7 @@ export type SceneTransitionKind = 'none' | 'wipe' | 'dissolve'
     }
     s.tutorialTipId = null
     s.tutorialStepIndex = 0
-    if (screenKey === 'battle') {
+    if (screenKey === 'battle' && !isArenaBattleTip) {
       return dismissCurrentDiscoveryTip(s)
     }
     const dismissed = dismissScreenDiscoveryTip(s.state.campaign, screenKey)
@@ -724,6 +1002,17 @@ export type SceneTransitionKind = 'none' | 'wipe' | 'dissolve'
   }
 
   export function dismissCurrentDiscoveryTip(s: CrownshardSession): boolean {
+    if (s.screen === 'arena') {
+      const dismissed = dismissScreenDiscoveryTip(s.state.campaign, 'battle')
+      if (!dismissed) return false
+      s.tutorialTipId = null
+      s.tutorialStepIndex = 0
+      s.state.sounds.push({ kind: 'card', pitch: 1.06 })
+      saveNow(s)
+      s.uiDirty = true
+      s.hudRev++
+      return true
+    }
     const dismissed = dismissDiscoveryTip(s.state)
     if (!dismissed) return false
     s.tutorialTipId = null

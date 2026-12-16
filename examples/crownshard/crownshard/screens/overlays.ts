@@ -3,6 +3,7 @@ import type { CanvasWidgetDrawState, LayoutNode, LayoutRect } from 'ridgetop/ui'
 import { drawButton, drawDiscoveryTipCard, drawIconButton, drawOtaUpdateBanner, drawPanel, drawTutorialSpotlightBackdrop, measureText, COLOR, RADIUS } from '../ui-art.ts'
 import { uiCopy } from '../viewport-profile.ts'
 import type { ViewportProfile } from '../viewport-profile.ts'
+import { TILE_SIZE, gridToWorld } from '../types.ts'
 import { getGuidedStepActionPrompt, getGuidedStepBody, getGuidedStepHotkey, getTutorialSteps } from '../discovery-tips.ts'
 import type { DiscoveryTipScreen, DiscoveryTipSpec, GuidedTutorialStep } from '../discovery-tips.ts'
 import { dismissOtaBanner, formatShortOtaVersion, getVisibleOtaUpdate } from '../ota-ui.ts'
@@ -45,7 +46,83 @@ export type ScreenSession = CrownshardSession
     })
   }
 
-  function resolveTutorialSpotlightRect(
+  function getArenaClearBand(vp: ViewportProfile, h: number, hasCardRow: boolean): { readonly top: number; readonly bottom: number } {
+    const rowH = vp.isPhone || vp.isTouchPrimary ? 44 : 42
+    const topBarH = vp.isPortraitPhone
+      ? rowH + (rowH + 4) + 4
+      : vp.isLandscapePhone
+        ? rowH + 2
+        : rowH
+    const heroBtnH = vp.isPhone ? 44 : 52
+    const actionBtnH = vp.isPhone ? 44 : 52
+    const cardBtnH = 44
+    const dockH = vp.isPortraitPhone
+      ? heroBtnH + actionBtnH + 5 + 14 + (hasCardRow ? cardBtnH + 5 : 0)
+      : vp.isLandscapePhone
+        ? actionBtnH + 6 + (hasCardRow ? cardBtnH + 3 : 0)
+        : actionBtnH + 20 + (hasCardRow ? cardBtnH + 8 : 0)
+    return {
+      top: vp.safeArea.top + topBarH + 4,
+      bottom: h - vp.safeArea.bottom - dockH - 4
+    }
+  }
+
+  function projectArenaBoardSpotlightRect(
+    s: ScreenSession,
+    w: number,
+    h: number,
+    vp: ViewportProfile
+  ): LayoutRect | null {
+    if (s.screen !== 'arena' || !s.arenaCtrl) return null
+    const arena = s.arenaCtrl.arena
+    if (arena.cols <= 0 || arena.rows <= 0) return null
+    const half = TILE_SIZE * 0.5
+    const topYOffset = 2.35
+    let minX = Number.POSITIVE_INFINITY
+    let maxX = Number.NEGATIVE_INFINITY
+    let minY = Number.POSITIVE_INFINITY
+    let maxY = Number.NEGATIVE_INFINITY
+    const addCellCorners = (col: number, row: number): boolean => {
+      const cell = arena.cells[row]?.[col]
+      if (!cell) return true
+      const elev = cell.terrain === 'void' ? 0 : cell.elevation
+      const [cx, , cz] = gridToWorld(col, row, elev, arena.cols, arena.rows)
+      for (const dx of [-half, half]) {
+        for (const dz of [-half, half]) {
+          for (const lift of [0, topYOffset]) {
+            const pt = s.scene.project(cx + dx, elev + lift, cz + dz, w, h)
+            if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return false
+            minX = Math.min(minX, pt.x)
+            maxX = Math.max(maxX, pt.x)
+            minY = Math.min(minY, pt.y)
+            maxY = Math.max(maxY, pt.y)
+          }
+        }
+      }
+      return true
+    }
+    for (let col = 0; col < arena.cols; col += 1) {
+      if (!addCellCorners(col, 0)) return null
+      if (arena.rows > 1 && !addCellCorners(col, arena.rows - 1)) return null
+    }
+    for (let row = 0; row < arena.rows; row += 1) {
+      if (!addCellCorners(0, row)) return null
+      if (arena.cols > 1 && !addCellCorners(arena.cols - 1, row)) return null
+    }
+    if (!Number.isFinite(minX) || !Number.isFinite(maxX) || !Number.isFinite(minY) || !Number.isFinite(maxY)) {
+      return null
+    }
+    const pad = 8
+    const band = getArenaClearBand(vp, h, arena.usableCardIds.length > 0)
+    const x1 = Math.max(vp.safeArea.left + 2, Math.floor(minX - pad))
+    const y1 = Math.max(band.top, Math.floor(minY - pad))
+    const x2 = Math.min(w - vp.safeArea.right - 2, Math.ceil(maxX + pad))
+    const y2 = Math.min(band.bottom, Math.ceil(maxY + pad))
+    if (x2 - x1 < 24 || y2 - y1 < 24) return null
+    return { x: x1, y: y1, width: x2 - x1, height: y2 - y1 }
+  }
+
+  export function resolveTutorialSpotlightRect(
     s: ScreenSession,
     step: GuidedTutorialStep,
     w: number,
@@ -61,6 +138,8 @@ export type ScreenSession = CrownshardSession
       }
     }
     if (step.spotlightKind === 'board') {
+      const arenaSpot = projectArenaBoardSpotlightRect(s, w, h, vp)
+      if (arenaSpot) return arenaSpot
       if (vp.isPortraitPhone) {
         return {
           x: Math.round(w * 0.08),
@@ -103,13 +182,19 @@ export type ScreenSession = CrownshardSession
     return null
   }
 
-  function computeTutorialCardPlacement(
+  export interface TutorialCardPlacementOptions {
+    readonly arenaBoard?: boolean
+    readonly gap?: number
+  }
+
+  export function computeTutorialCardPlacement(
     w: number,
     h: number,
     cardW: number,
     cardH: number,
     spotlight: LayoutRect | null,
-    vp: ViewportProfile
+    vp: ViewportProfile,
+    opts: TutorialCardPlacementOptions = {}
   ): { x: number; y: number } {
     const padX = vp.isPortraitPhone ? Math.max(8, vp.safeArea.left + 2) : Math.max(10, vp.safeArea.left + 8)
     const padRight = vp.isPortraitPhone ? Math.max(8, vp.safeArea.right + 2) : Math.max(10, vp.safeArea.right + 8)
@@ -129,9 +214,50 @@ export type ScreenSession = CrownshardSession
       }
     }
 
-    const gap = 16
     const spotCx = spotlight.x + spotlight.width * 0.5
     const spotCy = spotlight.y + spotlight.height * 0.5
+
+    if (opts.arenaBoard) {
+      const gap = opts.gap ?? 12
+      const spaceBelow = (h - padBot) - (spotlight.y + spotlight.height + gap)
+      const spaceAbove = (spotlight.y - gap) - padTop
+      const spaceRight = (w - padRight) - (spotlight.x + spotlight.width + gap)
+      const spaceLeft = (spotlight.x - gap) - padX
+      const leftX = clampX(spotlight.x - gap - cardW)
+      const rightX = clampX(spotlight.x + spotlight.width + gap)
+      const centerX = clampX(spotCx - cardW * 0.5)
+      const sideY = clampY(spotCy - cardH * 0.5)
+      if (spaceRight >= cardW) return { x: rightX, y: sideY }
+      if (spaceLeft >= cardW) return { x: leftX, y: sideY }
+      if (spaceBelow >= cardH) return { x: centerX, y: clampY(spotlight.y + spotlight.height + gap) }
+      if (spaceAbove >= cardH) return { x: centerX, y: clampY(spotlight.y - gap - cardH) }
+      const candidates: readonly { readonly x: number; readonly y: number }[] = [
+        { x: centerX, y: maxY },
+        { x: centerX, y: minY },
+        { x: rightX, y: sideY },
+        { x: leftX, y: sideY }
+      ]
+      const overlapArea = (x: number, y: number): number => {
+        const ox = Math.max(0, Math.min(x + cardW, spotlight.x + spotlight.width) - Math.max(x, spotlight.x))
+        const oy = Math.max(0, Math.min(y + cardH, spotlight.y + spotlight.height) - Math.max(y, spotlight.y))
+        return ox * oy
+      }
+      let best = candidates[0]
+      if (!best) return { x: centerX, y: maxY }
+      let bestArea = overlapArea(best.x, best.y)
+      for (let i = 1; i < candidates.length; i += 1) {
+        const candidate = candidates[i]
+        if (!candidate) continue
+        const area = overlapArea(candidate.x, candidate.y)
+        if (area < bestArea) {
+          best = candidate
+          bestArea = area
+        }
+      }
+      return best
+    }
+
+    const gap = 16
     const spaceBelow = (h - padBot) - (spotlight.y + spotlight.height + gap)
     const spaceAbove = (spotlight.y - gap) - padTop
     const spaceRight = (w - padRight) - (spotlight.x + spotlight.width + gap)
@@ -243,7 +369,8 @@ function fitActionPromptToWidth(
         : Math.min(w - 32, 384)
     const tipBtnH = vp.isTouchPrimary ? Math.max(44, vp.minTouchTarget) : compact ? 36 : 30
     const baseH = vp.isTouchPrimary ? (compact ? 148 : 154) : (compact ? 136 : 144)
-    const cardH = Math.min(h - 24, baseH + (actionPrompt ? (compact ? 26 : 30) : 0))
+    let cardH = Math.min(h - 24, baseH + (actionPrompt ? (compact ? 26 : 30) : 0))
+    const arenaLandscape = s.screen === 'arena' && screenKey === 'battle' && vp.isLandscapePhone
 
     // On landscape phones, if the spotlight is tall and leaves >= 260px horizontally (e.g. Codex detail pane),
     // adapt cardW to fit cleanly beside the spotlight instead of overlapping vertically.
@@ -262,7 +389,36 @@ function fitActionPromptToWidth(
       }
     }
 
-    const cardPos = computeTutorialCardPlacement(w, h, cardW, cardH, initialSpotlight, vp)
+    if (arenaLandscape && initialSpotlight) {
+      const gap = 12
+      const padLeft = Math.max(10, vp.safeArea.left + 8)
+      const padRight = Math.max(10, vp.safeArea.right + 8)
+      const padTop = Math.max(10, vp.safeArea.top + 8)
+      const padBot = Math.max(10, vp.safeArea.bottom + 8)
+      const spaceLeft = (initialSpotlight.x - gap) - padLeft
+      const spaceRight = (w - padRight) - (initialSpotlight.x + initialSpotlight.width + gap)
+      const bestSide = Math.max(spaceLeft, spaceRight)
+      const minSideCardW = 200
+      if (bestSide >= minSideCardW) {
+        cardW = Math.min(cardW, Math.floor(bestSide))
+        const bodyText = getGuidedStepBody(step, vp.isTouchPrimary)
+        const charsPerLine = Math.max(10, Math.floor((cardW - 28) / 5.8))
+        const bodyLines = Math.max(1, Math.ceil(bodyText.length / charsPerLine))
+        const bodyTop = (compact ? 10 : 12) + (compact ? 26 : 30) + (compact ? 6 : 8)
+        const footerReserve = vp.isTouchPrimary ? 56 : compact ? 48 : 44
+        const promptH = actionPrompt ? (compact ? 22 : 24) + 6 : 0
+        // A side column is narrow, so reserve a second title line whenever the title looks too wide.
+        const titleTextW = Math.max(40, cardW - (16 + (compact ? 26 : 30) + 10) - 12)
+        const titleLineH = Math.round((compact ? 12.5 : 14) * 1.3)
+        const titleWraps = step.title.length * (compact ? 7 : 7.6) > titleTextW
+        const neededH = bodyTop + (titleWraps ? titleLineH : 0) + bodyLines * (compact ? 14.5 : 16) + footerReserve + promptH + 14
+        cardH = Math.min(h - padTop - padBot, Math.max(cardH, Math.ceil(neededH)))
+      }
+    }
+
+    const cardPos = arenaLandscape
+      ? computeTutorialCardPlacement(w, h, cardW, cardH, initialSpotlight, vp, { arenaBoard: true, gap: 12 })
+      : computeTutorialCardPlacement(w, h, cardW, cardH, initialSpotlight, vp)
 
     const stepSpec: DiscoveryTipSpec = {
       ...tip,
@@ -334,7 +490,8 @@ function fitActionPromptToWidth(
               isTouch: vp.isTouchPrimary,
               stepIndex,
               stepCount,
-              actionPrompt: fittedPrompt
+              actionPrompt: fittedPrompt,
+              titleWrap: arenaLandscape
             })
           }
         }

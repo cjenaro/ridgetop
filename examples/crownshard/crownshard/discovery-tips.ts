@@ -388,6 +388,49 @@ function activateScreenDiscoveryTip(
   return null
 }
 
+const ARENA_CAMPAIGN_TIP_BY_STAGE_ID: Readonly<Record<string, DiscoveryTipId>> = {
+  border_watch: 'arena_border_watch',
+  miller_ford: 'arena_miller_ford',
+  sunken_bridge: 'arena_sunken_bridge',
+  lantern_crypt: 'arena_lantern_crypt',
+  frostspire_pass: 'arena_frostspire_pass',
+  obsidian_gate: 'arena_obsidian_gate',
+  eclipse_throne: 'arena_eclipse_throne'
+}
+
+/** Return the discovery tip ID bound to a Shard Campaign stage, if any. */
+export function getArenaCampaignTipId(stageId: string | null | undefined): DiscoveryTipId | null {
+  if (!stageId) return null
+  return ARENA_CAMPAIGN_TIP_BY_STAGE_ID[stageId] ?? null
+}
+
+/** Evaluate a Shard Campaign battle stage and activate its first-encounter mechanic tip once. */
+export function checkDiscoveryTipForArenaCampaign(
+  campaign: CampaignState,
+  stageId: string | null | undefined
+): DiscoveryTipSpec | null {
+  const tipId = getArenaCampaignTipId(stageId)
+  if (!tipId) return null
+  const spec = getDiscoveryTipSpec(tipId)
+  if (!spec || spec.screen !== 'battle') return null
+  if (
+    campaign.activeScreenTipId &&
+    campaign.activeScreenTipId !== tipId &&
+    campaign.activeScreenTipId.startsWith('arena_')
+  ) {
+    campaign.activeScreenTipId = null
+  }
+  return activateScreenDiscoveryTip(campaign, 'battle', [tipId])
+}
+
+/** Event-hook alias used when entering a Shard Campaign battle for the first time. */
+export function triggerArenaCampaignTip(
+  campaign: CampaignState,
+  stageId: string | null | undefined
+): DiscoveryTipSpec | null {
+  return checkDiscoveryTipForArenaCampaign(campaign, stageId)
+}
+
 /** Evaluate World Map context and activate at most 1 unseen World Map discovery tip. */
 export function checkDiscoveryTipForWorldMap(
   campaign: CampaignState,

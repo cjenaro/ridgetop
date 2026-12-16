@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0d1119">
+  <title>Crownshard · Shard Arena Level Studio</title>
+  <link rel="stylesheet" href="/level-editor.css">
+  <script type="module" src="/crownshard/level-editor-main.js"></script>
+</head>
+<body>
+  <div class="studio">
+    <header class="topbar">
+      <div>
+        <div class="brand-kicker">@luxiya0102 · Strategy-Verified Level Generator Engine</div>
+        <h1 id="bp-title">Shard Arena Level Studio</h1>
+        <div id="bp-subtitle">Interactive 7×6 diorama editor with live solver diagnostics</div>
+      </div>
+      <div id="bp-meta">Loading blueprint…</div>
+    </header>
+
+    <div class="layout">
+      <section>
+        <div class="panel">
+          <div class="panel-title">
+            <span>Interactive Diorama Grid · 7 × 6</span>
+            <small id="editor-status-note">Click a cell to paint</small>
+          </div>
+          <div class="board-wrap">
+            <canvas id="editor-grid" width="720" height="576" aria-label="Crownshard Shard Arena level editor grid"></canvas>
+            <div class="hint-row">
+              <span>H0 / H1 / H2 elevation terraces</span>
+              <span>Live refracted telegraph beams</span>
+              <span>① ② ③ enemy beats</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-title"><span>Paint / Edit Palette</span></div>
+          <div class="palette-grid">
+            <div class="tool-group tool-group--terrain">
+              <h3>Terrain</h3>
+              <div class="chip-row">
+                <button type="button" class="chip active" data-tool="terrain" data-terrain="grass">grass</button>
+                <button type="button" class="chip" data-tool="terrain" data-terrain="stone">stone</button>
+                <button type="button" class="chip" data-tool="terrain" data-terrain="hill">hill</button>
+                <button type="button" class="chip" data-tool="terrain" data-terrain="bridge">bridge</button>
+                <button type="button" class="chip" data-tool="terrain" data-terrain="void">void</button>
+                <button type="button" class="chip" data-tool="terrain" data-terrain="water">water</button>
+                <button type="button" class="chip" data-tool="terrain" data-terrain="lava">lava</button>
+                <button type="button" class="chip" data-tool="terrain" data-terrain="pillar">pillar</button>
+              </div>
+              <div class="field-row">
+                <h3>Height</h3>
+                <button type="button" class="chip" data-tool="height" data-height="0">H0</button>
+                <button type="button" class="chip" data-tool="height" data-height="1">H1</button>
+                <button type="button" class="chip" data-tool="height" data-height="2">H2</button>
+              </div>
+            </div>
+
+            <div class="tool-group">
+              <h3>Heroes (place / move)</h3>
+              <div class="chip-row">
+                <button type="button" class="chip" data-tool="hero" data-hero="aldric">Aldric</button>
+                <button type="button" class="chip" data-tool="hero" data-hero="vesper">Vesper</button>
+                <button type="button" class="chip" data-tool="hero" data-hero="lyra">Lyra</button>
+              </div>
+              <div class="field-row">
+                <label class="field">Facing
+                  <select id="hero-facing">
+                    <option value="n">N</option>
+                    <option value="e">E</option>
+                    <option value="s">S</option>
+                    <option value="w">W</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+
+            <div class="tool-group">
+              <h3>Enemies (place / edit)</h3>
+              <div class="field-row">
+                <label class="field">Type
+                  <select id="enemy-archetype">
+                    <option value="orc_brute">orc_brute</option>
+                    <option value="bone_archer">bone_archer</option>
+                    <option value="ember_pyromancer">ember_pyromancer</option>
+                  </select>
+                </label>
+                <label class="field">Beat
+                  <select id="enemy-beat">
+                    <option value="1">1 ①</option>
+                    <option value="2">2 ②</option>
+                    <option value="3">3 ③</option>
+                  </select>
+                </label>
+              </div>
+              <div class="field-row">
+                <label class="field">Tele
+                  <select id="enemy-kind">
+                    <option value="melee">melee</option>
+                    <option value="line">line</option>
+                    <option value="aoe">aoe</option>
+                  </select>
+                </label>
+                <label class="field">Dir
+                  <select id="enemy-dir">
+                    <option value="n">N</option>
+                    <option value="e">E</option>
+                    <option value="s">S</option>
+                    <option value="w">W</option>
+                  </select>
+                </label>
+              </div>
+              <div class="chip-row spaced-top">
+                <button type="button" class="chip" data-tool="enemy" data-action="place-enemy">Place / Edit Enemy</button>
+              </div>
+            </div>
+
+            <div class="tool-group">
+              <h3>Shards (place / rotate)</h3>
+              <div class="field-row">
+                <label class="field">Kind
+                  <select id="shard-kind">
+                    <option value="prism">prism</option>
+                    <option value="pulse">pulse</option>
+                  </select>
+                </label>
+                <label class="field">Facing
+                  <select id="shard-facing">
+                    <option value="n">N ↑</option>
+                    <option value="e">E →</option>
+                    <option value="s">S ↓</option>
+                    <option value="w">W ←</option>
+                  </select>
+                </label>
+              </div>
+              <div class="chip-row spaced-top">
+                <button type="button" class="chip" data-tool="shard" data-action="place-shard">Place / Rotate Shard</button>
+                <button type="button" class="chip" data-tool="erase">Erase</button>
+              </div>
+            </div>
+
+            <div class="tool-group">
+              <h3>Load Preset Layout</h3>
+              <div class="chip-row">
+                <button type="button" class="chip" data-preset="0">Causeway</button>
+                <button type="button" class="chip" data-preset="1">Prism Bastion</button>
+                <button type="button" class="chip" data-preset="2">Caldera Drop</button>
+                <button type="button" class="chip" data-preset="3">Prism Gambit</button>
+              </div>
+              <div class="footer-note">Seeds verified tactical layouts.</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <aside>
+        <div class="panel">
+          <div class="panel-title">
+            <span>Generator &amp; Curated Miner</span>
+          </div>
+          <div class="field-row">
+            <label class="field">Curve Band
+              <select id="gen-band">
+                <option value="teaching">teaching</option>
+                <option value="intermediate">intermediate</option>
+                <option value="challenge">challenge</option>
+                <option value="catharsis">catharsis</option>
+                <option value="gambit" selected>gambit</option>
+              </select>
+            </label>
+            <label class="field">Biome
+              <select id="gen-biome">
+                <option value="auto">auto</option>
+                <option value="meadow">meadow</option>
+                <option value="frost">frost</option>
+                <option value="volcano">volcano</option>
+                <option value="crypt">crypt</option>
+                <option value="throne">throne</option>
+              </select>
+            </label>
+            <label class="field">Seed
+              <input id="gen-seed" type="number" value="1" min="0" step="1">
+            </label>
+          </div>
+          <div class="action-row">
+            <button type="button" id="btn-generate" class="action primary">Generate 1</button>
+            <button type="button" id="btn-mine" class="action gold">Mine Batch (24)</button>
+            <button type="button" id="btn-evaluate" class="action good">Evaluate Level</button>
+            <button type="button" id="btn-evaluate-deeper" class="action">Evaluate deeper</button>
+          </div>
+          <div class="eval-block">
+            <h4>Mined Curated Candidates (sorted by Band fit)</h4>
+            <div id="mine-summary" class="mine-summary">No mining run yet.</div>
+            <div id="mine-list">
+              <div class="empty-note">No curated candidates yet. Press “Mine Batch (24)”.</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-title">
+            <span>Campaign Curve · 7 Stages</span>
+            <small>Cognitive Difficulty</small>
+          </div>
+          <canvas id="campaign-curve" width="560" height="240" aria-label="Crownshard campaign difficulty curve across 7 stages"></canvas>
+          <div class="curve-legend">
+            <span><i class="curve-teaching"></i>teaching</span>
+            <span><i class="curve-intermediate"></i>intermediate</span>
+            <span><i class="curve-challenge"></i>challenge</span>
+            <span><i class="curve-catharsis"></i>catharsis</span>
+            <span><i class="curve-gambit"></i>gambit</span>
+          </div>
+          <div id="campaign-curve-note" class="empty-note">Computing campaign curve…</div>
+        </div>
+      </aside>
+
+      <aside>
+        <div class="panel">
+          <div class="panel-title">
+            <span>Live Solver &amp; Evaluator</span>
+            <span id="eval-verdict" class="verdict-pill idle">—</span>
+          </div>
+          <div class="stat-grid">
+            <div class="stat stat--fit"><div class="k">Band fit (lines · order · quiet · band match)</div><div class="v" id="eval-quality">—</div></div>
+            <div class="stat"><div class="k">Cognitive Diff.</div><div class="v" id="eval-difficulty">—</div></div>
+            <div class="stat stat--band"><div class="k">Inferred Band</div><div class="v" id="eval-band">—</div></div>
+          </div>
+
+          <div class="eval-rows">
+            <div class="eval-row"><span class="label">Naive Greedy</span><span id="eval-naive">Not evaluated</span></div>
+            <div class="eval-row"><span class="label">1-Step JEV</span><span id="eval-onestep">Not evaluated</span></div>
+            <div class="eval-row"><span class="label">Tactical Solver</span><span id="eval-solver">Not evaluated</span></div>
+            <div class="eval-row"><span class="label">Distinct Lines</span><span id="eval-lines">—</span></div>
+            <div class="eval-row"><span class="label">Order Sensitivity</span><span id="eval-sensitivity">—</span></div>
+            <div class="eval-row"><span class="label">Quiet Setup</span><span id="eval-quiet">—</span></div>
+            <div class="eval-row"><span class="label">Strategy Tags</span><span id="eval-tags">—</span></div>
+          </div>
+
+          <div class="eval-block">
+            <h4>Sample Winning Line</h4>
+            <div id="eval-line">—</div>
+          </div>
+          <div class="eval-block">
+            <h4>Evaluator Verdict &amp; Reasons</h4>
+            <div id="eval-reasons">—</div>
+          </div>
+        </div>
+
+        <div class="panel panel--export">
+          <div class="panel-title"><span>Export &amp; Playtest</span></div>
+          <div class="action-row action-row--export">
+            <button type="button" id="btn-playtest" class="action primary">Open in 3D Arena</button>
+            <button type="button" id="btn-copy-json" class="action">Copy JSON</button>
+            <button type="button" id="btn-copy-ts" class="action">Copy TS Preset</button>
+            <button type="button" id="btn-copy-stage" class="action gold">Copy as Campaign Stage (TS)</button>
+          </div>
+          <div class="footer-note">
+            Playtest saves the blueprint to localStorage and opens <code>/?arena=blueprint</code>.
+          </div>
+        </div>
+      </aside>
+    </div>
+  </div>
+  <div id="editor-toast" role="status" aria-live="polite"></div>
+</body>
+</html>

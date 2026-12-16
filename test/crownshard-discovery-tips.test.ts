@@ -146,7 +146,7 @@ function fakeCanvas2dContext() {
   return { ctx, texts, get ops() { return ops } }
 }
 
-test('catalog covers all 37 cross-screen mechanics/terrains and simulation re-exports helpers', () => {
+test('catalog covers all 44 cross-screen mechanics/terrains and simulation re-exports helpers', () => {
   const expected: DiscoveryTipId[] = [
     // Original 11 battle tips
     'deploy',
@@ -189,6 +189,14 @@ test('catalog covers all 37 cross-screen mechanics/terrains and simulation re-ex
     'camp_tactic_deck',
     'camp_packs_pity',
     'camp_bonds',
+    // 7 Shard Campaign Arena tips
+    'arena_border_watch',
+    'arena_miller_ford',
+    'arena_sunken_bridge',
+    'arena_lantern_crypt',
+    'arena_frostspire_pass',
+    'arena_obsidian_gate',
+    'arena_eclipse_throne',
     // 1 Codex tip
     'codex_overview'
   ]

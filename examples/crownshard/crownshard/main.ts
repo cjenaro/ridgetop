@@ -27,17 +27,30 @@ import {
   stepGame,
   syncTurnBoundaryTracker
 } from './simulation.ts'
+import { ARENA_PRESETS } from './arena-sim.ts'
+import { getNextArenaCampaignStage } from './arena-campaign.ts'
+import { createArenaStateFromBlueprint, parseBlueprint } from './arena-level-gen.ts'
+import { loadArenaProgress, saveArenaProgress } from './arena-progress-store.ts'
 import { createCrownshardDecisionAgent } from './decision-agent.ts'
 import { createGamepadNavTracker, createGridCursorState } from './grid-cursor.ts'
 import { UI_THEME_PALETTE } from './ui-art.ts'
 import { createInputModalityTracker, detectInitialInputModality } from './viewport-profile.ts'
 import { applyOtaStatus, applyOtaUpdateReady, createOtaBannerState } from './ota-ui.ts'
 import {
+  backFromArenaCamp,
+  backFromArenaMap,
   clearBattleHoverFeedback,
   closeCodex,
+  createArenaCampaignHost,
+  createArenaHost,
+  decideWebLaunch,
+  ensureArenaCampaign,
   getViewportProfile,
   getVisibleTutorialScreen,
-  launchBattle,
+  openArena,
+  openArenaBattleState,
+  openArenaCampaignMap,
+  openArenaCampaignStage,
   openWorldMap,
   prefersReducedMotion,
   refreshBattleDiscoveryTips,
@@ -49,6 +62,12 @@ import {
   syncUi
 } from './app/session.ts'
 import type { CrownshardSession } from './app/session.ts'
+import { maybeReportArenaBattleEnd, resolveArenaHoverPreview, stepArenaController } from './app/arena-controller.ts'
+import { stepArenaCampaignController } from './app/arena-campaign-controller.ts'
+import { paintArenaWorldHud } from './app/arena-world-hud.ts'
+import { buildArenaTree } from './screens/arena-hud.ts'
+import { buildArenaMapTree } from './screens/arena-map.ts'
+import { buildArenaCampTree } from './screens/arena-camp.ts'
 import { dismissFanfare, isPackCeremonyComplete, skipPackCeremony, stepCeremonies } from './app/ceremonies.ts'
 import {
   confirmDeployAndStart,
@@ -134,9 +153,11 @@ async function start() {
         if (isPackCeremonyComplete(s)) { s.packAnim = null; s.uiDirty = true }
         else skipPackCeremony(s)
       } else if (s.screen === 'paused') setScreen(s, 'battle')
-      else if (s.screen === 'codex') closeCodex(s)
-      else if (s.screen === 'story') openWorldMap(s)
-      else if (s.screen === 'camp') openWorldMap(s)
+      else if (!s.arenaSupported && s.screen === 'codex') closeCodex(s)
+      else if (!s.arenaSupported && s.screen === 'story') openWorldMap(s)
+      else if (!s.arenaSupported && s.screen === 'camp') openWorldMap(s)
+      else if (s.screen === 'arena_camp') backFromArenaCamp(s)
+      else if (s.screen === 'arena_map') backFromArenaMap(s)
     }
   })
 
@@ -165,6 +186,7 @@ async function start() {
     portraits,
     state,
     existingSave,
+    arenaSupported: true,
     resumableBattle,
     turnSaveTracker,
     screen: 'title',
@@ -262,12 +284,17 @@ async function start() {
     lastCompassSig: 0,
     lastDownedCount: 0,
     lastBanterId: 0,
+    arenaCtrl: null,
+    arenaCampaign: null,
     buildUiTree: (w: number, h: number): LayoutNode => {
-      getViewportProfile(s, w, h)
+      const vp = getViewportProfile(s, w, h)
       const base = s.screen === 'title' ? buildTitleTree(s, w, h)
         : s.screen === 'world' ? buildWorldMapTree(s, w, h)
         : s.screen === 'story' ? buildStoryTree(s, w, h)
         : s.screen === 'battle' ? buildBattleTree(s, w, h)
+        : s.screen === 'arena' && s.arenaCtrl ? buildArenaTree(s.arenaCtrl, createArenaHost(s), vp, w, h, s)
+        : s.screen === 'arena_map' && s.arenaCampaign ? buildArenaMapTree(s.arenaCampaign, createArenaCampaignHost(s), vp, w, h)
+        : s.screen === 'arena_camp' && s.arenaCampaign ? buildArenaCampTree(s.arenaCampaign, createArenaCampaignHost(s), vp, w, h)
         : s.screen === 'camp' ? buildCampTree(s, w, h)
         : s.screen === 'codex' ? buildCodexTree(s, w, h)
         : s.screen === 'victory' ? buildResultTree(s, w, h, true)
@@ -347,6 +374,17 @@ async function start() {
         if (b.age < 0.28 || b.duration - b.age < 0.52) {
           s.uiDirty = true
         }
+      }
+      if (s.screen === 'arena' && s.arenaCtrl) {
+        if (stepArenaController(s.arenaCtrl, dt)) {
+          s.uiDirty = true
+          s.hudRev++
+        }
+        maybeReportArenaBattleEnd(s.arenaCtrl, createArenaHost(s))
+      }
+      if (s.arenaCampaign && stepArenaCampaignController(s.arenaCampaign, dt)) {
+        s.uiDirty = true
+        s.hudRev++
       }
       if (s.campToastTimer > 0) {
         s.campToastTimer = Math.max(0, s.campToastTimer - dt)
@@ -469,10 +507,29 @@ async function start() {
       const animatingHud = Boolean(
         b && (cameraMoving || s.hoveredTurnUnitUid !== null || b.floatingNumbers.length > 0 || b.bannerTimer > 0 || b.objectiveIntroTimer > 0 || b.shake > 0 || b.units.some(u => u.path.length > 0))
       )
+      const arenaActive = s.screen === 'arena' && s.arenaCtrl !== null
+      const arenaHover = arenaActive && s.arenaCtrl ? s.arenaCtrl.hoveredCell : null
+      const arenaLocked = arenaActive && s.arenaCtrl ? s.arenaCtrl.lockedCell : null
       const hudKey = s.screen === 'battle'
         ? `b:${s.hudRev}:${s.hoveredTurnUnitUid ?? ''}:${animatingHud ? Math.floor(now / 33) : 0}:${s.scene.getHoveredCell()?.col ?? -1},${s.scene.getHoveredCell()?.row ?? -1}`
-        : `s:${s.screen}`
-      s.ui.setUnderlay(s.screen === 'battle' ? (g, ctx) => paintHud(s, g, ctx) : null, hudKey)
+        : arenaActive && s.arenaCtrl
+          ? `a:${s.hudRev}:${s.arenaCtrl.arena.stageId ?? 'p'}:${s.arenaCtrl.arena.presetIndex}:${s.arenaCtrl.arena.turn}:${s.arenaCtrl.arena.ap}:${s.arenaCtrl.arena.undoStack.length}:${arenaHover?.col ?? -1},${arenaHover?.row ?? -1}:${arenaLocked?.col ?? -1},${arenaLocked?.row ?? -1}:${cameraMoving ? Math.floor(now / 33) : 0}`
+          : `s:${s.screen}`
+      s.ui.setUnderlay(
+        s.screen === 'battle'
+          ? (g, ctx) => paintHud(s, g, ctx)
+          : arenaActive && s.arenaCtrl
+            ? (g, ctx) => {
+                if (!s.arenaCtrl) return
+                paintArenaWorldHud(s.arenaCtrl.arena, s.scene, g, ctx, {
+                  hoveredCell: s.arenaCtrl.hoveredCell,
+                  selectedHeroId: s.arenaCtrl.selectedHeroId,
+                  preview: resolveArenaHoverPreview(s.arenaCtrl)
+                })
+              }
+            : null,
+        hudKey
+      )
 
       const uiPerfBucket = Math.floor(now / 1000)
       if ((s.screen === 'battle' || s.showPerfPanel) && uiPerfBucket !== s.perfUiTick) {
@@ -503,6 +560,53 @@ async function start() {
     }
   })
 
+  const campaignParam = page.url.searchParams.get('campaign')
+  if (campaignParam !== null && campaignParam !== '0' && campaignParam !== 'false') {
+    openArenaCampaignMap(s, true)
+  } else {
+    const arenaParam = page.url.searchParams.get('arena')
+    if (arenaParam !== null && arenaParam !== '0' && arenaParam !== 'false') {
+      if (arenaParam === 'blueprint') {
+        let rawBlueprint: string | null = null
+        try {
+          rawBlueprint = page.storage?.getItem('crownshard_editor_blueprint') ?? null
+        } catch {
+          rawBlueprint = null
+        }
+        const blueprint = rawBlueprint ? parseBlueprint(rawBlueprint) : null
+        if (blueprint) {
+          openArenaBattleState(s, createArenaStateFromBlueprint(blueprint), true)
+        } else {
+          openArena(s, 0, true)
+        }
+      } else {
+        const presetParam = page.url.searchParams.get('preset')
+        const parsedPreset = presetParam !== null ? Number(presetParam) : 0
+        const presetIdx = Number.isInteger(parsedPreset) && parsedPreset >= 0 && parsedPreset <= ARENA_PRESETS.length - 1
+          ? parsedPreset
+          : 0
+        openArena(s, presetIdx, true)
+      }
+    } else {
+      const arenaProgress = loadArenaProgress(page.storage)
+      const hasShardProgress = arenaProgress.clearedStageIds.length > 0 ||
+        arenaProgress.openedPackCount > 0 ||
+        arenaProgress.gold > 0
+      const launchRoute = decideWebLaunch({ hasShardProgress })
+      if (launchRoute === 'shard_battle') {
+        openArenaCampaignStage(s, 'border_watch', true)
+      } else {
+        openArenaCampaignMap(s, true)
+      }
+    }
+  }
+
+  const enterNextShardStage = () => {
+    const ctrl = ensureArenaCampaign(s)
+    const nextStage = getNextArenaCampaignStage(ctrl.progress.clearedStageIds)
+    openArenaCampaignStage(s, nextStage.stageId)
+  }
+
   const unregisterDecisionAgent = registerDecisionAgent(createCrownshardDecisionAgent({
     get state() {
       return s.state
@@ -511,7 +615,7 @@ async function start() {
       return s.screen
     },
     enterBattle() {
-      launchBattle(s)
+      enterNextShardStage()
     },
     confirmDeployment() {
       return confirmDeployAndStart(s)
@@ -525,12 +629,38 @@ async function start() {
       s.uiDirty = true
       s.hudRev++
       renderUiNow()
+    },
+    arena: {
+      getArena() {
+        return s.arenaCtrl ? s.arenaCtrl.arena : null
+      },
+      getScreen() {
+        return s.screen
+      },
+      enterArena() {
+        enterNextShardStage()
+      },
+      restartArena(presetIndex?: number) {
+        const current = s.arenaCtrl?.arena
+        if (current?.stageId) {
+          openArenaCampaignStage(s, current.stageId)
+          return
+        }
+        openArena(s, presetIndex ?? current?.presetIndex ?? 0)
+      },
+      onActed() {
+        s.uiDirty = true
+        s.hudRev++
+        if (s.arenaCtrl) maybeReportArenaBattleEnd(s.arenaCtrl, createArenaHost(s))
+        renderUiNow()
+      }
     }
   }))
 
   const stopLifecycle = page.platform.onLifecycle({
     pause() {
       saveNow(s)
+      if (s.arenaCampaign) saveArenaProgress(page.storage, s.arenaCampaign.progress)
       s.audio.suspend()
     },
     resume() {
@@ -538,6 +668,7 @@ async function start() {
     },
     dispose() {
       saveNow(s)
+      if (s.arenaCampaign) saveArenaProgress(page.storage, s.arenaCampaign.progress)
       unregisterDecisionAgent()
       stop()
       stopLifecycle()

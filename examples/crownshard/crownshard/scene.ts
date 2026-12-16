@@ -29,6 +29,9 @@ import { C_HOLY } from './scene/mesh-bank.ts'
 import type { CrownshardRenderOptions, SceneSharedState, WorldMap3DRenderOpts } from './scene/mesh-bank.ts'
 import { getFx, spawnDust, startAction } from './scene/unit-vfx.ts'
 import { computeCameraPanBounds, renderBattle } from './scene/battle-renderer.ts'
+import { renderArena as renderArenaScene } from './scene/arena-renderer.ts'
+import type { ArenaRenderOptions } from './scene/arena-renderer.ts'
+import type { ArenaState } from './arena-sim.ts'
 import { renderCamp, renderWorldMap3D } from './scene/diorama-renderer.ts'
 
 export { BIOME_STYLES as BIOME_SCENE_PALETTES } from './art.ts'
@@ -123,7 +126,7 @@ export function createCrownshardScene(renderer: LowPolyRenderer) {
   }
 
   function pickCellAt(
-    battle: BattleState | null,
+    battle: Pick<BattleState, 'cells' | 'cols' | 'rows'> | null,
     cssX: number,
     cssY: number,
     width: number,
@@ -195,6 +198,9 @@ export function createCrownshardScene(renderer: LowPolyRenderer) {
     render(state: GameState, dt: number, width: number, height: number, options?: CrownshardRenderOptions): Readonly<RenderStats> {
       if (state.battle) return renderBattle(ctx, state, dt, width, height, options)
       return renderCamp(ctx, state, dt, width, height)
+    },
+    renderArena(arena: ArenaState, dt: number, width: number, height: number, opts: ArenaRenderOptions): Readonly<RenderStats> {
+      return renderArenaScene(ctx, arena, width, height, dt, opts)
     },
     renderWorldMap3D(state: GameState, dioramaCam: WorldMap3DCamera, opts: WorldMap3DRenderOpts): Readonly<RenderStats> {
       return renderWorldMap3D(ctx, state, dioramaCam, opts)

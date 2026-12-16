@@ -1,0 +1,850 @@
+import type { HudPainter } from 'ridgetop'
+import { getArenaUnit, getProjectedTelegraphs } from '../arena-sim.ts'
+import type {
+  ArenaActionPreview,
+  ArenaProjectedTelegraph,
+  ArenaShard,
+  ArenaShardDelta,
+  ArenaState,
+  ArenaUnit,
+  ArenaUnitDelta
+} from '../arena-sim.ts'
+import { gridToWorld } from '../types.ts'
+import type { FacingDir, GridCoord } from '../types.ts'
+import { COLOR, FONT_DISPLAY } from '../ui-art.ts'
+
+export interface ArenaWorldHudProjector {
+  project(x: number, y: number, z: number, width: number, height: number): { x: number; y: number } | null
+}
+
+export interface ArenaWorldHudOptions {
+  readonly hoveredCell: GridCoord | null
+  readonly selectedHeroId: string | null
+  readonly preview: ArenaActionPreview | null
+}
+
+interface ScreenPt {
+  readonly x: number
+  readonly y: number
+}
+
+interface CalloutTag {
+  readonly text: string
+  readonly fill: string
+  readonly stroke: string
+  readonly textColor: string
+}
+
+const BEAT_GLYPH: Readonly<Record<1 | 2 | 3, string>> = {
+  1: '①',
+  2: '②',
+  3: '③'
+}
+
+const FACING_ARROW: Readonly<Record<FacingDir, string>> = {
+  n: '↑',
+  e: '→',
+  s: '↓',
+  w: '←'
+}
+
+function projectCell(
+  state: ArenaState,
+  projector: ArenaWorldHudProjector,
+  col: number,
+  row: number,
+  yOffset: number,
+  width: number,
+  height: number
+): ScreenPt | null {
+  const cell = state.cells[row]?.[col]
+  const elev = cell && cell.terrain !== 'void' ? cell.elevation : 0
+  const [wx, wy, wz] = gridToWorld(col, row, elev, state.cols, state.rows)
+  return projector.project(wx, wy + yOffset, wz, width, height)
+}
+
+function drawRoundedPill(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  text: string,
+  fill: string,
+  stroke: string,
+  textColor: string,
+  fontSize = 9.5,
+  height = 16
+): void {
+  ctx.save()
+  ctx.font = `900 ${fontSize}px ${FONT_DISPLAY}`
+  const textW = ctx.measureText(text).width
+  const pw = Math.max(30, Math.round(textW + 12))
+  const ph = height
+  const x = Math.round(cx - pw / 2)
+  const y = Math.round(cy - ph / 2)
+  const r = Math.round(ph / 2)
+
+  ctx.beginPath()
+  if (typeof ctx.roundRect === 'function') ctx.roundRect(x, y, pw, ph, r)
+  else ctx.rect(x, y, pw, ph)
+  ctx.fillStyle = fill
+  ctx.fill()
+  ctx.lineWidth = 1.6
+  ctx.strokeStyle = COLOR.outline
+  ctx.stroke()
+
+  ctx.beginPath()
+  if (typeof ctx.roundRect === 'function') ctx.roundRect(x + 1, y + 1, pw - 2, ph - 2, Math.max(1, r - 1))
+  else ctx.rect(x + 1, y + 1, pw - 2, ph - 2)
+  ctx.lineWidth = 1.2
+  ctx.strokeStyle = stroke
+  ctx.stroke()
+
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.fillStyle = textColor
+  ctx.fillText(text, cx, cy + 0.5)
+  ctx.restore()
+}
+
+function drawArrowhead(
+  ctx: CanvasRenderingContext2D,
+  tipX: number,
+  tipY: number,
+  angle: number,
+  size: number,
+  fill: string,
+  outline: string
+): void {
+  ctx.save()
+  ctx.translate(tipX, tipY)
+  ctx.rotate(angle)
+  ctx.beginPath()
+  ctx.moveTo(size * 0.5, 0)
+  ctx.lineTo(-size * 0.85, -size * 0.62)
+  ctx.lineTo(-size * 0.42, 0)
+  ctx.lineTo(-size * 0.85, size * 0.62)
+  ctx.closePath()
+  ctx.fillStyle = fill
+  ctx.fill()
+  ctx.lineWidth = 1.8
+  ctx.strokeStyle = outline
+  ctx.stroke()
+  ctx.restore()
+}
+
+function drawBendDiamond(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  radius: number,
+  fill: string
+): void {
+  ctx.save()
+  ctx.beginPath()
+  ctx.moveTo(x, y - radius)
+  ctx.lineTo(x + radius, y)
+  ctx.lineTo(x, y + radius)
+  ctx.lineTo(x - radius, y)
+  ctx.closePath()
+  ctx.fillStyle = fill
+  ctx.fill()
+  ctx.lineWidth = 1.8
+  ctx.strokeStyle = COLOR.outline
+  ctx.stroke()
+  ctx.restore()
+}
+
+function drawTelegraphLines(
+  refState: ArenaState,
+  telegraphs: readonly ArenaProjectedTelegraph[],
+  projector: ArenaWorldHudProjector,
+  width: number,
+  height: number,
+  ctx: CanvasRenderingContext2D,
+  ghost: boolean,
+  isPreview: boolean
+): void {
+  for (const pt of telegraphs) {
+    const source = getArenaUnit(refState, pt.unitId)
+    if (!source || !source.alive || pt.trace.cells.length === 0) continue
+
+    const startPt = projector.project(source.x, source.y + 0.44, source.z, width, height)
+    if (!startPt) continue
+
+    const points: ScreenPt[] = [startPt]
+    const bendScreenPts: ScreenPt[] = []
+    if (pt.telegraph.kind === 'line') {
+      for (const bend of pt.trace.bends) {
+        const bp = projectCell(refState, projector, bend.col, bend.row, 0.44, width, height)
+        if (bp) {
+          points.push(bp)
+          bendScreenPts.push(bp)
+        }
+      }
+    }
+    const endCell = pt.trace.cells[pt.trace.cells.length - 1]
+    const endPt = projectCell(refState, projector, endCell.col, endCell.row, 0.36, width, height)
+    if (!endPt) continue
+    const lastAdded = points[points.length - 1]
+    if (Math.hypot(endPt.x - lastAdded.x, endPt.y - lastAdded.y) > 2) {
+      points.push(endPt)
+    }
+    if (points.length < 2) continue
+
+    const hitUnit = pt.trace.hitUnitId ? getArenaUnit(refState, pt.trace.hitUnitId) : undefined
+    const isFriendlyFire = Boolean(hitUnit && hitUnit.team === 'enemy')
+    const isFriendlyFireKo = Boolean(isFriendlyFire && hitUnit && hitUnit.hp <= pt.telegraph.damage)
+    const hasBend = pt.trace.bends.length > 0
+    const hitsPulse = Boolean(
+      pt.trace.hitShardId &&
+      refState.shards.some((s) => s.id === pt.trace.hitShardId && s.kind === 'pulse')
+    )
+
+    const lineCol = isFriendlyFire
+      ? '#3ef5a8'
+      : hasBend
+        ? '#5ceeff'
+        : hitsPulse
+          ? '#ffba42'
+          : '#ff5266'
+    const outlineCol = isFriendlyFire ? '#07241a' : '#1b0812'
+    const strokeW = ghost ? 2.0 : isPreview ? 3.4 : 2.8
+
+    ctx.save()
+    ctx.globalAlpha = ghost ? 0.28 : 0.94
+    ctx.lineCap = 'round'
+    ctx.lineJoin = 'round'
+
+    const isLob = pt.telegraph.kind === 'aoe' && points.length === 2
+    const tracePath = () => {
+      ctx.beginPath()
+      ctx.moveTo(points[0].x, points[0].y)
+      if (isLob) {
+        const p0 = points[0]
+        const p1 = points[1]
+        const mx = (p0.x + p1.x) * 0.5
+        const my = Math.min(p0.y, p1.y) - Math.max(24, Math.hypot(p1.x - p0.x, p1.y - p0.y) * 0.22)
+        ctx.quadraticCurveTo(mx, my, p1.x, p1.y)
+      } else {
+        for (let i = 1; i < points.length; i++) {
+          ctx.lineTo(points[i].x, points[i].y)
+        }
+      }
+    }
+
+    if (ghost) {
+      ctx.setLineDash([5, 5])
+    } else if (pt.telegraph.kind === 'aoe') {
+      ctx.setLineDash([7, 4])
+    }
+
+    // Dark casing + vivid core stroke
+    tracePath()
+    ctx.strokeStyle = outlineCol
+    ctx.lineWidth = strokeW + 2.8
+    ctx.stroke()
+
+    tracePath()
+    ctx.strokeStyle = lineCol
+    ctx.lineWidth = strokeW
+    ctx.stroke()
+    ctx.setLineDash([])
+
+    // Arrowhead at target tip
+    const prevPt = points[points.length - 2]
+    const tipPt = points[points.length - 1]
+    let tipAngle = Math.atan2(tipPt.y - prevPt.y, tipPt.x - prevPt.x)
+    if (isLob) {
+      const mx = (prevPt.x + tipPt.x) * 0.5
+      const my = Math.min(prevPt.y, tipPt.y) - Math.max(24, Math.hypot(tipPt.x - prevPt.x, tipPt.y - prevPt.y) * 0.22)
+      tipAngle = Math.atan2(tipPt.y - my, tipPt.x - mx)
+    }
+    drawArrowhead(ctx, tipPt.x, tipPt.y, tipAngle, ghost ? 6.5 : 9.0, lineCol, outlineCol)
+
+    // Bend diamonds
+    if (!ghost) {
+      for (const bp of bendScreenPts) {
+        drawBendDiamond(ctx, bp.x, bp.y, 5.5, isFriendlyFire ? '#7dffca' : '#ffe680')
+      }
+    }
+    ctx.restore()
+
+    // Unmistakable tag pills on refraction / friendly-fire / pulse detonation!
+    if (!ghost) {
+      const compact = height <= 430
+      const pillOffsetY = compact ? 10 : 12
+      const bendOffsetY = compact ? 13 : 16
+      if (isFriendlyFire) {
+        const tag = isFriendlyFireKo ? 'FF KO!' : `FF -${pt.telegraph.damage}!`
+        const midX = (prevPt.x + tipPt.x) * 0.5
+        const midY = (prevPt.y + tipPt.y) * 0.5 - pillOffsetY
+        drawRoundedPill(ctx, midX, midY, tag, '#0b3d2cf0', '#4dffb5', '#d6ffed', compact ? 8.5 : 9.5, compact ? 14 : 17)
+      } else if (hitsPulse) {
+        const midX = (prevPt.x + tipPt.x) * 0.5
+        const midY = (prevPt.y + tipPt.y) * 0.5 - pillOffsetY
+        drawRoundedPill(ctx, midX, midY, 'PULSE!', '#5c240af0', '#ffba42', '#fff0b8', compact ? 8.5 : 9, compact ? 14 : 16)
+      }
+
+      if (hasBend && bendScreenPts.length > 0) {
+        const firstBend = bendScreenPts[0]
+        drawRoundedPill(ctx, firstBend.x, firstBend.y - bendOffsetY, 'BEND!', '#0f324df0', '#5ceeff', '#c8f9ff', compact ? 8 : 8.5, compact ? 13 : 15)
+      }
+    }
+  }
+}
+
+function drawHeroPreviewBeams(
+  arena: ArenaState,
+  preview: ArenaActionPreview,
+  projector: ArenaWorldHudProjector,
+  width: number,
+  height: number,
+  ctx: CanvasRenderingContext2D
+): void {
+  for (const ev of preview.events) {
+    if (ev.kind !== 'beam' || ev.cells.length === 0) continue
+    const caster = getArenaUnit(arena, ev.sourceId)
+    if (!caster) continue
+    const startPt = projector.project(caster.x, caster.y + 0.50, caster.z, width, height)
+    if (!startPt) continue
+
+    const pts: ScreenPt[] = [startPt]
+    const bendPts: ScreenPt[] = []
+    for (const bend of ev.bends) {
+      const bp = projectCell(arena, projector, bend.col, bend.row, 0.50, width, height)
+      if (bp) {
+        pts.push(bp)
+        bendPts.push(bp)
+      }
+    }
+    const endCell = ev.cells[ev.cells.length - 1]
+    const endPt = projectCell(arena, projector, endCell.col, endCell.row, 0.45, width, height)
+    if (!endPt) continue
+    const last = pts[pts.length - 1]
+    if (Math.hypot(endPt.x - last.x, endPt.y - last.y) > 2) pts.push(endPt)
+    if (pts.length < 2) continue
+
+    ctx.save()
+    ctx.lineCap = 'round'
+    ctx.lineJoin = 'round'
+    ctx.beginPath()
+    ctx.moveTo(pts[0].x, pts[0].y)
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y)
+    ctx.strokeStyle = '#1f1706'
+    ctx.lineWidth = 5.6
+    ctx.stroke()
+    ctx.strokeStyle = '#ffe266'
+    ctx.lineWidth = 3.0
+    ctx.stroke()
+
+    const pPrev = pts[pts.length - 2]
+    const pTip = pts[pts.length - 1]
+    drawArrowhead(ctx, pTip.x, pTip.y, Math.atan2(pTip.y - pPrev.y, pTip.x - pPrev.x), 9, '#ffe266', '#1f1706')
+    for (const bp of bendPts) {
+      drawBendDiamond(ctx, bp.x, bp.y, 5.5, '#7cf0ff')
+    }
+    ctx.restore()
+
+    if (bendPts.length > 0) {
+      const compact = height <= 430
+      drawRoundedPill(
+        ctx,
+        bendPts[0].x,
+        bendPts[0].y - (compact ? 13 : 16),
+        'BEND!',
+        '#0f324df0',
+        '#ffe266',
+        '#fff5b8',
+        compact ? 8 : 8.5,
+        compact ? 13 : 15
+      )
+    }
+  }
+}
+
+function drawPreviewSlideArrows(
+  arena: ArenaState,
+  preview: ArenaActionPreview,
+  projector: ArenaWorldHudProjector,
+  width: number,
+  height: number,
+  ctx: CanvasRenderingContext2D
+): void {
+  const drawSlide = (fromCol: number, fromRow: number, toCol: number, toRow: number, col: string) => {
+    const p0 = projectCell(arena, projector, fromCol, fromRow, 0.25, width, height)
+    const p1 = projectCell(arena, projector, toCol, toRow, 0.25, width, height)
+    if (!p0 || !p1 || Math.hypot(p1.x - p0.x, p1.y - p0.y) < 4) return
+    ctx.save()
+    ctx.setLineDash([5, 4])
+    ctx.lineCap = 'round'
+    ctx.beginPath()
+    ctx.moveTo(p0.x, p0.y)
+    ctx.lineTo(p1.x, p1.y)
+    ctx.strokeStyle = COLOR.outline
+    ctx.lineWidth = 4.5
+    ctx.stroke()
+    ctx.strokeStyle = col
+    ctx.lineWidth = 2.4
+    ctx.stroke()
+    ctx.setLineDash([])
+    drawArrowhead(ctx, p1.x, p1.y, Math.atan2(p1.y - p0.y, p1.x - p0.x), 7.5, col, COLOR.outline)
+    ctx.restore()
+  }
+
+  for (const ud of preview.unitDeltas) {
+    if (ud.fromCol !== ud.toCol || ud.fromRow !== ud.toRow) {
+      drawSlide(ud.fromCol, ud.fromRow, ud.toCol, ud.toRow, ud.aliveAfter ? '#5ceeff' : '#ff5768')
+    }
+  }
+  for (const sd of preview.shardDeltas) {
+    if (
+      sd.status === 'changed' &&
+      sd.fromCol !== undefined &&
+      sd.fromRow !== undefined &&
+      sd.toCol !== undefined &&
+      sd.toRow !== undefined &&
+      (sd.fromCol !== sd.toCol || sd.fromRow !== sd.toRow)
+    ) {
+      drawSlide(sd.fromCol, sd.fromRow, sd.toCol, sd.toRow, '#5ceeff')
+    }
+  }
+}
+
+function drawBeatBadge(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  beat: 1 | 2 | 3,
+  compact: boolean
+): void {
+  const r = compact ? 7.5 : 9.5
+  ctx.save()
+  // Outer dark outline
+  ctx.beginPath()
+  ctx.arc(cx, cy, r + 1.2, 0, Math.PI * 2)
+  ctx.fillStyle = COLOR.outline
+  ctx.fill()
+
+  // Crimson core + bright gold rim
+  ctx.beginPath()
+  ctx.arc(cx, cy, r, 0, Math.PI * 2)
+  ctx.fillStyle = '#a8142d'
+  ctx.fill()
+  ctx.lineWidth = compact ? 1.4 : 1.6
+  ctx.strokeStyle = COLOR.accent
+  ctx.stroke()
+
+  ctx.font = `900 ${compact ? 9.5 : 11}px ${FONT_DISPLAY}`
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.fillStyle = COLOR.accentHi
+  ctx.fillText(BEAT_GLYPH[beat], cx, cy + 0.5)
+  ctx.restore()
+}
+
+function getShortUnitName(unit: ArenaUnit): string {
+  return unit.name.length > 12 ? (unit.name.split(' ').pop() ?? unit.name) : unit.name
+}
+
+interface PlateRect {
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
+}
+
+function rectsOverlap(a: PlateRect, b: PlateRect): boolean {
+  return a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y
+}
+
+function measureUnitPlateRect(
+  unit: ArenaUnit,
+  pt: ScreenPt,
+  ctx: CanvasRenderingContext2D,
+  compact: boolean,
+  liftY: number
+): PlateRect {
+  const maxHp = Math.max(1, unit.maxHp)
+  const pipW = compact ? (maxHp > 6 ? 4 : 4.5) : (maxHp > 7 ? 6 : 8)
+  const pipGap = compact ? 1 : 2
+  const innerW = maxHp * pipW + (maxHp - 1) * pipGap
+  const padX = compact ? 2 : 3
+  const padY = compact ? 2 : 3
+  const pipH = compact ? 5.5 : 8
+  const frameW = innerW + padX * 2
+  const frameH = pipH + padY * 2
+  const frameX = Math.round(pt.x - frameW / 2)
+  const frameY = Math.round(pt.y - frameH / 2) - liftY
+  const shortName = getShortUnitName(unit)
+  const fontSize = compact ? 9 : 10
+  const nameY = frameY - (compact ? 7.5 : 11)
+  ctx.save()
+  ctx.font = `900 ${fontSize}px ${FONT_DISPLAY}`
+  const nameW = ctx.measureText(shortName).width
+  ctx.restore()
+  const badgeLeft = unit.team === 'enemy' && unit.beat !== undefined
+    ? frameX - (compact ? 16 : 20)
+    : frameX
+  const left = Math.min(badgeLeft, pt.x - nameW / 2) - 1
+  const right = Math.max(frameX + frameW, pt.x + nameW / 2) + 1
+  const top = nameY - fontSize * 0.65 - 1
+  const bottom = frameY + frameH + 1
+  return { x: left, y: top, width: right - left, height: bottom - top }
+}
+
+function drawUnitPlate(
+  unit: ArenaUnit,
+  pt: ScreenPt,
+  g: HudPainter,
+  ctx: CanvasRenderingContext2D,
+  isSelected: boolean,
+  unitDelta: ArenaUnitDelta | undefined,
+  compact: boolean,
+  liftY: number
+): number {
+  const maxHp = Math.max(1, unit.maxHp)
+  const pipW = compact ? (maxHp > 6 ? 4 : 4.5) : (maxHp > 7 ? 6 : 8)
+  const pipH = compact ? 5.5 : 8
+  const pipGap = compact ? 1 : 2
+  const innerW = maxHp * pipW + (maxHp - 1) * pipGap
+  const padX = compact ? 2 : 3
+  const padY = compact ? 2 : 3
+  const frameW = innerW + padX * 2
+  const frameH = pipH + padY * 2
+  const frameX = Math.round(pt.x - frameW / 2)
+  const frameY = Math.round(pt.y - frameH / 2) - liftY
+
+  const frameStroke = isSelected
+    ? COLOR.accent
+    : unit.team === 'ally'
+      ? (unit.acted ? '#5b6885' : COLOR.ally)
+      : COLOR.enemy
+
+  // Chunky recessed pip bar container
+  g.panel(frameX, frameY, frameW, frameH, {
+    fill: '#0a0f1fe8',
+    stroke: frameStroke,
+    radius: compact ? 3 : 4
+  })
+
+  // Crisp segmented HP pips
+  for (let i = 0; i < maxHp; i++) {
+    const px = frameX + padX + i * (pipW + pipGap)
+    const py = frameY + padY
+    const isFilled = i < unit.hp
+    const isPreviewLost = Boolean(unitDelta && isFilled && i >= unitDelta.hpAfter)
+
+    let pipFill = '#1b243d'
+    if (isPreviewLost) {
+      pipFill = '#ffd15c'
+    } else if (isFilled) {
+      if (unit.team === 'enemy') {
+        pipFill = '#ff5266'
+      } else if (unit.acted) {
+        pipFill = '#6b83a8'
+      } else if (unit.hp <= 2) {
+        pipFill = '#ffba42'
+      } else {
+        pipFill = COLOR.good
+      }
+    }
+
+    ctx.save()
+    ctx.fillStyle = pipFill
+    ctx.fillRect(px, py, pipW, pipH)
+    if (isPreviewLost) {
+      ctx.strokeStyle = '#ff2942'
+      ctx.lineWidth = 1.4
+      ctx.strokeRect(px + 0.5, py + 0.5, pipW - 1, pipH - 1)
+    } else if (isFilled) {
+      ctx.fillStyle = '#ffffff48'
+      ctx.fillRect(px + 1, py + 1, Math.max(1, pipW - 2), compact ? 1.5 : 2)
+    }
+    ctx.restore()
+  }
+
+  // Short name cleanly above the HP pip frame
+  const shortName = getShortUnitName(unit)
+  const nameY = frameY - (compact ? 7.5 : 11)
+  ctx.save()
+  ctx.font = `900 ${compact ? 9 : 10}px ${FONT_DISPLAY}`
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.lineWidth = compact ? 2.6 : 3.2
+  ctx.lineJoin = 'round'
+  ctx.strokeStyle = COLOR.outline
+  ctx.strokeText(shortName, pt.x, nameY)
+  ctx.fillStyle = isSelected
+    ? COLOR.accentHi
+    : unit.team === 'ally'
+      ? (unit.acted ? '#9fb0cc' : '#f0f7ff')
+      : '#ffd4da'
+  ctx.fillText(shortName, pt.x, nameY)
+  ctx.restore()
+
+  // Numbered Beat badge (①, ②, ③) in crimson/gold next to each enemy
+  if (unit.team === 'enemy' && unit.beat !== undefined) {
+    drawBeatBadge(ctx, frameX - (compact ? 9 : 11), frameY + frameH / 2, unit.beat, compact)
+  }
+
+  // Return top Y edge of the plate so preview callouts stack cleanly above it
+  return nameY - (compact ? 9 : 12)
+}
+
+function buildUnitPreviewCallouts(unitDelta: ArenaUnitDelta, preview: ArenaActionPreview): CalloutTag[] {
+  const tags: CalloutTag[] = []
+  let hasChasmKo = false
+  let hasSwap = false
+  let hasMove = false
+  let hasWallSlam = false
+  let hasCliffDrop = false
+
+  for (const ev of preview.events) {
+    if (ev.kind === 'chasm_ko' && ev.unitId === unitDelta.unitId) hasChasmKo = true
+    if (ev.kind === 'swap' && (ev.unitId === unitDelta.unitId || ev.targetId === unitDelta.unitId)) hasSwap = true
+    if (ev.kind === 'move' && ev.unitId === unitDelta.unitId) hasMove = true
+    if (ev.kind === 'wall_slam' && ev.subjectKind === 'unit' && ev.subjectId === unitDelta.unitId) hasWallSlam = true
+    if (ev.kind === 'cliff_drop' && ev.subjectKind === 'unit' && ev.subjectId === unitDelta.unitId) hasCliffDrop = true
+  }
+
+  if (hasChasmKo) {
+    tags.push({ text: 'CHASM KO!', fill: '#6b1224f2', stroke: '#ffd24d', textColor: '#fff2b2' })
+    return tags
+  }
+
+  const dmg = unitDelta.hpBefore - unitDelta.hpAfter
+  if (unitDelta.aliveBefore && !unitDelta.aliveAfter) {
+    const label = dmg > 0 ? `-${dmg} KO!` : 'KO!'
+    tags.push({ text: label, fill: '#6e1424f2', stroke: '#ffd24d', textColor: '#fff0b3' })
+  } else if (dmg > 0) {
+    const suffix = hasCliffDrop ? ' DROP' : hasWallSlam ? ' SLAM' : ''
+    tags.push({ text: `-${dmg}${suffix}`, fill: '#571822ee', stroke: '#ff6e7a', textColor: '#ffd6db' })
+  }
+
+  if (unitDelta.fromCol !== unitDelta.toCol || unitDelta.fromRow !== unitDelta.toRow) {
+    if (hasSwap) {
+      tags.push({ text: 'SWAP', fill: '#351c5cee', stroke: '#c485ff', textColor: '#eed6ff' })
+    } else if (hasMove) {
+      tags.push({ text: 'MOVE', fill: '#143b5ce8', stroke: '#68c8ff', textColor: '#d9f2ff' })
+    } else {
+      tags.push({ text: 'SLIDE', fill: '#123854ee', stroke: '#5ceeff', textColor: '#ccf7ff' })
+    }
+  }
+
+  return tags
+}
+
+function buildShardPreviewCallouts(shardDelta: ArenaShardDelta, preview: ArenaActionPreview): CalloutTag[] {
+  const tags: CalloutTag[] = []
+  let detonated = false
+  let rotated = false
+  let swapped = false
+
+  for (const ev of preview.events) {
+    if (ev.kind === 'pulse_detonate' && ev.shardId === shardDelta.shardId) detonated = true
+    if (ev.kind === 'prism_rotate' && ev.shardId === shardDelta.shardId) rotated = true
+    if (ev.kind === 'swap' && ev.targetKind === 'shard' && ev.targetId === shardDelta.shardId) swapped = true
+  }
+
+  if (detonated) {
+    tags.push({ text: 'PULSE!', fill: '#6b220cf2', stroke: '#ffba42', textColor: '#fff0b8' })
+  } else if (rotated) {
+    const arrow = shardDelta.facingAfter ? ` ${FACING_ARROW[shardDelta.facingAfter]}` : ''
+    tags.push({ text: `ROTATE${arrow}`, fill: '#103a52f0', stroke: '#ffe266', textColor: '#fff4bd' })
+  } else if (shardDelta.status === 'removed') {
+    tags.push({ text: 'CHASM!', fill: '#592014ee', stroke: '#ff7a4a', textColor: '#ffe0c8' })
+  }
+
+  if (
+    shardDelta.status === 'changed' &&
+    shardDelta.fromCol !== undefined &&
+    shardDelta.fromRow !== undefined &&
+    shardDelta.toCol !== undefined &&
+    shardDelta.toRow !== undefined &&
+    (shardDelta.fromCol !== shardDelta.toCol || shardDelta.fromRow !== shardDelta.toRow)
+  ) {
+    if (swapped) {
+      tags.push({ text: 'SWAP', fill: '#351c5cee', stroke: '#c485ff', textColor: '#eed6ff' })
+    } else {
+      tags.push({ text: 'SLIDE', fill: '#123854ee', stroke: '#5ceeff', textColor: '#ccf7ff' })
+    }
+  }
+
+  return tags
+}
+
+function isShardInvolvedInPreview(shard: ArenaShard, preview: ArenaActionPreview): boolean {
+  for (const sd of preview.shardDeltas) {
+    if (sd.shardId === shard.id) return true
+  }
+  for (const pt of preview.projectedTelegraphs) {
+    if (pt.trace.hitShardId === shard.id) return true
+    for (const bend of pt.trace.bends) {
+      if (bend.col === shard.col && bend.row === shard.row) return true
+    }
+  }
+  for (const ev of preview.events) {
+    if (ev.kind === 'beam') {
+      for (const bend of ev.bends) {
+        if (bend.col === shard.col && bend.row === shard.row) return true
+      }
+    }
+  }
+  return false
+}
+
+export function paintArenaWorldHud(
+  arena: ArenaState,
+  projector: ArenaWorldHudProjector,
+  g: HudPainter,
+  ctx: CanvasRenderingContext2D,
+  opts: ArenaWorldHudOptions
+): void {
+  const width = g.width
+  const height = g.height
+  const compact = height <= 430
+  const preview = opts.preview && opts.preview.valid ? opts.preview : null
+
+  // 1. Projected 2D Telegraph Arrow Lines (drawn first so plates & callouts stay crisp on top)
+  const liveTelegraphs = getProjectedTelegraphs(arena)
+  if (preview) {
+    drawTelegraphLines(arena, liveTelegraphs, projector, width, height, ctx, true, false)
+    drawTelegraphLines(preview.afterState, preview.projectedTelegraphs, projector, width, height, ctx, false, true)
+    drawHeroPreviewBeams(arena, preview, projector, width, height, ctx)
+    drawPreviewSlideArrows(arena, preview, projector, width, height, ctx)
+  } else {
+    drawTelegraphLines(arena, liveTelegraphs, projector, width, height, ctx, false, false)
+  }
+
+  // Index unit & shard preview deltas for fast lookup
+  const unitDeltaMap = new Map<string, ArenaUnitDelta>()
+  const shardDeltaMap = new Map<string, ArenaShardDelta>()
+  if (preview) {
+    for (const ud of preview.unitDeltas) unitDeltaMap.set(ud.unitId, ud)
+    for (const sd of preview.shardDeltas) shardDeltaMap.set(sd.shardId, sd)
+  }
+
+  // 2. Soft Shard Badges (PRISM → / PULSE ✦) when hovered or involved in preview + Shard Callouts
+  const shardWorldYOffset = compact ? 1.06 : 1.24
+  const shardPillFont = compact ? 8.5 : 9
+  const shardPillH = compact ? 14 : 16
+  const shardCalloutStep = compact ? 15 : 18
+  for (const shard of arena.shards) {
+    const hovered = Boolean(opts.hoveredCell && opts.hoveredCell.col === shard.col && opts.hoveredCell.row === shard.row)
+    const involved = Boolean(preview && isShardInvolvedInPreview(shard, preview))
+    if (!hovered && !involved) continue
+
+    const sp = projectCell(arena, projector, shard.col, shard.row, shardWorldYOffset, width, height)
+    if (!sp) continue
+
+    const sd = shardDeltaMap.get(shard.id)
+    const shownFacing = sd?.facingAfter ?? shard.facing
+    if (shard.kind === 'prism') {
+      drawRoundedPill(
+        ctx,
+        sp.x,
+        sp.y,
+        `PRISM ${FACING_ARROW[shownFacing]}`,
+        '#0f2f46dc',
+        '#5ceeff',
+        '#c2f8ff',
+        shardPillFont,
+        shardPillH
+      )
+    } else {
+      drawRoundedPill(
+        ctx,
+        sp.x,
+        sp.y,
+        'PULSE ✦',
+        '#4f1720dc',
+        '#ff744a',
+        '#ffdfd2',
+        shardPillFont,
+        shardPillH
+      )
+    }
+
+    if (preview && sd) {
+      const shardTags = buildShardPreviewCallouts(sd, preview)
+      for (let i = 0; i < shardTags.length; i++) {
+        const tag = shardTags[i]
+        drawRoundedPill(
+          ctx,
+          sp.x,
+          sp.y - shardCalloutStep - i * shardCalloutStep,
+          tag.text,
+          tag.fill,
+          tag.stroke,
+          tag.textColor,
+          compact ? 8.5 : 9.5,
+          shardPillH
+        )
+      }
+    }
+  }
+
+  // Added shard deploy preview badge
+  if (preview) {
+    for (const sd of preview.shardDeltas) {
+      if (sd.status !== 'added' || sd.toCol === undefined || sd.toRow === undefined) continue
+      const sp = projectCell(arena, projector, sd.toCol, sd.toRow, shardWorldYOffset, width, height)
+      if (!sp) continue
+      if (sd.kind === 'prism') {
+        const arrow = FACING_ARROW[sd.facingAfter ?? 'e']
+        drawRoundedPill(ctx, sp.x, sp.y, `PRISM ${arrow}`, '#0f3852e8', '#7cf0ff', '#d6fbff', shardPillFont, shardPillH)
+      } else {
+        drawRoundedPill(ctx, sp.x, sp.y, 'PULSE ✦', '#591b22e8', '#ff8c4a', '#ffe4d1', shardPillFont, shardPillH)
+      }
+    }
+  }
+
+  // 3. Crisp Segmented HP Pips + Short Names + Numbered Beat Badges + Preview Delta Callouts
+  const unitWorldYOffset = compact ? 1.58 : 1.92
+  const calloutOffset = compact ? 3 : 4
+  const calloutStep = compact ? 15 : 19
+  const calloutFont = compact ? 8.5 : 9.5
+  const calloutH = compact ? 14 : 17
+  const liftStep = compact ? 13 : 16
+  const occupied: PlateRect[] = []
+  const placements: { readonly unit: ArenaUnit; readonly pt: ScreenPt; readonly liftY: number }[] = []
+  for (const unit of arena.units) {
+    if (!unit.alive) continue
+    const pt = projector.project(unit.x, unit.y + unitWorldYOffset, unit.z, width, height)
+    if (!pt) continue
+    let liftY = 0
+    let bounds = measureUnitPlateRect(unit, pt, ctx, compact, liftY)
+    let attempts = 0
+    while (occupied.some((placed) => rectsOverlap(placed, bounds)) && attempts < 24) {
+      liftY += liftStep
+      bounds = measureUnitPlateRect(unit, pt, ctx, compact, liftY)
+      attempts += 1
+    }
+    occupied.push(bounds)
+    placements.push({ unit, pt, liftY })
+  }
+  for (const placement of placements) {
+    const { unit, pt, liftY } = placement
+    const isSelected = unit.id === opts.selectedHeroId
+    const ud = unitDeltaMap.get(unit.id)
+    const calloutBaseY = drawUnitPlate(unit, pt, g, ctx, isSelected, ud, compact, liftY)
+
+    if (preview && ud) {
+      const tags = buildUnitPreviewCallouts(ud, preview)
+      for (let i = 0; i < tags.length; i++) {
+        const tag = tags[i]
+        drawRoundedPill(
+          ctx,
+          pt.x,
+          calloutBaseY - calloutOffset - i * calloutStep,
+          tag.text,
+          tag.fill,
+          tag.stroke,
+          tag.textColor,
+          calloutFont,
+          calloutH
+        )
+      }
+    }
+  }
+}

@@ -5,8 +5,16 @@ import { panDioramaCamera, rotateDioramaCamera, zoomDioramaCamera } from '../wor
 import { armSkill, armTacticCard, beginWaitFacingPicker, cancelAutoBattle, cancelWaitFacingPicker, computeCombatForecast, findGridPath, getUnitByUid, isStageUnlocked, previewPathOpportunityAttacks, previewWaitFacing, selectTile } from '../simulation.ts'
 import { FACING_DIRS } from '../types.ts'
 import type { TurnActionKind } from '../types.ts'
-import { wrapAngleDelta, isEditableEventTarget, advanceGuidedTutorial, retreatGuidedTutorial, getVisibleTutorialScreen, togglePauseScreen, setScreen, launchBattle, advanceAfterVictory, retryAfterDefeat, openStory, refreshBattleDiscoveryTips, clearBattleHoverFeedback, clearArmoryHover, openCodex, closeCodex } from './session.ts'
+import { wrapAngleDelta, isEditableEventTarget, advanceGuidedTutorial, retreatGuidedTutorial, getVisibleTutorialScreen, togglePauseScreen, setScreen, launchBattle, advanceAfterVictory, retryAfterDefeat, openStory, refreshBattleDiscoveryTips, clearBattleHoverFeedback, clearArmoryHover, openCodex, closeCodex, createArenaHost } from './session.ts'
 import type { CrownshardSession, PinchState } from './session.ts'
+import { ARENA_CARDS } from '../arena-sim.ts'
+import { cancelArenaSelection, handleArenaBoardTap, handleArenaKeyDown, setArenaHoveredCell, showArenaLockedControlToast } from './arena-controller.ts'
+
+const ARENA_LOCK_CHECK_IDS: readonly string[] = [
+  'arena-skill-0',
+  'arena-skill-1',
+  ...ARENA_CARDS.map((card) => `arena-card-${card.id}`)
+]
 import { moveBattleGridCursor, commitWaitFacing, confirmBoardTile, handleBattleCancelAction, rotateSelectedDeployUnit, cycleActiveHeroSkill, confirmDeployAndStart, endBattleTurn, cycleBattleGridCursor, resolveActiveForecast, deactivateGridCursor, confirmLockedForecast, handleToggleBattleSpeed, handleToggleAutoBattle, syncBattleGridCursor, performUndoMove, snapCursorBackToAnchor, toggleDangerZone, toggleCombatLog } from './battle-controller.ts'
 import { getSelectedStage, triggerWorldDeployFlyIn, readWorldMapPinch, finishWorldDeployFlyInNow, dismissWorldMapInspector, cancelWorldDeployFlyIn, resetWorldMapOverview } from './world-map-controller.ts'
 
@@ -115,7 +123,7 @@ import { getSelectedStage, triggerWorldDeployFlyIn, readWorldMapPinch, finishWor
         if (s.screen === 'paused') {
           setScreen(s, 'battle')
         } else if (s.screen === 'title') {
-          s.ui.act('cs-play', 'press')
+          s.ui.act(s.arenaSupported ? 'cs-arena-campaign' : 'cs-play', 'press')
         } else if (s.screen === 'story') {
           launchBattle(s)
         } else if (s.screen === 'victory') {
@@ -250,7 +258,8 @@ export function installInputListeners(s: CrownshardSession): void {
         }
         return
       }
-      if (s.screen !== 'battle' || !s.state.battle) {
+      const isArenaBoard = s.screen === 'arena' && s.arenaCtrl !== null
+      if (!isArenaBoard && (s.screen !== 'battle' || !s.state.battle)) {
         s.scene.setHoveredCell(null)
         return
       }
@@ -310,6 +319,24 @@ export function installInputListeners(s: CrownshardSession): void {
         }
       }
       if (event.pointerType === 'touch') return
+      if (isArenaBoard && s.arenaCtrl) {
+        if (s.ui.blocksPoint(x, y)) {
+          if (setArenaHoveredCell(s.arenaCtrl, null)) {
+            s.scene.setHoveredCell(null)
+            s.uiDirty = true
+            s.hudRev++
+          }
+          return
+        }
+        const cell = s.scene.pickCellAt(s.arenaCtrl.arena, x, y, w, h)
+        if (setArenaHoveredCell(s.arenaCtrl, cell)) {
+          s.scene.setHoveredCell(cell)
+          s.uiDirty = true
+          s.hudRev++
+        }
+        return
+      }
+      if (!s.state.battle) return
       // Track turn-order hover spotlight & action-button CT shift preview from UI hit test
       const uiHit = s.ui.hitTest(x, y)
       let nextTurnUid: string | null = null
@@ -387,11 +414,13 @@ export function installInputListeners(s: CrownshardSession): void {
         s.hoveredTurnUnitUid !== null ||
         s.hoveredActionKind !== null ||
         s.hoveredArmoryEquipUid !== null ||
-        s.scene.getHoveredCell() !== null
+        s.scene.getHoveredCell() !== null ||
+        (s.arenaCtrl !== null && s.arenaCtrl.hoveredCell !== null)
       ) {
         clearBattleHoverFeedback(s)
         clearArmoryHover(s, false)
         s.scene.setHoveredCell(null)
+        if (s.arenaCtrl) setArenaHoveredCell(s.arenaCtrl, null)
         s.uiDirty = true
         s.hudRev++
       }
@@ -429,7 +458,19 @@ export function installInputListeners(s: CrownshardSession): void {
         s.worldMapDrag = { pointerId: event.pointerId, lastX: x, lastY: y, dragged: false, mode: 'pan' }
         return
       }
-      if (s.screen !== 'battle' || !s.state.battle) return
+      const isArenaDown = s.screen === 'arena' && s.arenaCtrl !== null
+      if (!isArenaDown && (s.screen !== 'battle' || !s.state.battle)) return
+      if (isArenaDown && s.arenaCtrl) {
+        for (const id of ARENA_LOCK_CHECK_IDS) {
+          const rect = s.ui.rects.get(id)
+          if (!rect) continue
+          if (x < rect.x || x > rect.x + rect.width || y < rect.y || y > rect.y + rect.height) continue
+          if (showArenaLockedControlToast(s.arenaCtrl, id, createArenaHost(s))) {
+            s.audio.unlock()
+            return
+          }
+        }
+      }
       if (s.ui.blocksPoint(x, y)) return
       s.audio.unlock()
   
@@ -475,6 +516,17 @@ export function installInputListeners(s: CrownshardSession): void {
         return
       }
   
+      if (isArenaDown && s.arenaCtrl) {
+        const cell = s.scene.pickCellAt(s.arenaCtrl.arena, x, y, w, h)
+        if (!cell) {
+          cancelArenaSelection(s.arenaCtrl, createArenaHost(s))
+          return
+        }
+        handleArenaBoardTap(s.arenaCtrl, cell.col, cell.row, createArenaHost(s))
+        return
+      }
+      if (!s.state.battle) return
+
       // Desktop mouse: if Wait-to-Face picker is active, clicking an arrow or center ring commits facing!
       if (s.state.battle.facingPicker) {
         const hit = s.scene.pickFacingPickerAt(s.state.battle, x, y, w, h)
@@ -526,6 +578,10 @@ export function installInputListeners(s: CrownshardSession): void {
       const drag = s.boardDrag
       s.boardDrag = null
       if (drag.pointerType === 'mouse') {
+        if (!drag.dragged && drag.button === 2 && s.screen === 'arena' && s.arenaCtrl) {
+          cancelArenaSelection(s.arenaCtrl, createArenaHost(s))
+          return
+        }
         if (!drag.dragged && drag.button === 2 && s.screen === 'battle' && s.state.battle) {
           if (s.state.battle.facingPicker) {
             if (cancelWaitFacingPicker(s.state)) {
@@ -545,7 +601,19 @@ export function installInputListeners(s: CrownshardSession): void {
         }
         return
       }
-      if (drag.dragged || isTestingPaused() || s.screen !== 'battle' || !s.state.battle) return
+      if (drag.dragged || isTestingPaused()) return
+      if (s.screen === 'arena' && s.arenaCtrl) {
+        const { x, y, w, h } = pointerToCss(s, event)
+        if (s.ui.blocksPoint(x, y)) return
+        const cell = s.scene.pickCellAt(s.arenaCtrl.arena, x, y, w, h)
+        if (!cell) {
+          cancelArenaSelection(s.arenaCtrl, createArenaHost(s))
+          return
+        }
+        handleArenaBoardTap(s.arenaCtrl, cell.col, cell.row, createArenaHost(s))
+        return
+      }
+      if (s.screen !== 'battle' || !s.state.battle) return
       const { x, y, w, h } = pointerToCss(s, event)
       if (s.ui.blocksPoint(x, y)) return
       if (s.state.battle.facingPicker) {
@@ -683,7 +751,7 @@ export function installInputListeners(s: CrownshardSession): void {
         s.uiDirty = true
         return
       }
-      if (s.screen !== 'battle' || !s.state.battle) return
+      if (s.screen !== 'arena' && (s.screen !== 'battle' || !s.state.battle)) return
       if (s.ui.blocksPoint(event.clientX - box.left, event.clientY - box.top)) return
       event.preventDefault()
       s.scene.zoomCamera(event.deltaY > 0 ? 1.09 : 1 / 1.09)
@@ -706,6 +774,13 @@ export function installInputListeners(s: CrownshardSession): void {
         s.uiDirty = true
         s.hudRev++
         return
+      }
+      if (s.screen === 'arena' && s.arenaCtrl && !event.repeat) {
+        if (handleArenaKeyDown(s.arenaCtrl, event.key, createArenaHost(s))) {
+          event.preventDefault()
+          s.audio.unlock()
+          return
+        }
       }
       if (event.code === 'KeyM' && !event.repeat) {
         s.audio.unlock()

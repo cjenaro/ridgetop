@@ -5,7 +5,7 @@ import { STAGE_TIER_SPECS, areDiscoveryTipsEnabled, computeChallengeRewards, for
 import { drawButton, drawControlHints, drawDevVersionPill, drawLabel, drawLetterbox, drawLootRow, drawModal, drawSettingRow, drawSheet, drawSpeakerPortrait, drawStoryHeading, drawTitleCard, drawTitleLogo, COLOR, TYPE } from '../ui-art.ts'
 import type { IconName } from '../ui-art.ts'
 import { formatDevVersionLabel } from '../ota-ui.ts'
-import { TITLE_HINTS_TOUCH, TITLE_HINTS, SPEAKER_PORTRAIT, getViewportProfile, formatResumableBattleLabel, resumeSavedBattle, discardResumableBattle, startCampaign, onPressDevVersionPill, openWorldMap, launchBattle, setScreen, togglePerfOverlay, toggleMusic, toggleMute, toggleActionCameraSetting, toggleDiscoveryTipsSetting, resetDiscoveryTipsNow, retreatFromBattle } from '../app/session.ts'
+import { TITLE_HINTS_TOUCH, TITLE_HINTS, SPEAKER_PORTRAIT, getViewportProfile, formatResumableBattleLabel, resumeSavedBattle, discardResumableBattle, startCampaign, onPressDevVersionPill, openArenaCampaignMap, openWorldMap, launchBattle, setScreen, togglePerfOverlay, toggleMusic, toggleMute, toggleActionCameraSetting, toggleDiscoveryTipsSetting, resetDiscoveryTipsNow, retreatFromBattle } from '../app/session.ts'
 import type { CrownshardSession } from '../app/session.ts'
 import { getStageChallenge } from '../app/world-map-controller.ts'
 
@@ -29,12 +29,59 @@ export type ScreenSession = CrownshardSession
       : ''
 
     const logoH = shortH ? Math.min(104, Math.round(h * 0.28)) : Math.min(138, Math.round(h * 0.22))
-    const cardW = Math.min(w - 28, shortH ? 460 : 520)
+    const cardW = Math.min(w - 28, shortH ? (s.arenaSupported ? 560 : 460) : 520)
     const btnH = shortH ? 44 : 48
+    const settingH = 44
     const devVersionLabel = formatDevVersionLabel(s.otaState.status, {
       isLocalWeb: s.isLocalWebHost,
       checking: s.otaState.checking
     })
+
+    const settingButton = (
+      id: string,
+      label: string,
+      drawTitle: string,
+      icon: IconName,
+      on: boolean,
+      onPress: () => void
+    ): LayoutNode => boxNode({
+      id, style: { grow: 1, height: settingH },
+      widget: {
+        type: 'button',
+        label,
+        onPress,
+        draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawSettingRow(
+          ctx, rect, drawTitle, icon, on, st
+        )
+      }
+    })
+
+    const shardSettings: LayoutNode[] = []
+    if (s.arenaSupported) {
+      shardSettings.push(
+        row({ id: 't-settings-a', style: { height: settingH, gap: 6 } }, [
+          settingButton('cs-music', 'Music', 'Background Music', 'music', s.audio.isMusicEnabled(), () => toggleMusic(s)),
+          settingButton('cs-mute', 'Audio', 'Master Audio', s.audio.isMuted() ? 'mute' : 'volume', !s.audio.isMuted(), () => toggleMute(s))
+        ]),
+        row({ id: 't-settings-b', style: { height: settingH, gap: 6 } }, [
+          settingButton('cs-tips-toggle', 'Tutorials', 'Tutorials', 'sparkle', areDiscoveryTipsEnabled(s.state.campaign), () => toggleDiscoveryTipsSetting(s)),
+          settingButton('cs-setting-action-camera', 'Action Camera', 'Action Camera', 'target', isActionCameraEnabled(s.state.campaign), () => toggleActionCameraSetting(s))
+        ])
+      )
+      if (!shortH) {
+        shardSettings.push(row({ id: 't-settings-c', style: { height: settingH, gap: 6 } }, [
+          boxNode({
+            id: 'cs-tips-reset', style: { grow: 1, height: settingH },
+            widget: {
+              type: 'button', label: 'Replay Tutorials', onPress: () => resetDiscoveryTipsNow(s),
+              draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawButton(
+                ctx, rect, 'Replay Tutorials', st, { variant: 'secondary', size: 12.5 }
+              )
+            }
+          })
+        ]))
+      }
+    }
 
     return overlay({ id: 'root', style: { anchor: 'fill' } }, [
       boxNode({
@@ -68,7 +115,7 @@ export type ScreenSession = CrownshardSession
             )
           }
         })]),
-        ...(hasBattleSave ? [row({ id: 't-resume', style: { height: btnH, gap: 8 } }, [
+        ...(!s.arenaSupported && hasBattleSave ? [row({ id: 't-resume', style: { height: btnH, gap: 8 } }, [
           boxNode({
             id: 'cs-resume-battle', style: { grow: 2.5, height: btnH },
             widget: {
@@ -93,7 +140,20 @@ export type ScreenSession = CrownshardSession
             }
           })
         ])] : []),
-        row({ id: 't-actions', style: { height: btnH, gap: 10 } }, [
+        ...(s.arenaSupported ? [row({ id: 't-shard-actions', style: { height: btnH, gap: 10 } }, [
+          boxNode({
+            id: 'cs-arena-campaign', style: { grow: 1, height: btnH },
+            widget: {
+              type: 'button',
+              label: 'Shard Campaign',
+              primary: true,
+              onPress: () => openArenaCampaignMap(s),
+              draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawButton(
+                ctx, rect, 'Shard Campaign', st, { variant: 'primary', icon: 'sparkle', size: shortH ? 14 : 15 }
+              )
+            }
+          })
+        ]), ...shardSettings] : [row({ id: 't-actions', style: { height: btnH, gap: 10 } }, [
           boxNode({
             id: 'cs-play', style: { grow: 1.5, height: btnH },
             widget: {
@@ -102,22 +162,26 @@ export type ScreenSession = CrownshardSession
               primary: !hasBattleSave,
               onPress: () => startCampaign(s, false),
               draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawButton(
-                ctx, rect, playLabel, st, { variant: hasBattleSave ? 'secondary' : 'primary', icon: hasBattleSave ? 'map' : 'play', size: shortH ? 14 : 15 }
+                ctx, rect, playLabel, st, {
+                  variant: hasBattleSave ? 'secondary' : 'primary',
+                  icon: hasBattleSave ? 'map' : 'play',
+                  size: shortH ? 14 : 15
+                }
               )
             }
           }),
           boxNode({
-            id: 'cs-new', hidden: !hasSave, style: { grow: 1, height: btnH },
+            id: 'cs-new', hidden: !hasSave, style: { grow: 0.9, height: btnH },
             widget: {
               type: 'button',
-              label: 'New Campaign',
+              label: 'New Run',
               onPress: () => startCampaign(s, true),
               draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawButton(
                 ctx, rect, 'New Run', st, { variant: 'secondary', size: 13 }
               )
             }
           })
-        ]),
+        ])]),
         ...(devVersionLabel ? [boxNode({
           id: 'cs-dev-version',
           style: { height: vp.isPhone || vp.isTouchPrimary ? 44 : 24 },
@@ -445,7 +509,7 @@ export type ScreenSession = CrownshardSession
             }
           })
         ]),
-        boxNode({
+        ...(s.arenaSupported ? [] : [boxNode({
           id: 'cs-retreat', style: { height: rowH },
           widget: {
             type: 'button', label: 'Retreat to Camp', onPress: () => retreatFromBattle(s),
@@ -453,7 +517,7 @@ export type ScreenSession = CrownshardSession
               ctx, rect, 'Retreat to Camp', st, { variant: 'danger', icon: 'retreat', size: 13 }
             )
           }
-        })
+        })])
       ])
     ])
   }

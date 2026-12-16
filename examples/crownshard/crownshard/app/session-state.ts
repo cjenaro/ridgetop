@@ -13,8 +13,10 @@ import type { InputModalityTracker, ViewportProfile } from '../viewport-profile.
 import type { FanfareDrawOpts } from '../ui-art.ts'
 import type { CampTabId } from '../progression-unlocks.ts'
 import type { OtaBannerState } from '../ota-ui.ts'
+import type { ArenaControllerState } from './arena-controller.ts'
+import type { ArenaCampaignControllerState } from './arena-campaign-controller.ts'
 
-export type Screen = 'title' | 'world' | 'camp' | 'codex' | 'story' | 'battle' | 'victory' | 'defeat' | 'paused'
+export type Screen = 'title' | 'world' | 'camp' | 'codex' | 'story' | 'battle' | 'arena' | 'arena_map' | 'arena_camp' | 'victory' | 'defeat' | 'paused'
 
 export type CampTab = 'squad' | 'armory' | 'deck' | 'forge' | 'decks'
 
@@ -191,6 +193,7 @@ export interface CrownshardSession {
   portraits: ReturnType<typeof createPortraitStore>["base"]
   state: GameState
   existingSave: SaveData | null
+  arenaSupported: boolean
   resumableBattle: BattleSaveSnapshot | null
   turnSaveTracker: ReturnType<typeof createTurnBoundaryTracker>
   screen: Screen
@@ -288,6 +291,8 @@ export interface CrownshardSession {
   lastCompassSig: number
   lastDownedCount: number
   lastBanterId: number
+  arenaCtrl: ArenaControllerState | null
+  arenaCampaign: ArenaCampaignControllerState | null
   buildUiTree: (w: number, h: number) => LayoutNode
 }
 

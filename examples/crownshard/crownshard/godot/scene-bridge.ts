@@ -574,7 +574,7 @@ export function projectWorldPoint(
 
 export function pickCellAt(
   scene: GodotSceneState,
-  battle: BattleState | null,
+  battle: Pick<BattleState, 'cells' | 'cols' | 'rows'> | null,
   cssX: number,
   cssY: number,
   width: number,

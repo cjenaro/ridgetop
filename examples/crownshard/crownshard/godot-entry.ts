@@ -60,7 +60,7 @@ import {
   toCampTabId,
   togglePauseScreen
 } from './app/session.ts'
-import type { CampTab, CrownshardSession } from './app/session.ts'
+import type { CampTab, CrownshardSession, Screen } from './app/session.ts'
 import {
   dismissWorldMapInspector,
   focusWorldMapOn,
@@ -94,6 +94,7 @@ import type {
   GodotGameData,
   GodotInputSample,
   GodotRuntimeBridge,
+  GodotScreenId,
   GodotSession,
   GodotViewportSize
 } from './godot/types.ts'
@@ -414,6 +415,9 @@ function createGodotSceneAdapter(gs: GodotSession, sc: GodotSceneState) {
     render(): Readonly<RenderStats> {
       return EMPTY_RENDER_STATS
     },
+    renderArena(): Readonly<RenderStats> {
+      return EMPTY_RENDER_STATS
+    },
     renderWorldMap3D(): Readonly<RenderStats> {
       return EMPTY_RENDER_STATS
     },
@@ -445,7 +449,7 @@ function createGodotSceneAdapter(gs: GodotSession, sc: GodotSceneState) {
         life: 0.65
       })
     },
-    pickCellAt(battle: GameState['battle'], cssX: number, cssY: number, width: number, height: number) {
+    pickCellAt(battle: Pick<NonNullable<GameState['battle']>, 'cells' | 'cols' | 'rows'> | null, cssX: number, cssY: number, width: number, height: number) {
       return pickCellAt(sc, battle, cssX, cssY, width, height)
     },
     pickFacingPickerAt(battle: GameState['battle'], cssX: number, cssY: number, width: number, height: number) {
@@ -580,9 +584,15 @@ function createGodotSceneAdapter(gs: GodotSession, sc: GodotSceneState) {
   }
 }
 
+function toGodotScreen(screen: Screen): GodotScreenId {
+  if (screen === 'arena') return 'battle'
+  if (screen === 'arena_map' || screen === 'arena_camp') return 'title'
+  return screen
+}
+
 function syncGodotSessionFromWeb(cs: CrownshardSession, gs: GodotSession): void {
   gs.state = cs.state
-  gs.screen = cs.screen
+  gs.screen = toGodotScreen(cs.screen)
   gs.codexReturnScreen = cs.codexReturnScreen
   gs.campTab = toCampTabId(cs.campTab)
   gs.selectedHeroUid = cs.state.campaign.selectedCampHeroUid
@@ -762,6 +772,7 @@ export function init_game(rt: GodotRuntimeBridge, gameData: GodotGameData): void
     portraits: portraitStore.base,
     state,
     existingSave: saved,
+    arenaSupported: false,
     resumableBattle,
     turnSaveTracker,
     screen: 'title',
@@ -859,11 +870,13 @@ export function init_game(rt: GodotRuntimeBridge, gameData: GodotGameData): void
     lastCompassSig: 0,
     lastDownedCount: 0,
     lastBanterId: 0,
+    arenaCtrl: null,
+    arenaCampaign: null,
     buildUiTree: (w: number, h: number): LayoutNode => {
       const s = webSession
       if (!s) return overlay({ id: 'empty-root', style: { anchor: 'fill' } }, [])
       getViewportProfile(s, w, h)
-      const base = s.screen === 'title' ? buildTitleTree(s, w, h)
+      const base = s.screen === 'title' || s.screen === 'arena_map' || s.screen === 'arena_camp' ? buildTitleTree(s, w, h)
         : s.screen === 'world' ? buildWorldMapTree(s, w, h)
         : s.screen === 'story' ? buildStoryTree(s, w, h)
         : s.screen === 'battle' ? buildBattleTree(s, w, h)

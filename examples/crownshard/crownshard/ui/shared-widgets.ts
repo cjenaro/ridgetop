@@ -268,6 +268,8 @@ export interface DiscoveryTipCardOpts {
   readonly stepIndex?: number
   readonly stepCount?: number
   readonly actionPrompt?: string
+  /** Let the title wrap onto a second line instead of being ellipsized (for narrow cards). */
+  readonly titleWrap?: boolean
 }
 
 /**
@@ -363,14 +365,38 @@ export function drawDiscoveryTipCard(
       : `GUIDE · ${categoryLabel}`
 
   drawOverline(ctx, kicker, textX, iconY + 6, kickerW, accent)
-  drawText(ctx, tip.title, textX, iconY + (compact ? 20 : 22), {
-    size: compact ? 12.5 : 14,
-    weight: 900,
-    color: COLOR.text,
-    maxW: textW,
-    display: true,
-    shadow: true
+
+  // A narrow card (beside the arena board) wraps the title onto a second line rather than cutting it.
+  const titleSize = compact ? 12.5 : 14
+  const titleY = iconY + (compact ? 20 : 22)
+  const titleLineH = Math.round(titleSize * 1.3)
+  const titleLines: string[] = []
+  if (o.titleWrap) {
+    let line = ''
+    for (const word of tip.title.split(/\s+/).filter(Boolean)) {
+      const next = line ? `${line} ${word}` : word
+      if (!line || measureText(ctx, next, titleSize, 900, true) <= textW) line = next
+      else {
+        titleLines.push(line)
+        line = word
+      }
+    }
+    titleLines.push(line)
+  } else {
+    titleLines.push(tip.title)
+  }
+  const shownTitleLines = titleLines.slice(0, o.titleWrap ? 2 : 1)
+  shownTitleLines.forEach((line, i) => {
+    drawText(ctx, line, textX, titleY + i * titleLineH, {
+      size: titleSize,
+      weight: 900,
+      color: COLOR.text,
+      maxW: textW,
+      display: true,
+      shadow: true
+    })
   })
+  const titleExtra = (shownTitleLines.length - 1) * titleLineH
 
   if (showHotkeyChip && tip.hotkeyHint) {
     drawChip(ctx, x + w - 10, iconY - 1, tip.hotkeyHint, {
@@ -384,7 +410,7 @@ export function drawDiscoveryTipCard(
   }
 
   // Body paragraph positioned above optional action prompt & bottom action row
-  const bodyY = iconY + iconSize + (compact ? 6 : 8)
+  const bodyY = iconY + iconSize + (compact ? 6 : 8) + titleExtra
   const footerReserve = o.isTouch ? 56 : compact ? 48 : 44
   const promptH = o.actionPrompt ? (compact ? 22 : 24) : 0
   const promptGap = o.actionPrompt ? 6 : 0

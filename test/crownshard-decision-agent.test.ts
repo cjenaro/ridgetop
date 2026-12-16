@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { createCrownshardDecisionAgent } from '../examples/crownshard/crownshard/decision-agent.ts'
 import type { AutoBattleActionPlan } from '../examples/crownshard/crownshard/simulation.ts'
@@ -14,6 +15,9 @@ import {
   startChapterBattle
 } from '../examples/crownshard/crownshard/simulation.ts'
 import { gridToWorld, terrainElevation, terrainWalkable } from '../examples/crownshard/crownshard/types.ts'
+import { createArenaStateForCampaignStage, getNextArenaCampaignStage } from '../examples/crownshard/crownshard/arena-campaign.ts'
+import { applyArenaLoadout, createInitialArenaProgress } from '../examples/crownshard/crownshard/arena-perks.ts'
+import type { ArenaState } from '../examples/crownshard/crownshard/arena-sim.ts'
 import type { BattleState, BattleUnit, GridCell, TileTerrain } from '../examples/crownshard/crownshard/types.ts'
 
 function makeCell(col: number, row: number, terrain: TileTerrain, heightLevel = 0): GridCell {
@@ -430,4 +434,101 @@ test('createCrownshardDecisionAgent includes screen in observe() state for deplo
   assert.ok(playerObs)
   assert.equal(playerObs.ready, true)
   assert.equal((playerObs.state as Record<string, unknown> | null)?.screen, 'battle')
+})
+
+// ===========================================================================
+// 4. Default target: Shard campaign next uncleared stage; classic paths intact
+// ===========================================================================
+
+test('Decision Agent default target enters the Shard campaign next uncleared stage and uses the arena adapter', () => {
+  const state = createInitialState(58210)
+  const progress = createInitialArenaProgress()
+  progress.clearedStageIds.push('border_watch')
+  const nextStage = getNextArenaCampaignStage(progress.clearedStageIds)
+  let screen = 'title'
+  let arena: ArenaState | null = null
+  let enteredStageId = ''
+  const enterShardStage = () => {
+    enteredStageId = nextStage.stageId
+    arena = applyArenaLoadout(createArenaStateForCampaignStage(nextStage.stageId), progress, nextStage.stageId)
+    screen = 'arena'
+  }
+  let acted = 0
+  const agent = createCrownshardDecisionAgent({
+    state,
+    getScreen: () => screen,
+    enterBattle: enterShardStage,
+    confirmDeployment: () => confirmDeployment(state),
+    onActed: () => { acted += 1 },
+    arena: {
+      getArena: () => arena,
+      getScreen: () => screen,
+      enterArena: enterShardStage,
+      onActed: () => { acted += 1 }
+    }
+  })
+
+  agent.ensurePlayable?.()
+  assert.equal(screen, 'arena')
+  assert.equal(enteredStageId, 'miller_ford')
+  assert.equal(state.battle, null, 'default target must not start a classic battle')
+  assert.ok(arena, 'Shard campaign arena state should be active')
+  assert.ok(acted >= 1)
+
+  const obs = agent.observe()
+  assert.ok(obs)
+  assert.equal(obs.ready, true)
+  assert.equal((obs.state as Record<string, unknown> | null)?.screen, 'arena')
+  assert.ok(obs.options.length > 0)
+  assert.equal(agent.act(obs.options[0].id), true)
+})
+
+test('Decision Agent keeps classic battle-in-progress behaviour unchanged even when an arena host exists', () => {
+  const state = createInitialState(58211)
+  const battle = startChapterBattle(state, 0, 0, { deployPhase: true })
+  let screen = 'battle'
+  let classicEnterCalls = 0
+  let arenaEnterCalls = 0
+  let arena: ArenaState | null = null
+  const agent = createCrownshardDecisionAgent({
+    state,
+    getScreen: () => screen,
+    enterBattle: () => {
+      classicEnterCalls += 1
+      startChapterBattle(state, 0)
+      screen = 'battle'
+    },
+    confirmDeployment: () => confirmDeployment(state),
+    onActed: () => {},
+    arena: {
+      getArena: () => arena,
+      getScreen: () => screen,
+      enterArena: () => {
+        arenaEnterCalls += 1
+        arena = createArenaStateForCampaignStage('border_watch')
+        screen = 'arena'
+      },
+      onActed: () => {}
+    }
+  })
+
+  agent.ensurePlayable?.()
+  assert.equal(screen, 'battle')
+  assert.equal(battle.phase, 'player')
+  assert.equal(classicEnterCalls, 0)
+  assert.equal(arenaEnterCalls, 0)
+  assert.equal(arena, null)
+  const obs = agent.observe()
+  assert.ok(obs)
+  assert.equal(obs.ready, true)
+  assert.equal((obs.state as Record<string, unknown> | null)?.screen, 'battle')
+})
+
+test('source guards: main default Decision Agent target enters next Shard stage instead of classic launchBattle', () => {
+  const mainSrc = readFileSync(new URL('../examples/crownshard/crownshard/main.ts', import.meta.url), 'utf8')
+  const agentSrc = readFileSync(new URL('../examples/crownshard/crownshard/decision-agent.ts', import.meta.url), 'utf8')
+  assert.match(mainSrc, /getNextArenaCampaignStage\(ctrl\.progress\.clearedStageIds\)/)
+  assert.match(mainSrc, /openArenaCampaignStage\(s, nextStage\.stageId\)/)
+  assert.equal(mainSrc.includes('launchBattle(s)'), false)
+  assert.match(agentSrc, /arenaAdapter && !host\.state\.battle/)
 })
