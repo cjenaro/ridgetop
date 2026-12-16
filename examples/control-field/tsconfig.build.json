@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "noEmitOnError": true,
+    "rootDir": ".",
+    "outDir": "dist",
+    "tsBuildInfoFile": "node_modules/.cache/tsbuildinfo/build.tsbuildinfo",
+    "sourceMap": true
+  },
+  "include": ["*.ts", "control-field/**/*.ts"]
+}

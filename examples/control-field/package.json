@@ -1,0 +1,15 @@
+{
+  "name": "@ridgetop/control-field",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "ridgetop": "workspace:*"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "start": "node dist/server.js",
+    "start:testing": "node dist/server.js --testing"
+  }
+}

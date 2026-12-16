@@ -16,7 +16,7 @@ import {
 } from '../packages/ridgetop/tools/cli-ui.ts'
 
 const repoRoot = fileURLToPath(new URL('../', import.meta.url))
-const EXAMPLES: readonly string[] = ['beacon-run', 'signal-drift', 'lighthouse', 'crownshard', 'starter']
+const EXAMPLES: readonly string[] = ['beacon-run', 'signal-drift', 'lighthouse', 'crownshard', 'control-field', 'starter']
 const BUNDLES: readonly (readonly [string, string])[] = [
   ['bundle:workshop', 'tools/build-workshop.ts'],
   ['bundle:player', 'tools/build-player.ts'],

@@ -1,0 +1,16 @@
+{
+  "compilerOptions": {
+    "target": "ES2023",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "types": ["node", "@webgpu/types"],
+    "module": "NodeNext",
+    "rewriteRelativeImportExtensions": true,
+    "strict": true,
+    "skipLibCheck": true,
+    "incremental": true,
+    "tsBuildInfoFile": "node_modules/.cache/tsbuildinfo/check.tsbuildinfo",
+    "noEmit": true
+  },
+  "include": ["*.ts", "control-field/**/*.ts"],
+  "exclude": ["dist", "node_modules"]
+}

@@ -22,6 +22,8 @@ function buildExampleRoutes(root: URL): Record<string, URL> {
     '/lighthouse.html': new URL('examples/lighthouse/index.html', root),
     '/crownshard': new URL('examples/crownshard/index.html', root),
     '/crownshard.html': new URL('examples/crownshard/index.html', root),
+    '/control-field': new URL('examples/control-field/index.html', root),
+    '/control-field.html': new URL('examples/control-field/index.html', root),
     '/starter/': new URL('examples/starter/index.html', root),
     '/starter/index.html': new URL('examples/starter/index.html', root),
     '/starter/style.css': new URL('examples/starter/style.css', root)
@@ -34,6 +36,7 @@ function buildExampleMounts(root: URL): Record<string, GameHostMount> {
     '/racing/': { dir: new URL('examples/signal-drift/dist/racing/', root), extensions: ['js'] },
     '/lighthouse/': { dir: new URL('examples/lighthouse/dist/lighthouse/', root), extensions: ['js'] },
     '/crownshard/': { dir: new URL('examples/crownshard/dist/crownshard/', root), extensions: ['js'] },
+    '/control-field/': { dir: new URL('examples/control-field/dist/control-field/', root), extensions: ['js'] },
     '/starter/': { dir: new URL('examples/starter/dist/', root), extensions: ['js'], exclude: ['serve.js', 'preview-art.js', 'art-library.js', 'package.js'] }
   }
 }

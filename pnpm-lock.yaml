@@ -36,6 +36,12 @@ importers:
         specifier: workspace:*
         version: link:../../packages/ridgetop
 
+  examples/control-field:
+    dependencies:
+      ridgetop:
+        specifier: workspace:*
+        version: link:../../packages/ridgetop
+
   examples/crownshard:
     dependencies:
       ridgetop:
