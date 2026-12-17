@@ -723,6 +723,12 @@ test('perk juggernaut_ram: Shield Ram pushes 3 tiles and advances Aldric 1 tile'
   assert.ok(baseAldric && baseOrc)
   baseAldric.col = 1; baseAldric.row = 2
   baseOrc.col = 2; baseOrc.row = 2; baseOrc.hp = 7
+  for (const u of base.units) {
+    if (u.team === 'enemy') {
+      u.telegraph = undefined
+      u.move = 0
+    }
+  }
   assert.equal(
     executeArenaAction(base, {
       kind: 'skill',
@@ -733,6 +739,7 @@ test('perk juggernaut_ram: Shield Ram pushes 3 tiles and advances Aldric 1 tile'
     }).valid,
     true
   )
+  assert.equal(executeArenaAction(base, { kind: 'end_turn' }).valid, true)
   assert.equal(baseOrc.col, 4)
   assert.equal(baseOrc.row, 2)
   assert.equal(baseAldric.col, 1)
@@ -741,6 +748,12 @@ test('perk juggernaut_ram: Shield Ram pushes 3 tiles and advances Aldric 1 tile'
   const boosted = makeFlatArena()
   parkHeroes(boosted)
   parkEnemies(boosted)
+  for (const u of boosted.units) {
+    if (u.team === 'enemy') {
+      u.telegraph = undefined
+      u.move = 0
+    }
+  }
   equipPerk(boosted, 'aldric', 'juggernaut_ram')
   const boostedAldric = getArenaUnit(boosted, 'hero_aldric')
   const boostedOrc = getArenaUnit(boosted, 'enemy_1')
@@ -757,6 +770,7 @@ test('perk juggernaut_ram: Shield Ram pushes 3 tiles and advances Aldric 1 tile'
     }).valid,
     true
   )
+  assert.equal(executeArenaAction(boosted, { kind: 'end_turn' }).valid, true)
   assert.equal(boostedOrc.col, 5)
   assert.equal(boostedOrc.row, 2)
   assert.equal(boostedAldric.col, 2)
@@ -799,9 +813,9 @@ test('perk phase_safe_meteor: allies take 0 DMG and slide 2 tiles', () => {
     vesper.col = 1; vesper.row = 2
     lyra.col = 3; lyra.row = 2
     aldric.col = 3; aldric.row = 3
-    orc.col = 0; orc.row = 0
-    archer.col = 1; archer.row = 0
-    pyro.col = 2; pyro.row = 0
+    orc.col = 0; orc.row = 0; orc.telegraph = undefined; orc.move = 0
+    archer.col = 1; archer.row = 0; archer.telegraph = undefined; archer.move = 0
+    pyro.col = 2; pyro.row = 0; pyro.telegraph = undefined; pyro.move = 0
     return state
   }
 
@@ -810,6 +824,7 @@ test('perk phase_safe_meteor: allies take 0 DMG and slide 2 tiles', () => {
     executeArenaAction(base, { kind: 'skill', unitId: 'hero_vesper', skillIndex: 0, col: 3, row: 2 }).valid,
     true
   )
+  assert.equal(executeArenaAction(base, { kind: 'end_turn' }).valid, true)
   assert.equal(getArenaUnit(base, 'hero_lyra')?.hp, 4)
   assert.equal(getArenaUnit(base, 'hero_aldric')?.col, 3)
   assert.equal(getArenaUnit(base, 'hero_aldric')?.row, 4)
@@ -819,6 +834,7 @@ test('perk phase_safe_meteor: allies take 0 DMG and slide 2 tiles', () => {
     executeArenaAction(boosted, { kind: 'skill', unitId: 'hero_vesper', skillIndex: 0, col: 3, row: 2 }).valid,
     true
   )
+  assert.equal(executeArenaAction(boosted, { kind: 'end_turn' }).valid, true)
   assert.equal(getArenaUnit(boosted, 'hero_lyra')?.hp, 5)
   assert.equal(getArenaUnit(boosted, 'hero_aldric')?.col, 3)
   assert.equal(getArenaUnit(boosted, 'hero_aldric')?.row, 5)
@@ -838,25 +854,35 @@ test('perk shattercore_well: Gravity Well detonates an adjacent Pulse Shard', ()
   }
 
   const base = makeSetup(false)
-  const baseResult = executeArenaAction(base, {
-    kind: 'skill',
-    unitId: 'hero_vesper',
-    skillIndex: 1,
-    col: 3,
-    row: 2
-  })
+  for (const u of base.units) if (u.team === 'enemy') { u.telegraph = undefined; u.move = 0 }
+  assert.equal(
+    executeArenaAction(base, {
+      kind: 'skill',
+      unitId: 'hero_vesper',
+      skillIndex: 1,
+      col: 3,
+      row: 2
+    }).valid,
+    true
+  )
+  const baseResult = executeArenaAction(base, { kind: 'end_turn' })
   assert.equal(baseResult.valid, true)
   assert.equal(baseResult.events.some((e) => e.kind === 'pulse_detonate'), false)
   assert.equal(base.shards.some((s) => s.id === 'pulse'), true)
 
   const boosted = makeSetup(true)
-  const boostedResult = executeArenaAction(boosted, {
-    kind: 'skill',
-    unitId: 'hero_vesper',
-    skillIndex: 1,
-    col: 3,
-    row: 2
-  })
+  for (const u of boosted.units) if (u.team === 'enemy') { u.telegraph = undefined; u.move = 0 }
+  assert.equal(
+    executeArenaAction(boosted, {
+      kind: 'skill',
+      unitId: 'hero_vesper',
+      skillIndex: 1,
+      col: 3,
+      row: 2
+    }).valid,
+    true
+  )
+  const boostedResult = executeArenaAction(boosted, { kind: 'end_turn' })
   assert.equal(boostedResult.valid, true)
   assert.equal(boostedResult.events.some((e) => e.kind === 'pulse_detonate'), true)
   assert.equal(boosted.shards.some((s) => s.id === 'pulse'), false)
@@ -878,6 +904,7 @@ test('perk prism_ricochet: refracted Kinetic Shot pushes 2 tiles', () => {
     vesper.col = 1; vesper.row = 5
     lyra.col = 1; lyra.row = 3
     orc.col = 3; orc.row = 2; orc.hp = 5
+    for (const u of state.units) if (u.team === 'enemy') { u.telegraph = undefined; u.move = 0 }
     return state
   }
 
@@ -886,6 +913,7 @@ test('perk prism_ricochet: refracted Kinetic Shot pushes 2 tiles', () => {
     executeArenaAction(base, { kind: 'skill', unitId: 'hero_lyra', skillIndex: 0, col: 2, row: 3 }).valid,
     true
   )
+  assert.equal(executeArenaAction(base, { kind: 'end_turn' }).valid, true)
   assert.equal(getArenaUnit(base, 'enemy_1')?.row, 1)
   assert.equal(getArenaUnit(base, 'enemy_1')?.hp, 4)
 
@@ -894,6 +922,7 @@ test('perk prism_ricochet: refracted Kinetic Shot pushes 2 tiles', () => {
     executeArenaAction(boosted, { kind: 'skill', unitId: 'hero_lyra', skillIndex: 0, col: 2, row: 3 }).valid,
     true
   )
+  assert.equal(executeArenaAction(boosted, { kind: 'end_turn' }).valid, true)
   assert.equal(getArenaUnit(boosted, 'enemy_1')?.row, 0)
   assert.equal(getArenaUnit(boosted, 'enemy_1')?.hp, 4)
 })
@@ -936,6 +965,19 @@ test('perk swift_beacon: Beacon Swap resets Lyra move so she can move again', ()
   )
   assert.equal(getArenaUnit(boosted, 'hero_lyra')?.moved, false)
   assert.ok(getArenaMoveTiles(boosted, 'hero_lyra').length > 0)
+
+  // Regression guard: moving again and re-queuing Beacon Swap must NOT grant infinite moves in the same turn
+  assert.equal(
+    executeArenaAction(boosted, { kind: 'move', unitId: 'hero_lyra', col: 3, row: 2 }).valid,
+    true
+  )
+  assert.equal(getArenaUnit(boosted, 'hero_lyra')?.moved, true)
+  assert.equal(
+    executeArenaAction(boosted, { kind: 'skill', unitId: 'hero_lyra', skillIndex: 1, col: 3, row: 3 }).valid,
+    true
+  )
+  assert.equal(getArenaUnit(boosted, 'hero_lyra')?.moved, true)
+  assert.equal(getArenaMoveTiles(boosted, 'hero_lyra').length, 0)
 })
 
 test('relic iron_greaves: equipped hero is immune to knockback', () => {
@@ -976,17 +1018,22 @@ test('relic chain_catalyst: Pulse Shards detonated by the hero deal +1 blast DMG
     vesper.col = 1; vesper.row = 5
     lyra.col = 0; lyra.row = 2
     orc.col = 3; orc.row = 2; orc.hp = 7
+    for (const u of state.units) if (u.team === 'enemy') { u.telegraph = undefined; u.move = 0 }
     return state
   }
 
   const base = makeSetup(false)
-  const baseResult = executeArenaAction(base, {
-    kind: 'skill',
-    unitId: 'hero_lyra',
-    skillIndex: 0,
-    col: 1,
-    row: 2
-  })
+  assert.equal(
+    executeArenaAction(base, {
+      kind: 'skill',
+      unitId: 'hero_lyra',
+      skillIndex: 0,
+      col: 1,
+      row: 2
+    }).valid,
+    true
+  )
+  const baseResult = executeArenaAction(base, { kind: 'end_turn' })
   assert.equal(baseResult.valid, true)
   assert.equal(getArenaUnit(base, 'enemy_1')?.hp, 5)
   const basePulseEvent = baseResult.events.find((e) => e.kind === 'pulse_detonate')
@@ -994,13 +1041,17 @@ test('relic chain_catalyst: Pulse Shards detonated by the hero deal +1 blast DMG
   assert.equal(basePulseEvent.damage, 2)
 
   const boosted = makeSetup(true)
-  const boostedResult = executeArenaAction(boosted, {
-    kind: 'skill',
-    unitId: 'hero_lyra',
-    skillIndex: 0,
-    col: 1,
-    row: 2
-  })
+  assert.equal(
+    executeArenaAction(boosted, {
+      kind: 'skill',
+      unitId: 'hero_lyra',
+      skillIndex: 0,
+      col: 1,
+      row: 2
+    }).valid,
+    true
+  )
+  const boostedResult = executeArenaAction(boosted, { kind: 'end_turn' })
   assert.equal(boostedResult.valid, true)
   assert.equal(getArenaUnit(boosted, 'enemy_1')?.hp, 4)
   const boostedPulseEvent = boostedResult.events.find((e) => e.kind === 'pulse_detonate')
@@ -1016,10 +1067,12 @@ test('relic prism_lens: Kinetic Shot gains +1 range and rotates refracted Prisms
   const baseLyra = getArenaUnit(base, 'hero_lyra')
   assert.ok(baseLyra)
   baseLyra.col = 1; baseLyra.row = 2
+  for (const u of base.units) if (u.team === 'enemy') { u.telegraph = undefined; u.move = 0 }
   assert.equal(
     executeArenaAction(base, { kind: 'skill', unitId: 'hero_lyra', skillIndex: 0, col: 2, row: 2 }).valid,
     true
   )
+  assert.equal(executeArenaAction(base, { kind: 'end_turn' }).valid, true)
   assert.equal(getArenaShardAt(base, 3, 2)?.facing, 'n')
 
   const boosted = makeFlatArena()
@@ -1027,6 +1080,7 @@ test('relic prism_lens: Kinetic Shot gains +1 range and rotates refracted Prisms
   boosted.shards = [{ id: 'p', kind: 'prism', col: 3, row: 2, facing: 'n' }]
   parkHeroes(boosted)
   parkEnemies(boosted)
+  for (const u of boosted.units) if (u.team === 'enemy') { u.telegraph = undefined; u.move = 0 }
   const boostedLyra = getArenaUnit(boosted, 'hero_lyra')
   assert.ok(boostedLyra)
   boostedLyra.col = 1; boostedLyra.row = 2
@@ -1034,6 +1088,7 @@ test('relic prism_lens: Kinetic Shot gains +1 range and rotates refracted Prisms
     executeArenaAction(boosted, { kind: 'skill', unitId: 'hero_lyra', skillIndex: 0, col: 2, row: 2 }).valid,
     true
   )
+  assert.equal(executeArenaAction(boosted, { kind: 'end_turn' }).valid, true)
   assert.equal(getArenaShardAt(boosted, 3, 2)?.facing, 'e')
 
   const rangeBase = makeFlatArena()
@@ -1082,8 +1137,8 @@ test('relic pocket_prism: first Deploy Prism each battle costs 0 AP', () => {
   assert.equal(boosted.ap, 1)
 })
 
-test('relic wind_charm: first Gale Shift slides 3 tiles instead of 2', () => {
-  const makeSetup = (withRelic: boolean): ArenaState => {
+test('relic wind_charm: first Gale Shift slides 3 tiles on Shards/Allies (vs 2) and 2 tiles on Enemies (vs 1)', () => {
+  const makeEnemySetup = (withRelic: boolean): ArenaState => {
     const state = makeFlatArena()
     if (withRelic) equipRelic(state, 'aldric', 'wind_charm')
     parkHeroes(state)
@@ -1094,14 +1149,32 @@ test('relic wind_charm: first Gale Shift slides 3 tiles instead of 2', () => {
     return state
   }
 
-  const base = makeSetup(false)
-  assert.equal(playArenaCard(base, 'gale_shift', 1, 2, 'e').valid, true)
-  assert.equal(getArenaUnit(base, 'enemy_1')?.col, 3)
+  const baseEnemy = makeEnemySetup(false)
+  assert.equal(playArenaCard(baseEnemy, 'gale_shift', 1, 2, 'e').valid, true)
+  assert.equal(getArenaUnit(baseEnemy, 'enemy_1')?.col, 2)
 
-  const boosted = makeSetup(true)
-  assert.equal(playArenaCard(boosted, 'gale_shift', 1, 2, 'e').valid, true)
-  assert.equal(getArenaUnit(boosted, 'enemy_1')?.col, 4)
-  assert.equal(boosted.windCharmFirstGaleUsed, true)
+  const boostedEnemy = makeEnemySetup(true)
+  assert.equal(playArenaCard(boostedEnemy, 'gale_shift', 1, 2, 'e').valid, true)
+  assert.equal(getArenaUnit(boostedEnemy, 'enemy_1')?.col, 3)
+  assert.equal(boostedEnemy.windCharmFirstGaleUsed, true)
+
+  const makeShardSetup = (withRelic: boolean): ArenaState => {
+    const state = makeFlatArena()
+    if (withRelic) equipRelic(state, 'aldric', 'wind_charm')
+    parkHeroes(state)
+    parkEnemies(state)
+    state.shards = [{ id: 'prism_wc', kind: 'prism', col: 1, row: 2, facing: 'n' }]
+    return state
+  }
+
+  const baseShard = makeShardSetup(false)
+  assert.equal(playArenaCard(baseShard, 'gale_shift', 1, 2, 'e').valid, true)
+  assert.equal(getArenaShardAt(baseShard, 3, 2)?.id, 'prism_wc')
+
+  const boostedShard = makeShardSetup(true)
+  assert.equal(playArenaCard(boostedShard, 'gale_shift', 1, 2, 'e').valid, true)
+  assert.equal(getArenaShardAt(boostedShard, 4, 2)?.id, 'prism_wc')
+  assert.equal(boostedShard.windCharmFirstGaleUsed, true)
 })
 
 test('relic tactician_sigil: opening turn starts with 3 AP, later turns return to 2 AP', () => {

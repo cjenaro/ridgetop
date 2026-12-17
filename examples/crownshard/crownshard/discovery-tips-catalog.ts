@@ -774,9 +774,9 @@ export const DISCOVERY_TIPS: readonly DiscoveryTipSpec[] = [
   {
     id: 'arena_border_watch',
     screen: 'battle',
-    title: 'Telegraphs & Shove Drops',
-    body: 'Enemy beats ① ② mark exact danger tiles before they strike. Move out of red lanes, then Shield Ram or Kinetic Shot foes off ledges and into water for instant KOs.',
-    touchBody: 'Enemy beats ① ② mark exact danger tiles before they strike. Move out of red lanes, then Shield Ram or Kinetic Shot foes off ledges and into water for instant KOs.',
+    title: 'Beats ① → ② → ③ & GO!',
+    body: 'Move heroes and play Cards to set up, then queue each hero skill and press Space (GO!). Hero skills and enemy telegraphs interleave on Beats ① → ② → ③ — same-Beat ties go to Frontline Rows 2–3 first, then Flanks (Rows 1 & 4), then Backline (Rows 0 & 5), with Allies winning ties in the same band!',
+    touchBody: 'Move heroes and play Cards to set up, then queue each hero skill and tap GO!. Hero skills and enemy telegraphs interleave on Beats ① → ② → ③ — same-Beat ties go to Frontline Rows 2–3 first, then Flanks Rows 1 & 4, then Backline Rows 0 & 5, with Allies winning ties in the same band!',
     category: 'tactics',
     icon: 'target',
     accentHex: '#5eeeff',

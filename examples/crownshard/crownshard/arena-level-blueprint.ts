@@ -67,17 +67,17 @@ export interface ArenaSolverBudget {
 }
 
 export const ARENA_SOLVER_LEGACY_BUDGET: ArenaSolverBudget = {
-  maxNodes: 520,
-  maxTurns: 2,
-  maxDepth: 9
+  maxNodes: 800,
+  maxTurns: 3,
+  maxDepth: 11
 }
 
 export const ARENA_SOLVER_BUDGETS: Readonly<Record<ArenaCurveBand, ArenaSolverBudget>> = {
-  teaching: { maxNodes: 360, maxTurns: 2, maxDepth: 8 },
-  intermediate: { maxNodes: 520, maxTurns: 2, maxDepth: 9 },
-  challenge: { maxNodes: 800, maxTurns: 3, maxDepth: 11 },
-  catharsis: { maxNodes: 1100, maxTurns: 3, maxDepth: 12 },
-  gambit: { maxNodes: 1500, maxTurns: 4, maxDepth: 14 }
+  teaching: { maxNodes: 520, maxTurns: 3, maxDepth: 12 },
+  intermediate: { maxNodes: 1200, maxTurns: 4, maxDepth: 16 },
+  challenge: { maxNodes: 1300, maxTurns: 3, maxDepth: 16 },
+  catharsis: { maxNodes: 1400, maxTurns: 3, maxDepth: 16 },
+  gambit: { maxNodes: 1600, maxTurns: 4, maxDepth: 18 }
 }
 
 export interface ArenaBlueprintHero {
@@ -309,6 +309,7 @@ export function cloneUnitForSnapshot(u: ArenaUnit): ArenaUnit {
     alive: u.alive,
     moved: u.moved,
     acted: u.acted,
+    queuedSkill: u.queuedSkill ? { ...u.queuedSkill } : undefined,
     beat: u.beat,
     telegraphKind: u.telegraphKind,
     telegraphDamage: u.telegraphDamage,
@@ -477,6 +478,7 @@ export function createArenaStateFromBlueprint(blueprint: ArenaLevelBlueprint): A
     stageId: null,
     pocketPrismFreeUsed: false,
     windCharmFirstGaleUsed: false,
+    swiftBeaconUsedThisTurn: false,
     restartBase: {
       cells: cells.map((row) => row.map((cell) => ({ ...cell }))),
       units: units.map(cloneUnitForSnapshot),
@@ -503,7 +505,8 @@ export function createArenaStateFromBlueprint(blueprint: ArenaLevelBlueprint): A
     relicsByHero: { ...state.relicsByHero },
     stageId: state.stageId,
     pocketPrismFreeUsed: state.pocketPrismFreeUsed,
-    windCharmFirstGaleUsed: state.windCharmFirstGaleUsed
+    windCharmFirstGaleUsed: state.windCharmFirstGaleUsed,
+    swiftBeaconUsedThisTurn: state.swiftBeaconUsedThisTurn
   }
 
   return state

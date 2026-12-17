@@ -3,6 +3,7 @@ import {
   executeArenaAction,
   getArenaUnit,
   getArenaUnitAt,
+  getProjectedTelegraphs,
   traceBeamPath
 } from './arena-sim.ts'
 import type {
@@ -74,7 +75,7 @@ export function serializeStateCore(state: ArenaState): string {
   const units = state.units
     .map(
       (u) =>
-        `${u.id}:${u.col},${u.row}:${u.facing}:${u.hp}:${u.alive ? 1 : 0}:${u.moved ? 1 : 0}:${u.acted ? 1 : 0}:${u.telegraph ? `${u.telegraph.targetCol},${u.telegraph.targetRow},${u.telegraph.dir},${u.telegraph.kind},${u.telegraph.beat}` : '-'}`
+        `${u.id}:${u.col},${u.row}:${u.facing}:${u.hp}:${u.alive ? 1 : 0}:${u.moved ? 1 : 0}:${u.acted ? 1 : 0}:${u.queuedSkill ? `${u.queuedSkill.skillId}@${u.queuedSkill.targetCol},${u.queuedSkill.targetRow},${u.queuedSkill.dir}` : '-'}:${u.telegraph ? `${u.telegraph.targetCol},${u.telegraph.targetRow},${u.telegraph.dir},${u.telegraph.kind},${u.telegraph.beat}` : '-'}`
     )
     .join(';')
   const shards = state.shards.map((s) => `${s.id}:${s.kind}:${s.col},${s.row}:${s.facing}`).join(';')
@@ -273,6 +274,13 @@ export function prioritizeLegalActions(
     groupCandidates.set(group, list)
   }
 
+  const threatenedUnitIds = new Set<string>()
+  const dangerTiles = new Set<string>()
+  for (const proj of getProjectedTelegraphs(state)) {
+    if (proj.trace.hitUnitId) threatenedUnitIds.add(proj.trace.hitUnitId)
+    for (const c of proj.trace.cells) dangerTiles.add(`${c.col},${c.row}`)
+  }
+
   for (const item of legal) {
     const action = item.action
     if (action.kind === 'end_turn') {
@@ -290,6 +298,9 @@ export function prioritizeLegalActions(
       if (distAfter <= 1) priority += 8
       if (shardBefore > 1 && shardAfter <= 1) priority += 5
       if (action.col === unit.col || action.row === unit.row) priority += 1
+      if (threatenedUnitIds.has(unit.id) && !dangerTiles.has(`${action.col},${action.row}`)) {
+        priority += 14
+      }
       add(`move:${unit.id}`, item, priority)
       continue
     }
@@ -315,9 +326,13 @@ export function prioritizeLegalActions(
         }
         if (trace.hitShardId) priority += 4
       } else if (skillId === 'beacon_swap') {
-        priority = 4
+        const occUnit = getArenaUnitAt(state, action.col, action.row)
+        const occShard = state.shards.some((s) => s.col === action.col && s.row === action.row)
+        priority = occUnit && occUnit.team === 'ally' ? 8 : occShard ? 7 : 2
       } else {
-        priority = 9
+        const occUnit = getArenaUnitAt(state, action.col, action.row)
+        const occShard = state.shards.some((s) => s.col === action.col && s.row === action.row)
+        priority = occUnit && occUnit.team === 'enemy' ? 12 : occShard ? 10 : occUnit ? 4 : 3
       }
       add(`skill:${unit.id}:${action.skillIndex}`, item, priority)
       continue
@@ -337,6 +352,7 @@ export function prioritizeLegalActions(
         continue
       }
       if (action.cardId === 'prism_twist') {
+        if (state.prismTwistsUsed >= 3) continue
         add('card:prism_twist', item, 7)
         continue
       }
@@ -371,7 +387,7 @@ export function prioritizeLegalActions(
       return a.item.id.localeCompare(b.item.id)
     })
     let capacity = capacities[group] ?? 3
-    if (group.startsWith('move:')) capacity = 2
+    if (group.startsWith('move:')) capacity = 3
     if (group.startsWith('skill:')) capacity = group.includes(':hero_lyra:0') || group.includes(':hero_vesper:') ? 4 : 3
     const kept = list.slice(0, capacity)
     const reserveGroup =
@@ -379,6 +395,7 @@ export function prioritizeLegalActions(
       group.startsWith('skill:') ||
       group === 'card:deploy_prism' ||
       group === 'card:deploy_pulse' ||
+      group === 'card:gale_shift' ||
       group === 'card:prism_twist'
     if (reserveGroup && kept[0]) {
       reserved.push(kept[0])

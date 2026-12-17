@@ -206,6 +206,7 @@ function restartArenaFromBase(state: ArenaState): ArenaState {
   state.nextShardSeq = base.nextShardSeq
   state.pocketPrismFreeUsed = false
   state.windCharmFirstGaleUsed = false
+  state.swiftBeaconUsedThisTurn = false
   state.undoStack = []
   state.turnStartSnapshot = captureSnapshot(state)
   return state
@@ -237,6 +238,7 @@ export function restartArena(state: ArenaState, presetIndex?: number): ArenaStat
     state.stageId = fresh.stageId
     state.pocketPrismFreeUsed = fresh.pocketPrismFreeUsed
     state.windCharmFirstGaleUsed = fresh.windCharmFirstGaleUsed
+    state.swiftBeaconUsedThisTurn = fresh.swiftBeaconUsedThisTurn
     return state
   }
   return fresh
@@ -279,6 +281,30 @@ export function listLegalArenaActions(state: ArenaState): ArenaLegalAction[] {
               id: `skill:${unit.id}:${skillIdx}:${dir}`,
               label: `${unit.name} ${skill.name} (${dir.toUpperCase()})`,
               action: { kind: 'skill', unitId: unit.id, skillIndex: skillIdx, col: nc, row: nr }
+            })
+          }
+        } else if (skill.id === 'shield_ram' || skill.id === 'strike') {
+          const targets = getArenaSkillTargetTiles(state, unit.id, skillIdx)
+          for (const t of targets) {
+            const occUnit = state.units.find((u) => u.alive && u.col === t.col && u.row === t.row)
+            const occShard = state.shards.find((s) => s.col === t.col && s.row === t.row)
+            if (!occUnit && !occShard) continue
+            actions.push({
+              id: `skill:${unit.id}:${skillIdx}:${t.col},${t.row}`,
+              label: `${unit.name} ${skill.name} @ (${t.col},${t.row})`,
+              action: { kind: 'skill', unitId: unit.id, skillIndex: skillIdx, col: t.col, row: t.row }
+            })
+          }
+        } else if (skill.id === 'beacon_swap') {
+          const targets = getArenaSkillTargetTiles(state, unit.id, skillIdx)
+          for (const t of targets) {
+            const occUnit = state.units.find((u) => u.alive && u.team === 'ally' && u.id !== unit.id && u.col === t.col && u.row === t.row)
+            const occShard = state.shards.find((s) => s.col === t.col && s.row === t.row)
+            if (!occUnit && !occShard) continue
+            actions.push({
+              id: `skill:${unit.id}:${skillIdx}:${t.col},${t.row}`,
+              label: `${unit.name} ${skill.name} @ (${t.col},${t.row})`,
+              action: { kind: 'skill', unitId: unit.id, skillIndex: skillIdx, col: t.col, row: t.row }
             })
           }
         } else {

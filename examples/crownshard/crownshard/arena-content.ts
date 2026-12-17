@@ -41,6 +41,7 @@ export type ArenaPhase = 'player' | 'victory' | 'defeat'
 export interface ArenaSkillSpec {
   readonly id: ArenaSkillId
   readonly index: 0 | 1
+  readonly beat: 1 | 2 | 3
   readonly name: string
   readonly desc: string
   readonly range: number
@@ -91,6 +92,25 @@ export interface ArenaTelegraphTrace {
   readonly finalDir: FacingDir
 }
 
+export interface ArenaQueuedSkill {
+  readonly skillIndex: 0 | 1
+  readonly skillId: ArenaSkillId
+  readonly beat: 1 | 2 | 3
+  readonly targetCol: number
+  readonly targetRow: number
+  readonly dir: FacingDir
+}
+
+export interface ArenaTimelineEntry {
+  readonly unitId: string
+  readonly team: 'ally' | 'enemy'
+  readonly name: string
+  readonly beat: 1 | 2 | 3
+  readonly orderInBeat: number
+  readonly beatCount: number
+  readonly band: number
+}
+
 export interface ArenaUnit {
   readonly id: string
   readonly team: 'ally' | 'enemy'
@@ -111,6 +131,7 @@ export interface ArenaUnit {
   alive: boolean
   moved: boolean
   acted: boolean
+  queuedSkill?: ArenaQueuedSkill
   readonly beat?: 1 | 2 | 3
   readonly telegraphKind?: ArenaTelegraphKind
   readonly telegraphDamage?: number
@@ -165,6 +186,9 @@ export interface ArenaPresetSpec {
 export type ArenaSimEvent =
   | { readonly kind: 'move'; readonly unitId: string; readonly fromCol: number; readonly fromRow: number; readonly toCol: number; readonly toRow: number }
   | { readonly kind: 'skill'; readonly unitId: string; readonly skillId: ArenaSkillId; readonly col: number; readonly row: number }
+  | { readonly kind: 'skill_queued'; readonly unitId: string; readonly skillId: ArenaSkillId; readonly beat: 1 | 2 | 3; readonly col: number; readonly row: number; readonly dir: FacingDir }
+  | { readonly kind: 'skill_cancelled'; readonly unitId: string }
+  | { readonly kind: 'hero_beat'; readonly unitId: string; readonly beat: 1 | 2 | 3; readonly skillId: ArenaSkillId; readonly col: number; readonly row: number; readonly dir: FacingDir }
   | { readonly kind: 'card'; readonly cardId: ArenaUsableCardId; readonly col: number; readonly row: number; readonly dir?: FacingDir }
   | { readonly kind: 'beam'; readonly sourceId: string; readonly cells: readonly GridCoord[]; readonly bends: readonly GridCoord[]; readonly finalDir: FacingDir }
   | { readonly kind: 'damage'; readonly unitId: string; readonly amount: number; readonly hpAfter: number; readonly reason: string }
@@ -187,6 +211,7 @@ export type ArenaSimEvent =
 export type ArenaAction =
   | { readonly kind: 'move'; readonly unitId: string; readonly col: number; readonly row: number }
   | { readonly kind: 'skill'; readonly unitId: string; readonly skillIndex: 0 | 1; readonly col: number; readonly row: number }
+  | { readonly kind: 'cancel_skill'; readonly unitId: string }
   | {
       readonly kind: 'card'
       readonly cardId: ArenaUsableCardId
@@ -272,6 +297,7 @@ export interface ArenaSnapshot {
   readonly stageId?: string | null
   readonly pocketPrismFreeUsed?: boolean
   readonly windCharmFirstGaleUsed?: boolean
+  readonly swiftBeaconUsedThisTurn?: boolean
 }
 
 export interface ArenaRestartBase {
@@ -310,6 +336,7 @@ export interface ArenaState {
   stageId: string | null
   pocketPrismFreeUsed: boolean
   windCharmFirstGaleUsed: boolean
+  swiftBeaconUsedThisTurn: boolean
   readonly restartBase: ArenaRestartBase
 }
 
@@ -333,16 +360,18 @@ export const ARENA_HERO_SKILLS: Readonly<Record<ArenaHeroKey, readonly [ArenaSki
     {
       id: 'shield_ram',
       index: 0,
+      beat: 2,
       name: 'Shield Ram',
-      desc: 'Range 1. Deal 1 DMG and push target 2 tiles (slides Shards cleanly).',
+      desc: 'Beat 2 · Range 1. Deal 1 DMG and push target 2 tiles (slides Shards cleanly).',
       range: 1,
       damage: 1
     },
     {
       id: 'strike',
       index: 1,
+      beat: 1,
       name: 'Strike',
-      desc: 'Range 1. Deal 2 DMG, shatter Pulse Shards, or rotate Prism Shards 90° CW.',
+      desc: 'Beat 1 · Range 1. Fast 2 DMG hit, shatter Pulse Shards, or rotate Prism Shards 90° CW.',
       range: 1,
       damage: 2
     }
@@ -351,16 +380,18 @@ export const ARENA_HERO_SKILLS: Readonly<Record<ArenaHeroKey, readonly [ArenaSki
     {
       id: 'meteor',
       index: 0,
+      beat: 2,
       name: 'Meteor',
-      desc: 'Range 3. Center 1 DMG (or trigger Shard) + radial Push 1 on 4 adjacent tiles.',
+      desc: 'Beat 2 · Range 3. Heavy center 1 DMG (or trigger Shard) + radial Push 1 on 4 adjacent tiles.',
       range: 3,
       damage: 1
     },
     {
       id: 'gravity_well',
       index: 1,
+      beat: 2,
       name: 'Gravity Well',
-      desc: 'Range 3. Radial Pull 1 inward on all 4 orthogonal adjacent tiles toward center.',
+      desc: 'Beat 2 · Range 3. Radial Pull 1 inward on all 4 orthogonal adjacent tiles toward center.',
       range: 3,
       damage: 0
     }
@@ -369,16 +400,18 @@ export const ARENA_HERO_SKILLS: Readonly<Record<ArenaHeroKey, readonly [ArenaSki
     {
       id: 'kinetic_shot',
       index: 0,
+      beat: 1,
       name: 'Kinetic Shot',
-      desc: 'Range 4 cardinal beam (bends 90° through Prism Shards). Deal 1 DMG + Push 1 along final beam.',
+      desc: 'Beat 1 · Range 4 cardinal beam (bends 90° through Prisms). Fast 1 DMG + Push 1 along final beam.',
       range: 4,
       damage: 1
     },
     {
       id: 'beacon_swap',
       index: 1,
+      beat: 1,
       name: 'Beacon Swap',
-      desc: 'Range 3. Swap positions with any living ally or Shard.',
+      desc: 'Beat 1 · Range 3. Fast swap positions with any living ally or Shard at the target tile.',
       range: 3,
       damage: 0
     }
@@ -404,7 +437,7 @@ export const ARENA_CARDS: readonly ArenaCardSpec[] = [
     id: 'gale_shift',
     name: 'Gale Shift',
     cost: 1,
-    desc: 'Slide any unit or Shard 2 tiles in a cardinal direction.',
+    desc: 'Range 4. Slide an ally or Shard 2 tiles, or nudge an enemy 1 tile in a cardinal direction.',
     needsDir: true
   },
   {

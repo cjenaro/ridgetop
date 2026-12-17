@@ -540,6 +540,7 @@ function heroOrCardKeyFor(action: ArenaAction): string {
   if (action.kind === 'end_turn') return 'end_turn'
   if (action.kind === 'card') return `card:${action.cardId}`
   if (action.kind === 'move') return `move:${action.unitId}`
+  if (action.kind === 'cancel_skill') return `cancel:${action.unitId}`
   return `skill:${action.unitId}:${action.skillIndex}`
 }
 
@@ -553,6 +554,23 @@ function scoreAndRankOptions(
 
   const livingEnemies = arena.units.filter((u) => u.team === 'enemy' && u.alive)
   const heroesUnacted = arena.units.filter((u) => u.team === 'ally' && u.alive && !u.acted).length
+  const baseGoPreview = previewArenaAction(arena, { kind: 'end_turn' })
+  let baseGoEnemyKos = 0
+  let baseGoEnemyDmg = 0
+  let baseGoAllyKos = 0
+  let baseGoAllyDmg = 0
+  if (baseGoPreview.valid) {
+    for (const d of baseGoPreview.unitDeltas) {
+      const lost = Math.max(0, d.hpBefore - d.hpAfter)
+      if (d.team === 'enemy') {
+        if (d.aliveBefore && !d.aliveAfter) baseGoEnemyKos += 1
+        baseGoEnemyDmg += lost
+      } else {
+        if (d.aliveBefore && !d.aliveAfter) baseGoAllyKos += 1
+        baseGoAllyDmg += lost
+      }
+    }
+  }
 
   for (const legal of legalActions) {
     const act = legal.action
@@ -619,6 +637,37 @@ function scoreAndRankOptions(
       score += pulseTrapsGained * 160
       score -= allyKos * 900
       score -= allyDmg * 110
+
+      if (act.kind === 'skill') {
+        const afterGo = previewArenaAction(preview.afterState, { kind: 'end_turn' })
+        if (afterGo.valid) {
+          let afterGoEnemyKos = 0
+          let afterGoEnemyDmg = 0
+          let afterGoAllyKos = 0
+          let afterGoAllyDmg = 0
+          for (const d of afterGo.unitDeltas) {
+            const lost = Math.max(0, d.hpBefore - d.hpAfter)
+            if (d.team === 'enemy') {
+              if (d.aliveBefore && !d.aliveAfter) afterGoEnemyKos += 1
+              afterGoEnemyDmg += lost
+            } else {
+              if (d.aliveBefore && !d.aliveAfter) afterGoAllyKos += 1
+              afterGoAllyDmg += lost
+            }
+          }
+          const gainedEnemyKos = afterGoEnemyKos - baseGoEnemyKos
+          const gainedEnemyDmg = afterGoEnemyDmg - baseGoEnemyDmg
+          const preventedAllyKos = baseGoAllyKos - afterGoAllyKos
+          const preventedAllyDmg = baseGoAllyDmg - afterGoAllyDmg
+          if (afterGo.afterState.phase === 'victory' && afterGoAllyKos === 0) {
+            score += 900
+          }
+          score += gainedEnemyKos * 300
+          score += gainedEnemyDmg * 26
+          score += preventedAllyKos * 240
+          score += preventedAllyDmg * 32
+        }
+      }
 
       if (act.kind === 'move') {
         // Honest 1-step tie-breaker for closing distance to nearest enemy (no 2-ply lookahead)

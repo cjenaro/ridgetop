@@ -1,8 +1,5 @@
 import {
-  ARENA_KINETIC_LEG_RANGE,
-  ARENA_USABLE_CARD_BY_ID,
-  CARDINAL_DIRS,
-  oppositeFacing
+  ARENA_USABLE_CARD_BY_ID
 } from './arena-content.ts'
 import type {
   ArenaAction,
@@ -11,7 +8,6 @@ import type {
   ArenaState
 } from './arena-content.ts'
 import { resolveEnemyTurn, checkBattleOutcome } from './arena-ai.ts'
-import { traceBeamPath } from './arena-beam.ts'
 import {
   applyImpulseInternal,
   dealUnitDamage,
@@ -31,14 +27,11 @@ import {
   getArenaShardAt,
   getArenaUnit,
   getArenaUnitAt,
-  getCell,
   getUnitPerkId,
-  getUnitRelicId,
   hasAliveAllyRelic,
-  isInBounds,
   syncUnitTransform
 } from './arena-state.ts'
-import { facingVector, vectorToFacing } from './types.ts'
+import { vectorToFacing } from './types.ts'
 import type { FacingDir } from './types.ts'
 
 function summarizeEvents(state: ArenaState, action: ArenaAction, events: readonly ArenaSimEvent[]): string {
@@ -52,12 +45,19 @@ function summarizeEvents(state: ArenaState, action: ArenaAction, events: readonl
   } else if (action.kind === 'skill') {
     const caster = getArenaUnit(state, action.unitId)
     const spec = caster ? getArenaHeroSkills(caster)?.[action.skillIndex] : undefined
-    parts.push(`${spec ? spec.name : `Skill ${action.skillIndex}`} at (${action.col},${action.row})`)
+    parts.push(
+      spec
+        ? `Queued ${spec.name} (Beat ${spec.beat}) @ (${action.col},${action.row})`
+        : `Queued Skill ${action.skillIndex} @ (${action.col},${action.row})`
+    )
+  } else if (action.kind === 'cancel_skill') {
+    const caster = getArenaUnit(state, action.unitId)
+    parts.push(caster ? `Cancelled ${caster.name}'s queued skill` : 'Cancelled queued skill')
   } else if (action.kind === 'card') {
     const spec = ARENA_USABLE_CARD_BY_ID[action.cardId]
     parts.push(`${spec ? spec.name : action.cardId} at (${action.col},${action.row})`)
   } else {
-    parts.push('End Turn')
+    parts.push('GO!')
   }
 
   if (detonations > 0) parts.push(`${detonations} Pulse blast`)
@@ -92,6 +92,10 @@ export function applyArenaActionCore(state: ArenaState, action: ArenaAction): Ar
     unit.row = action.row
     unit.facing = vectorToFacing(action.col - fromCol, action.row - fromRow, unit.facing)
     unit.moved = true
+    if (unit.queuedSkill) {
+      unit.queuedSkill = undefined
+      unit.acted = false
+    }
     state.selectedHeroId = unit.id
     syncUnitTransform(state, unit)
 
@@ -107,9 +111,21 @@ export function applyArenaActionCore(state: ArenaState, action: ArenaAction): Ar
     return { valid: true, events, summary: summarizeEvents(state, action, events) }
   }
 
+  if (action.kind === 'cancel_skill') {
+    const unit = getArenaUnit(state, action.unitId)
+    if (!unit || !unit.alive || unit.team !== 'ally' || !unit.queuedSkill) {
+      return { valid: false, events: [], summary: 'No queued skill to cancel' }
+    }
+    unit.queuedSkill = undefined
+    unit.acted = false
+    state.selectedHeroId = unit.id
+    events.push({ kind: 'skill_cancelled', unitId: unit.id })
+    return { valid: true, events, summary: summarizeEvents(state, action, events) }
+  }
+
   if (action.kind === 'skill') {
     const unit = getArenaUnit(state, action.unitId)
-    if (!unit || !unit.alive || unit.team !== 'ally' || unit.acted) {
+    if (!unit || !unit.alive || unit.team !== 'ally') {
       return { valid: false, events: [], summary: 'Unit cannot act' }
     }
     if (!state.allowedSkillIndices.includes(action.skillIndex)) {
@@ -126,313 +142,39 @@ export function applyArenaActionCore(state: ArenaState, action: ArenaAction): Ar
       return { valid: false, events: [], summary: 'Invalid skill target' }
     }
 
-    const actorPerkId = getUnitPerkId(state, unit)
-    const actorRelicId = getUnitRelicId(state, unit)
-    const actorBlastBonus = actorRelicId === 'chain_catalyst' ? 1 : 0
-
-    unit.facing = vectorToFacing(action.col - unit.col, action.row - unit.row, unit.facing)
+    const dir = vectorToFacing(action.col - unit.col, action.row - unit.row, unit.facing)
+    unit.facing = dir
     syncUnitTransform(state, unit)
     unit.acted = true
+    unit.queuedSkill = {
+      skillIndex: action.skillIndex,
+      skillId: skill.id,
+      beat: skill.beat,
+      targetCol: action.col,
+      targetRow: action.row,
+      dir
+    }
+    if (
+      skill.id === 'beacon_swap' &&
+      getUnitPerkId(state, unit) === 'swift_beacon' &&
+      unit.moved &&
+      !state.swiftBeaconUsedThisTurn
+    ) {
+      unit.moved = false
+      state.swiftBeaconUsedThisTurn = true
+    }
     state.selectedHeroId = unit.id
 
     events.push({
-      kind: 'skill',
+      kind: 'skill_queued',
       unitId: unit.id,
       skillId: skill.id,
+      beat: skill.beat,
       col: action.col,
-      row: action.row
+      row: action.row,
+      dir
     })
 
-    if (skill.id === 'shield_ram') {
-      const dir = vectorToFacing(action.col - unit.col, action.row - unit.row, unit.facing)
-      const ramSteps = actorPerkId === 'juggernaut_ram' ? 3 : 2
-      const targetUnit = getArenaUnitAt(state, action.col, action.row)
-      const targetShard = targetUnit ? undefined : getArenaShardAt(state, action.col, action.row)
-      if (targetUnit) {
-        dealUnitDamage(targetUnit, skill.damage, 'shield_ram', events)
-        if (targetUnit.alive) {
-          applyImpulseInternal(
-            state,
-            { kind: 'unit', id: targetUnit.id },
-            dir,
-            ramSteps,
-            events,
-            detonatedPulses,
-            actorBlastBonus
-          )
-        }
-      } else if (targetShard) {
-        applyImpulseInternal(
-          state,
-          { kind: 'shard', id: targetShard.id },
-          dir,
-          ramSteps,
-          events,
-          detonatedPulses,
-          actorBlastBonus
-        )
-      }
-      if (actorPerkId === 'juggernaut_ram') {
-        const [dc, dr] = facingVector(dir)
-        const nc = unit.col + dc
-        const nr = unit.row + dr
-        const nextCell = getCell(state, nc, nr)
-        if (
-          nextCell &&
-          nextCell.walkable &&
-          !getArenaUnitAt(state, nc, nr) &&
-          !getArenaShardAt(state, nc, nr)
-        ) {
-          const fromCol = unit.col
-          const fromRow = unit.row
-          unit.col = nc
-          unit.row = nr
-          syncUnitTransform(state, unit)
-          events.push({
-            kind: 'move',
-            unitId: unit.id,
-            fromCol,
-            fromRow,
-            toCol: nc,
-            toRow: nr
-          })
-        }
-      }
-    } else if (skill.id === 'strike') {
-      const targetUnit = getArenaUnitAt(state, action.col, action.row)
-      const targetShard = targetUnit ? undefined : getArenaShardAt(state, action.col, action.row)
-      if (targetUnit) {
-        dealUnitDamage(targetUnit, skill.damage, 'strike', events)
-      } else if (targetShard) {
-        if (targetShard.kind === 'pulse') {
-          detonatePulseShard(state, targetShard.id, events, detonatedPulses, actorBlastBonus)
-        } else {
-          rotatePrismShard(targetShard, events)
-        }
-      }
-    } else if (skill.id === 'meteor') {
-      const phaseSafe = actorPerkId === 'phase_safe_meteor'
-      // Snapshot orthogonal neighbors before center detonation / pushes
-      const neighbors: Array<{
-        readonly dir: FacingDir
-        readonly unitId?: string
-        readonly shardId?: string
-      }> = []
-      for (const dir of CARDINAL_DIRS) {
-        const [dc, dr] = facingVector(dir)
-        const nc = action.col + dc
-        const nr = action.row + dr
-        if (!isInBounds(state, nc, nr)) continue
-        const occUnit = getArenaUnitAt(state, nc, nr)
-        if (occUnit) {
-          neighbors.push({ dir, unitId: occUnit.id })
-        } else {
-          const occShard = getArenaShardAt(state, nc, nr)
-          if (occShard) {
-            neighbors.push({ dir, shardId: occShard.id })
-          }
-        }
-      }
-
-      // Center hit
-      const centerUnit = getArenaUnitAt(state, action.col, action.row)
-      const centerShard = centerUnit ? undefined : getArenaShardAt(state, action.col, action.row)
-      if (centerUnit) {
-        if (!(phaseSafe && centerUnit.team === 'ally')) {
-          dealUnitDamage(centerUnit, skill.damage, 'meteor', events)
-        }
-      } else if (centerShard) {
-        if (centerShard.kind === 'pulse') {
-          detonatePulseShard(state, centerShard.id, events, detonatedPulses, actorBlastBonus)
-        } else {
-          rotatePrismShard(centerShard, events)
-        }
-      }
-
-      // Radial Push 1 outward on all 4 orthogonal adjacent tiles
-      for (const n of neighbors) {
-        if (n.unitId) {
-          const u = getArenaUnit(state, n.unitId)
-          if (u && u.alive) {
-            const pushSteps = phaseSafe && u.team === 'ally' ? 2 : 1
-            applyImpulseInternal(
-              state,
-              { kind: 'unit', id: u.id },
-              n.dir,
-              pushSteps,
-              events,
-              detonatedPulses,
-              actorBlastBonus
-            )
-          }
-        } else if (n.shardId) {
-          const s = state.shards.find((item) => item.id === n.shardId)
-          if (s) {
-            applyImpulseInternal(
-              state,
-              { kind: 'shard', id: s.id },
-              n.dir,
-              1,
-              events,
-              detonatedPulses,
-              actorBlastBonus
-            )
-          }
-        }
-      }
-    } else if (skill.id === 'gravity_well') {
-      const neighbors: Array<{
-        readonly pullDir: FacingDir
-        readonly unitId?: string
-        readonly shardId?: string
-      }> = []
-      for (const dir of CARDINAL_DIRS) {
-        const [dc, dr] = facingVector(dir)
-        const nc = action.col + dc
-        const nr = action.row + dr
-        if (!isInBounds(state, nc, nr)) continue
-        const occUnit = getArenaUnitAt(state, nc, nr)
-        if (occUnit) {
-          neighbors.push({ pullDir: oppositeFacing(dir), unitId: occUnit.id })
-        } else {
-          const occShard = getArenaShardAt(state, nc, nr)
-          if (occShard) {
-            neighbors.push({ pullDir: oppositeFacing(dir), shardId: occShard.id })
-          }
-        }
-      }
-
-      for (const n of neighbors) {
-        if (n.unitId) {
-          const u = getArenaUnit(state, n.unitId)
-          if (u && u.alive) {
-            applyImpulseInternal(
-              state,
-              { kind: 'unit', id: u.id },
-              n.pullDir,
-              1,
-              events,
-              detonatedPulses,
-              actorBlastBonus
-            )
-          }
-        } else if (n.shardId) {
-          const s = state.shards.find((item) => item.id === n.shardId)
-          if (s) {
-            applyImpulseInternal(
-              state,
-              { kind: 'shard', id: s.id },
-              n.pullDir,
-              1,
-              events,
-              detonatedPulses,
-              actorBlastBonus
-            )
-          }
-        }
-      }
-
-      if (actorPerkId === 'shattercore_well') {
-        for (const n of neighbors) {
-          if (!n.shardId) continue
-          const s = state.shards.find((item) => item.id === n.shardId && item.kind === 'pulse')
-          if (s) {
-            detonatePulseShard(state, s.id, events, detonatedPulses, actorBlastBonus)
-          }
-        }
-      }
-    } else if (skill.id === 'kinetic_shot') {
-      const dir = vectorToFacing(action.col - unit.col, action.row - unit.row, unit.facing)
-      const lensActive = actorRelicId === 'prism_lens'
-      const beamRange = ARENA_KINETIC_LEG_RANGE + (lensActive ? 1 : 0)
-      const trace = traceBeamPath(state, unit.col, unit.row, dir, beamRange)
-      events.push({
-        kind: 'beam',
-        sourceId: unit.id,
-        cells: trace.cells,
-        bends: trace.bends,
-        finalDir: trace.finalDir
-      })
-      if (trace.hitUnitId) {
-        const hitUnit = getArenaUnit(state, trace.hitUnitId)
-        if (hitUnit && hitUnit.alive) {
-          dealUnitDamage(hitUnit, skill.damage, 'kinetic_shot', events)
-          if (hitUnit.alive) {
-            const pushSteps =
-              1 + (actorPerkId === 'prism_ricochet' && trace.bends.length > 0 ? 1 : 0)
-            applyImpulseInternal(
-              state,
-              { kind: 'unit', id: hitUnit.id },
-              trace.finalDir,
-              pushSteps,
-              events,
-              detonatedPulses,
-              actorBlastBonus
-            )
-          }
-        }
-      } else if (trace.hitShardId) {
-        const hitShard = state.shards.find((s) => s.id === trace.hitShardId)
-        if (hitShard && hitShard.kind === 'pulse') {
-          detonatePulseShard(state, hitShard.id, events, detonatedPulses, actorBlastBonus)
-        }
-      }
-      if (lensActive && trace.bends.length > 0) {
-        const rotated = new Set<string>()
-        for (const bend of trace.bends) {
-          const prism = state.shards.find(
-            (s) => s.kind === 'prism' && s.col === bend.col && s.row === bend.row
-          )
-          if (prism && !rotated.has(prism.id)) {
-            rotated.add(prism.id)
-            rotatePrismShard(prism, events)
-          }
-        }
-      }
-    } else if (skill.id === 'beacon_swap') {
-      const targetUnit = getArenaUnitAt(state, action.col, action.row)
-      const targetShard = targetUnit ? undefined : getArenaShardAt(state, action.col, action.row)
-      const fromCol = unit.col
-      const fromRow = unit.row
-      if (targetUnit && targetUnit.team === 'ally' && targetUnit.id !== unit.id) {
-        unit.col = targetUnit.col
-        unit.row = targetUnit.row
-        targetUnit.col = fromCol
-        targetUnit.row = fromRow
-        syncUnitTransform(state, unit)
-        syncUnitTransform(state, targetUnit)
-        events.push({
-          kind: 'swap',
-          unitId: unit.id,
-          targetKind: 'unit',
-          targetId: targetUnit.id,
-          fromCol,
-          fromRow,
-          toCol: unit.col,
-          toRow: unit.row
-        })
-        if (actorPerkId === 'swift_beacon') unit.moved = false
-      } else if (targetShard) {
-        unit.col = targetShard.col
-        unit.row = targetShard.row
-        targetShard.col = fromCol
-        targetShard.row = fromRow
-        syncUnitTransform(state, unit)
-        events.push({
-          kind: 'swap',
-          unitId: unit.id,
-          targetKind: 'shard',
-          targetId: targetShard.id,
-          fromCol,
-          fromRow,
-          toCol: unit.col,
-          toRow: unit.row
-        })
-        if (actorPerkId === 'swift_beacon') unit.moved = false
-      }
-    }
-
-    checkBattleOutcome(state, events)
     return { valid: true, events, summary: summarizeEvents(state, action, events) }
   }
 
@@ -536,7 +278,8 @@ export function applyArenaActionCore(state: ArenaState, action: ArenaAction): Ar
       const dir: FacingDir = action.dir ?? (occUnit ? occUnit.facing : 'e')
       const windCharm = hasAliveAllyRelic(state, 'wind_charm')
       const firstGale = windCharm && !state.windCharmFirstGaleUsed
-      const shiftSteps = firstGale ? 3 : 2
+      const isEnemy = occUnit?.team === 'enemy'
+      const shiftSteps = isEnemy ? (firstGale ? 2 : 1) : (firstGale ? 3 : 2)
       if (firstGale) state.windCharmFirstGaleUsed = true
       if (occUnit) {
         applyImpulseInternal(

@@ -1083,7 +1083,8 @@ export function applyArenaLoadout(
       relicsByHero: { ...state.relicsByHero },
       stageId: state.stageId,
       pocketPrismFreeUsed: state.pocketPrismFreeUsed,
-      windCharmFirstGaleUsed: state.windCharmFirstGaleUsed
+      windCharmFirstGaleUsed: state.windCharmFirstGaleUsed,
+      swiftBeaconUsedThisTurn: state.swiftBeaconUsedThisTurn
     }
   }
 

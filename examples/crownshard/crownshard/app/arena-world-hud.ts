@@ -1,16 +1,18 @@
 import type { HudPainter } from 'ridgetop'
 import { ARENA_CAMPAIGN_STAGE_BY_ID } from '../arena-campaign.ts'
-import { getArenaUnit, getProjectedTelegraphs } from '../arena-sim.ts'
+import { ARENA_KINETIC_LEG_RANGE, getArenaUnit, getProjectedTelegraphs, getResolvedTurnOrder, traceBeamPath } from '../arena-sim.ts'
+import { getUnitRelicId } from '../arena-state.ts'
 import type {
   ArenaActionPreview,
   ArenaProjectedTelegraph,
   ArenaShard,
   ArenaShardDelta,
   ArenaState,
+  ArenaTimelineEntry,
   ArenaUnit,
   ArenaUnitDelta
 } from '../arena-sim.ts'
-import { gridToWorld } from '../types.ts'
+import { facingVector, gridToWorld } from '../types.ts'
 import type { FacingDir, GridCoord, TileTerrain } from '../types.ts'
 import { COLOR, FONT_DISPLAY } from '../ui-art.ts'
 
@@ -19,7 +21,11 @@ export interface ArenaWorldHudProjector {
 }
 
 import type { ArenaEnemyPlayback, ArenaFloatingCallout } from './arena-controller.ts'
-import { getArenaPlaybackUnitPos } from './arena-controller.ts'
+import {
+  getArenaPlaybackShards,
+  getArenaPlaybackUnitPos,
+  getArenaPlaybackUnits
+} from './arena-controller.ts'
 
 export interface ArenaWorldHudOptions {
   readonly hoveredCell: GridCoord | null
@@ -419,14 +425,70 @@ function drawPreviewSlideArrows(
   }
 }
 
+function drawBeatBadgeCapsule(
+  ctx: CanvasRenderingContext2D,
+  rightX: number,
+  cy: number,
+  label: string,
+  fill: string,
+  stroke: string,
+  textColor: string,
+  compact: boolean
+): void {
+  const fontSize = compact ? 8.5 : 10
+  const ph = compact ? 15 : 19
+  ctx.save()
+  ctx.font = `900 ${fontSize}px ${FONT_DISPLAY}`
+  const textW = ctx.measureText(label).width
+  const pw = Math.max(compact ? 24 : 30, Math.ceil(textW + (compact ? 7 : 9)))
+  const x = Math.round(rightX - pw)
+  const y = Math.round(cy - ph / 2)
+  const rad = Math.round(ph / 2)
+
+  ctx.beginPath()
+  if (typeof ctx.roundRect === 'function') ctx.roundRect(x - 1, y - 1, pw + 2, ph + 2, rad + 1)
+  else ctx.rect(x - 1, y - 1, pw + 2, ph + 2)
+  ctx.fillStyle = COLOR.outline
+  ctx.fill()
+
+  ctx.beginPath()
+  if (typeof ctx.roundRect === 'function') ctx.roundRect(x, y, pw, ph, rad)
+  else ctx.rect(x, y, pw, ph)
+  ctx.fillStyle = fill
+  ctx.fill()
+  ctx.lineWidth = compact ? 1.3 : 1.5
+  ctx.strokeStyle = stroke
+  ctx.stroke()
+
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.fillStyle = textColor
+  ctx.fillText(label, x + pw / 2, cy + 0.5)
+  ctx.restore()
+}
+
 function drawBeatBadge(
   ctx: CanvasRenderingContext2D,
   cx: number,
   cy: number,
   beat: 1 | 2 | 3,
-  compact: boolean
+  compact: boolean,
+  subOrder?: number
 ): void {
   const r = compact ? 7.5 : 9.5
+  if (subOrder !== undefined) {
+    drawBeatBadgeCapsule(
+      ctx,
+      cx + r,
+      cy,
+      `${BEAT_GLYPH[beat]}·${subOrder}`,
+      '#a8142d',
+      COLOR.accent,
+      COLOR.accentHi,
+      compact
+    )
+    return
+  }
   ctx.save()
   // Outer dark outline
   ctx.beginPath()
@@ -449,6 +511,196 @@ function drawBeatBadge(
   ctx.fillStyle = COLOR.accentHi
   ctx.fillText(BEAT_GLYPH[beat], cx, cy + 0.5)
   ctx.restore()
+}
+
+function drawAllyBeatBadge(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  beat: 1 | 2 | 3,
+  compact: boolean,
+  subOrder?: number
+): void {
+  const r = compact ? 7.2 : 9.0
+  if (subOrder !== undefined) {
+    drawBeatBadgeCapsule(
+      ctx,
+      cx + r,
+      cy,
+      `${BEAT_GLYPH[beat]}·${subOrder}`,
+      '#0e4b6e',
+      '#6be8ff',
+      '#e8fcff',
+      compact
+    )
+    return
+  }
+  ctx.save()
+  ctx.beginPath()
+  ctx.arc(cx, cy, r + 1.2, 0, Math.PI * 2)
+  ctx.fillStyle = COLOR.outline
+  ctx.fill()
+
+  ctx.beginPath()
+  ctx.arc(cx, cy, r, 0, Math.PI * 2)
+  ctx.fillStyle = '#0e4b6e'
+  ctx.fill()
+  ctx.lineWidth = compact ? 1.4 : 1.6
+  ctx.strokeStyle = '#6be8ff'
+  ctx.stroke()
+
+  ctx.font = `900 ${compact ? 9.5 : 11}px ${FONT_DISPLAY}`
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.fillStyle = '#e8fcff'
+  ctx.fillText(BEAT_GLYPH[beat], cx, cy + 0.5)
+  ctx.restore()
+}
+
+function drawLocalRadialPhysicsTicks(
+  refState: ArenaState,
+  targetCol: number,
+  targetRow: number,
+  mode: 'push' | 'pull',
+  projector: ArenaWorldHudProjector,
+  width: number,
+  height: number,
+  ctx: CanvasRenderingContext2D,
+  ghost: boolean
+): void {
+  const centerPt = projectCell(refState, projector, targetCol, targetRow, 0.30, width, height)
+  if (!centerPt) return
+  const tickColor = mode === 'push' ? '#ffb347' : '#c485ff'
+  const offsets: readonly (readonly [number, number])[] = [
+    [0, -1],
+    [1, 0],
+    [0, 1],
+    [-1, 0]
+  ]
+  ctx.save()
+  ctx.globalAlpha = ghost ? 0.36 : 0.88
+  ctx.lineCap = 'round'
+  for (const [dc, dr] of offsets) {
+    const nc = targetCol + dc
+    const nr = targetRow + dr
+    if (nc < 0 || nc >= refState.cols || nr < 0 || nr >= refState.rows) continue
+    const adjPt = projectCell(refState, projector, nc, nr, 0.30, width, height)
+    if (!adjPt) continue
+    const dx = adjPt.x - centerPt.x
+    const dy = adjPt.y - centerPt.y
+    if (Math.hypot(dx, dy) < 6) continue
+
+    const tStart = mode === 'push' ? 0.42 : 0.92
+    const tEnd = mode === 'push' ? 0.92 : 0.42
+    const x0 = centerPt.x + dx * tStart
+    const y0 = centerPt.y + dy * tStart
+    const x1 = centerPt.x + dx * tEnd
+    const y1 = centerPt.y + dy * tEnd
+
+    ctx.beginPath()
+    ctx.moveTo(x0, y0)
+    ctx.lineTo(x1, y1)
+    ctx.strokeStyle = COLOR.outline
+    ctx.lineWidth = 3.4
+    ctx.stroke()
+    ctx.strokeStyle = tickColor
+    ctx.lineWidth = 1.8
+    ctx.stroke()
+
+    drawArrowhead(ctx, x1, y1, Math.atan2(y1 - y0, x1 - x0), 5.5, tickColor, COLOR.outline)
+  }
+  ctx.restore()
+}
+
+function drawQueuedHeroIntents(
+  refState: ArenaState,
+  projector: ArenaWorldHudProjector,
+  width: number,
+  height: number,
+  ctx: CanvasRenderingContext2D,
+  ghost: boolean
+): void {
+  for (const unit of refState.units) {
+    if (unit.team !== 'ally' || !unit.alive || !unit.queuedSkill) continue
+    const q = unit.queuedSkill
+    const startPt = projector.project(unit.x, unit.y + 0.44, unit.z, width, height)
+    if (!startPt) continue
+
+    const points: ScreenPt[] = [startPt]
+    const bendPts: ScreenPt[] = []
+    if (q.skillId === 'kinetic_shot') {
+      const beamRange = ARENA_KINETIC_LEG_RANGE + (getUnitRelicId(refState, unit) === 'prism_lens' ? 1 : 0)
+      const trace = traceBeamPath(refState, unit.col, unit.row, q.dir, beamRange)
+      for (const bend of trace.bends) {
+        const bp = projectCell(refState, projector, bend.col, bend.row, 0.44, width, height)
+        if (bp) {
+          points.push(bp)
+          bendPts.push(bp)
+        }
+      }
+      const endCell = trace.cells[trace.cells.length - 1]
+      if (endCell) {
+        const endPt = projectCell(refState, projector, endCell.col, endCell.row, 0.36, width, height)
+        if (endPt) points.push(endPt)
+      }
+    } else if (q.skillId === 'shield_ram' || q.skillId === 'strike') {
+      const [dc, dr] = facingVector(q.dir)
+      const aimCol = unit.col + dc
+      const aimRow = unit.row + dr
+      const endPt = projectCell(refState, projector, aimCol, aimRow, 0.36, width, height)
+      if (endPt) points.push(endPt)
+    } else {
+      const endPt = projectCell(refState, projector, q.targetCol, q.targetRow, 0.36, width, height)
+      if (endPt) points.push(endPt)
+    }
+    if (points.length < 2) continue
+
+    ctx.save()
+    ctx.globalAlpha = ghost ? 0.42 : 0.92
+    ctx.lineCap = 'round'
+    ctx.lineJoin = 'round'
+    ctx.setLineDash([6, 4])
+
+    ctx.beginPath()
+    ctx.moveTo(points[0].x, points[0].y)
+    for (let i = 1; i < points.length; i++) ctx.lineTo(points[i].x, points[i].y)
+    ctx.lineWidth = 4.2
+    ctx.strokeStyle = '#091524cc'
+    ctx.stroke()
+
+    ctx.lineWidth = 2.2
+    ctx.strokeStyle = '#6be8ff'
+    ctx.stroke()
+    ctx.setLineDash([])
+
+    for (const bp of bendPts) {
+      drawBendDiamond(ctx, bp.x, bp.y, 4.5, '#6be8ff')
+    }
+
+    const prev = points[points.length - 2]
+    const tip = points[points.length - 1]
+    const angle = Math.atan2(tip.y - prev.y, tip.x - prev.x)
+    drawArrowhead(ctx, tip.x, tip.y, angle, 7.5, '#6be8ff', COLOR.outline)
+
+    if (q.skillId === 'meteor' || q.skillId === 'gravity_well') {
+      drawLocalRadialPhysicsTicks(
+        refState,
+        q.targetCol,
+        q.targetRow,
+        q.skillId === 'meteor' ? 'push' : 'pull',
+        projector,
+        width,
+        height,
+        ctx,
+        ghost
+      )
+    }
+
+    if (!ghost) {
+      drawAllyBeatBadge(ctx, tip.x, tip.y - 12, q.beat, true)
+    }
+    ctx.restore()
+  }
 }
 
 function getShortUnitName(unit: ArenaUnit): string {
@@ -511,7 +763,8 @@ function measureUnitPlateRect(
   ctx: CanvasRenderingContext2D,
   compact: boolean,
   offsetX: number,
-  liftY: number
+  liftY: number,
+  orderEntry?: ArenaTimelineEntry
 ): PlateRect {
   const maxHp = Math.max(1, unit.maxHp)
   const pipW = compact ? (maxHp > 6 ? 4 : 4.5) : (maxHp > 7 ? 6 : 8)
@@ -533,9 +786,10 @@ function measureUnitPlateRect(
   const nameW = ctx.measureText(shortName).width
   ctx.restore()
   const actedExtraRight = unit.team === 'ally' && unit.acted ? (compact ? 11 : 13) : 0
-  const badgeLeft = unit.team === 'enemy' && unit.beat !== undefined
-    ? frameX - (compact ? 16 : 20)
-    : frameX
+  const hasBadge = (unit.team === 'enemy' && unit.beat !== undefined) || (unit.team === 'ally' && Boolean(unit.queuedSkill))
+  const hasSubOrder = Boolean(orderEntry && orderEntry.beatCount > 1)
+  const badgeExtra = hasBadge ? (hasSubOrder ? (compact ? 26 : 33) : (compact ? 16 : 20)) : 0
+  const badgeLeft = frameX - badgeExtra
   const left = Math.min(badgeLeft, plateX - nameW / 2) - 1
   const right = Math.max(frameX + frameW, plateX + nameW / 2 + actedExtraRight) + 1
   const top = nameY - fontSize * 0.65 - 1
@@ -552,7 +806,8 @@ function drawUnitPlate(
   unitDelta: ArenaUnitDelta | undefined,
   compact: boolean,
   offsetX: number,
-  liftY: number
+  liftY: number,
+  orderEntry?: ArenaTimelineEntry
 ): number {
   const maxHp = Math.max(1, unit.maxHp)
   const pipW = compact ? (maxHp > 6 ? 4 : 4.5) : (maxHp > 7 ? 6 : 8)
@@ -670,9 +925,12 @@ function drawUnitPlate(
     drawActedCheckBadge(ctx, plateX + nameW / 2 + (compact ? 6.5 : 8), nameY, compact)
   }
 
-  // Numbered Beat badge (①, ②, ③) in crimson/gold next to each enemy
+  // Numbered Beat badge (①, ②, ③) with same-Beat tiebreak sub-order (①·1, ①·2) when shared
+  const subOrder = orderEntry && orderEntry.beatCount > 1 ? orderEntry.orderInBeat : undefined
   if (unit.team === 'enemy' && unit.beat !== undefined) {
-    drawBeatBadge(ctx, frameX - (compact ? 9 : 11), frameY + frameH / 2, unit.beat, compact)
+    drawBeatBadge(ctx, frameX - (compact ? 9 : 11), frameY + frameH / 2, unit.beat, compact, subOrder)
+  } else if (unit.team === 'ally' && unit.queuedSkill) {
+    drawAllyBeatBadge(ctx, frameX - (compact ? 9 : 11), frameY + frameH / 2, unit.queuedSkill.beat, compact, subOrder)
   }
 
   // Return top Y edge of the plate so preview callouts stack cleanly above it
@@ -891,16 +1149,18 @@ export function paintArenaWorldHud(
   const enemyPlayback = opts.enemyPlayback ?? null
   const preview = !enemyPlayback && opts.preview && opts.preview.valid ? opts.preview : null
 
-  // 1. Projected 2D Telegraph Arrow Lines (suppressed during enemy-turn playback)
+  // 1. Projected 2D Telegraph Arrow Lines & Queued Hero Skill Intents (suppressed during playback)
   if (!enemyPlayback) {
     const liveTelegraphs = getProjectedTelegraphs(arena)
     if (preview) {
       drawTelegraphLines(arena, liveTelegraphs, projector, width, height, ctx, true, false)
       drawTelegraphLines(preview.afterState, preview.projectedTelegraphs, projector, width, height, ctx, false, true)
+      drawQueuedHeroIntents(preview.afterState, projector, width, height, ctx, false)
       drawHeroPreviewBeams(arena, preview, projector, width, height, ctx)
       drawPreviewSlideArrows(arena, preview, projector, width, height, ctx)
     } else {
       drawTelegraphLines(arena, liveTelegraphs, projector, width, height, ctx, false, false)
+      drawQueuedHeroIntents(arena, projector, width, height, ctx, false)
     }
   }
 
@@ -917,7 +1177,8 @@ export function paintArenaWorldHud(
   const shardPillFont = compact ? 8.5 : 9
   const shardPillH = compact ? 14 : 16
   const shardCalloutStep = compact ? 15 : 18
-  for (const shard of arena.shards) {
+  const visibleShards = enemyPlayback ? getArenaPlaybackShards(enemyPlayback, arena.shards) : arena.shards
+  for (const shard of visibleShards) {
     const hovered = Boolean(opts.hoveredCell && opts.hoveredCell.col === shard.col && opts.hoveredCell.row === shard.row)
     const involved = Boolean(preview && isShardInvolvedInPreview(shard, preview))
     if (!hovered && !involved) continue
@@ -993,6 +1254,13 @@ export function paintArenaWorldHud(
   }
 
   // 3. Crisp Segmented HP Pips + Short Names + Numbered Beat Badges + Preview Delta Callouts
+  const orderMap = new Map<string, ArenaTimelineEntry>()
+  if (!enemyPlayback) {
+    const orderSource = preview ? preview.afterState : arena
+    for (const entry of getResolvedTurnOrder(orderSource)) {
+      orderMap.set(entry.unitId, entry)
+    }
+  }
   const unitWorldYOffset = compact ? 1.58 : 1.92
   const calloutOffset = compact ? 3 : 4
   const calloutStep = compact ? 15 : 19
@@ -1014,7 +1282,8 @@ export function paintArenaWorldHud(
   ]
   const occupied: PlateRect[] = []
   const placements: { readonly unit: ArenaUnit; readonly pt: ScreenPt; readonly offsetX: number; readonly liftY: number }[] = []
-  for (const unit of arena.units) {
+  const visibleUnits = enemyPlayback ? getArenaPlaybackUnits(enemyPlayback, arena.units) : arena.units
+  for (const unit of visibleUnits) {
     if (!unit.alive) continue
     const [ux, uy, uz] = enemyPlayback
       ? getArenaPlaybackUnitPos(enemyPlayback, unit.id, [unit.x, unit.y, unit.z])
@@ -1023,10 +1292,11 @@ export function paintArenaWorldHud(
     if (!pt) continue
     let bestOffsetX = 0
     let bestLiftY = 0
-    let bestBounds = measureUnitPlateRect(unit, pt, ctx, compact, 0, 0)
+    const orderEntry = orderMap.get(unit.id)
+    let bestBounds = measureUnitPlateRect(unit, pt, ctx, compact, 0, 0, orderEntry)
     let bestOverlap = Number.POSITIVE_INFINITY
     for (const [cx, cy] of candidates) {
-      const bounds = measureUnitPlateRect(unit, pt, ctx, compact, cx, cy)
+      const bounds = measureUnitPlateRect(unit, pt, ctx, compact, cx, cy, orderEntry)
       let overlap = 0
       for (const placed of occupied) {
         if (rectsOverlap(placed, bounds)) {
@@ -1054,7 +1324,7 @@ export function paintArenaWorldHud(
     const { unit, pt, offsetX, liftY } = placement
     const isSelected = unit.id === opts.selectedHeroId
     const ud = unitDeltaMap.get(unit.id)
-    const calloutBaseY = drawUnitPlate(unit, pt, g, ctx, isSelected, ud, compact, offsetX, liftY)
+    const calloutBaseY = drawUnitPlate(unit, pt, g, ctx, isSelected, ud, compact, offsetX, liftY, orderMap.get(unit.id))
 
     if (preview && ud) {
       const tags = buildUnitPreviewCallouts(ud, preview)

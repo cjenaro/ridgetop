@@ -110,6 +110,7 @@ function formatActionBrief(action: ArenaAction): string {
   if (action.kind === 'end_turn') return 'end_turn'
   if (action.kind === 'move') return `move(${action.unitId}->${action.col},${action.row})`
   if (action.kind === 'skill') return `skill(${action.unitId}[${action.skillIndex}]@${action.col},${action.row})`
+  if (action.kind === 'cancel_skill') return `cancel_skill(${action.unitId})`
   return `card(${action.cardId}@${action.col},${action.row}${action.dir ? ':' + action.dir : ''})`
 }
 

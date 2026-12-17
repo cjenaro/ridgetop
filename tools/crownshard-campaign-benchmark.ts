@@ -34,7 +34,7 @@ import type {
 
 const MAX_AGENT_STEPS = 180
 const MAX_TURNS = 8
-const SOLVER_MAX_NODES = 520
+const SOLVER_MAX_NODES = 2400
 
 export interface AgentRunResult {
   readonly cleanWin: boolean

@@ -16,7 +16,7 @@ import {
   restartArena,
   undoArenaStep
 } from '../arena-sim.ts'
-import { cloneShard, cloneUnit, getArenaCardEffectiveCost } from '../arena-state.ts'
+import { cloneShard, cloneUnit, getArenaCardEffectiveCost, syncUnitTransform } from '../arena-state.ts'
 import { ARENA_CAMPAIGN_STAGES, ARENA_CAMPAIGN_STAGE_BY_ID } from '../arena-campaign.ts'
 import type {
   ArenaAction,
@@ -25,6 +25,7 @@ import type {
   ArenaPhase,
   ArenaShard,
   ArenaSimEvent,
+  ArenaSkillId,
   ArenaState,
   ArenaUnit,
   ArenaUsableCardId
@@ -57,18 +58,25 @@ export interface ArenaFloatingCallout {
 }
 
 export interface ArenaEnemyBeatVisual {
+  readonly team: 'ally' | 'enemy'
   readonly unitId: string
   readonly attackerName: string
   readonly beat: number
+  readonly skillId?: ArenaSkillId
   readonly telegraphKind: 'melee' | 'line' | 'aoe'
-  readonly cells: readonly GridCoord[]
-  readonly bends: readonly GridCoord[]
+  cells: readonly GridCoord[]
+  bends: readonly GridCoord[]
   readonly events: readonly ArenaSimEvent[]
+  unitsBefore?: readonly ArenaUnit[]
+  unitsAfter?: readonly ArenaUnit[]
+  shardsBefore?: readonly ArenaShard[]
+  shardsAfter?: readonly ArenaShard[]
 }
 
 export interface ArenaEnemyPlayback {
   readonly beats: readonly ArenaEnemyBeatVisual[]
   readonly unitStartPos: ReadonlyMap<string, readonly [number, number, number]>
+  readonly unitPostBeatPos?: ReadonlyMap<string, readonly [number, number, number]>
   readonly unitEndPos: ReadonlyMap<string, readonly [number, number, number]>
   readonly preBeatUnits?: readonly ArenaUnit[]
   readonly preBeatShards?: readonly ArenaShard[]
@@ -233,9 +241,6 @@ export function getArenaDisabledControlReason(
     return null
   }
   if (controlId === 'arena-skill-0' || controlId === 'arena-skill-1') {
-    if (selectedHero && selectedHero.acted) {
-      return `${selectedHero.name} already acted this turn`
-    }
     return null
   }
   if (controlId.startsWith('arena-card-')) {
@@ -513,14 +518,54 @@ function emitActionSound(
   host.onSound?.('tap')
 }
 
+export function getArenaPlaybackUnits(
+  playback: ArenaEnemyPlayback,
+  fallback: readonly ArenaUnit[]
+): readonly ArenaUnit[] {
+  if (playback.phase !== 'beat') return fallback
+  const activeBeat = playback.beats[playback.beatIndex]
+  if (!activeBeat) return fallback
+  const snap = playback.timer >= BEAT_IMPACT_TIME ? activeBeat.unitsAfter : activeBeat.unitsBefore
+  return snap ?? fallback
+}
+
+export function getArenaPlaybackShards(
+  playback: ArenaEnemyPlayback,
+  fallback: readonly ArenaShard[]
+): readonly ArenaShard[] {
+  if (playback.phase !== 'beat') return fallback
+  const activeBeat = playback.beats[playback.beatIndex]
+  if (!activeBeat) return fallback
+  const snap = playback.timer >= BEAT_IMPACT_TIME ? activeBeat.shardsAfter : activeBeat.shardsBefore
+  return snap ?? fallback
+}
+
 export function getArenaPlaybackUnitPos(
   playback: ArenaEnemyPlayback,
   unitId: string,
   fallback: readonly [number, number, number]
 ): readonly [number, number, number] {
-  const start = playback.unitStartPos.get(unitId)
+  if (playback.phase === 'beat') {
+    const activeBeat = playback.beats[playback.beatIndex]
+    const beforeU = activeBeat?.unitsBefore?.find((u) => u.id === unitId)
+    const afterU = activeBeat?.unitsAfter?.find((u) => u.id === unitId)
+    if (beforeU && afterU) {
+      if (playback.timer < BEAT_IMPACT_TIME) {
+        return [beforeU.x, beforeU.y, beforeU.z]
+      }
+      const span = Math.max(0.05, playback.beatDuration - BEAT_IMPACT_TIME)
+      const t = Math.min(1, Math.max(0, (playback.timer - BEAT_IMPACT_TIME) / span))
+      const ease = 1 - Math.pow(1 - t, 3)
+      return [
+        beforeU.x + (afterU.x - beforeU.x) * ease,
+        beforeU.y + (afterU.y - beforeU.y) * ease,
+        beforeU.z + (afterU.z - beforeU.z) * ease
+      ]
+    }
+    return playback.unitStartPos.get(unitId) ?? fallback
+  }
+  const start = playback.unitPostBeatPos?.get(unitId) ?? playback.unitStartPos.get(unitId)
   if (!start) return fallback
-  if (playback.phase === 'beat') return start
   const end = playback.unitEndPos.get(unitId) ?? fallback
   const t = Math.min(1, Math.max(0, playback.timer / Math.max(0.05, playback.moveDuration)))
   const ease = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2
@@ -825,19 +870,39 @@ export function armArenaSkill(
   if (showArenaLockedControlToast(ctrl, `arena-skill-${skillIndex}`, host)) return
   const hero = ensureValidSelectedHero(ctrl)
   if (!hero) return
-  if (hero.acted) {
-    setToast(ctrl, `${hero.name} already acted this turn`, 1.8, 'warning')
-    clearTouchLock(ctrl)
-    emitSound(host, { kind: 'card', pitch: 0.86 }, 'tap')
-    host.onChanged()
+  if (
+    hero.queuedSkill &&
+    hero.queuedSkill.skillIndex === skillIndex &&
+    ctrl.armed.kind === 'skill' &&
+    ctrl.armed.skillIndex === skillIndex
+  ) {
+    cancelArenaHeroQueuedSkill(ctrl, hero.id, host)
     return
   }
   ctrl.armed = { kind: 'skill', skillIndex }
   ctrl.inspectedCell = null
   ctrl.toolsOpen = false
   clearTouchLock(ctrl)
+  if (hero.queuedSkill && hero.queuedSkill.skillIndex === skillIndex) {
+    setToast(
+      ctrl,
+      host.isTouchPrimary
+        ? 'Pick a new tile to re-aim, or tap again to cancel'
+        : 'Pick a new tile to re-aim, or press X / click again to cancel',
+      2.0
+    )
+  }
   emitSound(host, { kind: 'card', pitch: 1.14 }, 'tap')
   host.onChanged()
+}
+
+export function cancelArenaHeroQueuedSkill(
+  ctrl: ArenaControllerState,
+  heroId: string,
+  host: ArenaControllerHost
+): boolean {
+  if (ctrl.arena.phase !== 'player' || ctrl.enemyPlayback !== null || ctrl.paused) return false
+  return commitArenaAction(ctrl, { kind: 'cancel_skill', unitId: heroId }, host)
 }
 
 export function armArenaCard(
@@ -1338,10 +1403,13 @@ function readArenaPhase(arena: ArenaState): ArenaPhase {
 }
 
 function formatEnemyBeatLog(beat: ArenaEnemyBeatVisual, arena: ArenaState): string {
+  const prefix = beat.team === 'ally' ? `Hero Beat ${beat.beat}` : `Enemy Beat ${beat.beat}`
   const dmgEvents = beat.events.filter((ev) => ev.kind === 'damage' && ev.amount > 0)
   const koEvents = beat.events.filter((ev) => ev.kind === 'ko' || ev.kind === 'chasm_ko')
-  if (dmgEvents.length === 0 && koEvents.length === 0) {
-    return `Enemy Beat ${beat.beat}: ${beat.attackerName} missed`
+  const slideEvents = beat.events.filter((ev) => ev.kind === 'slide')
+  const swapEvents = beat.events.filter((ev) => ev.kind === 'swap')
+  if (dmgEvents.length === 0 && koEvents.length === 0 && slideEvents.length === 0 && swapEvents.length === 0) {
+    return `${prefix}: ${beat.attackerName} ${beat.team === 'ally' ? 'whiffed' : 'missed'}`
   }
   const parts: string[] = []
   for (const ev of dmgEvents) {
@@ -1349,10 +1417,90 @@ function formatEnemyBeatLog(beat: ArenaEnemyBeatVisual, arena: ArenaState): stri
     const target = getArenaUnit(arena, ev.unitId)
     parts.push(`${target?.name ?? 'Unit'} -${ev.amount} HP`)
   }
+  if (slideEvents.length > 0) {
+    parts.push(`pushed ${slideEvents.length}`)
+  }
+  if (swapEvents.length > 0) {
+    parts.push('swapped')
+  }
   if (koEvents.length > 0) {
     parts.push('KO!')
   }
-  return `Enemy Beat ${beat.beat}: ${beat.attackerName} -> ${parts.join(', ')}`
+  return `${prefix}: ${beat.attackerName} -> ${parts.join(', ')}`
+}
+
+function applyBeatEventsToSnapshot(
+  arena: ArenaState,
+  units: ArenaUnit[],
+  shards: ArenaShard[],
+  beatEvents: readonly ArenaSimEvent[]
+): void {
+  for (const ev of beatEvents) {
+    if (ev.kind === 'move') {
+      const u = units.find((item) => item.id === ev.unitId)
+      if (u) {
+        u.col = ev.toCol
+        u.row = ev.toRow
+        syncUnitTransform(arena, u)
+      }
+    } else if (ev.kind === 'slide') {
+      if (ev.subjectKind === 'unit') {
+        const u = units.find((item) => item.id === ev.subjectId)
+        if (u) {
+          u.col = ev.toCol
+          u.row = ev.toRow
+          syncUnitTransform(arena, u)
+        }
+      } else {
+        const s = shards.find((item) => item.id === ev.subjectId)
+        if (s) {
+          s.col = ev.toCol
+          s.row = ev.toRow
+        }
+      }
+    } else if (ev.kind === 'swap') {
+      const u = units.find((item) => item.id === ev.unitId)
+      if (u) {
+        u.col = ev.toCol
+        u.row = ev.toRow
+        syncUnitTransform(arena, u)
+      }
+      if (ev.targetKind === 'unit') {
+        const other = units.find((item) => item.id === ev.targetId)
+        if (other) {
+          other.col = ev.fromCol
+          other.row = ev.fromRow
+          syncUnitTransform(arena, other)
+        }
+      } else {
+        const s = shards.find((item) => item.id === ev.targetId)
+        if (s) {
+          s.col = ev.fromCol
+          s.row = ev.fromRow
+        }
+      }
+    } else if (ev.kind === 'damage') {
+      const u = units.find((item) => item.id === ev.unitId)
+      if (u) u.hp = ev.hpAfter
+    } else if (ev.kind === 'ko' || ev.kind === 'chasm_ko') {
+      const u = units.find((item) => item.id === ev.unitId)
+      if (u) {
+        u.hp = 0
+        u.alive = false
+        if (ev.kind === 'chasm_ko') {
+          u.col = ev.col
+          u.row = ev.row
+          syncUnitTransform(arena, u)
+        }
+      }
+    } else if (ev.kind === 'prism_rotate') {
+      const s = shards.find((item) => item.id === ev.shardId)
+      if (s) s.facing = ev.facingAfter
+    } else if (ev.kind === 'pulse_detonate' || ev.kind === 'shard_destroyed') {
+      const idx = shards.findIndex((item) => item.id === ev.shardId)
+      if (idx >= 0) shards.splice(idx, 1)
+    }
+  }
 }
 
 function buildEnemyTurnPlayback(
@@ -1363,25 +1511,42 @@ function buildEnemyTurnPlayback(
   preBeatShards: readonly ArenaShard[]
 ): ArenaEnemyPlayback | null {
   const unitEndPos = new Map<string, readonly [number, number, number]>()
-  let hasEnemyMove = false
   for (const unit of arena.units) {
     unitEndPos.set(unit.id, [unit.x, unit.y, unit.z])
-    if (unit.team === 'enemy' && unit.alive) {
-      const start = unitStartPos.get(unit.id)
-      if (start && Math.hypot(unit.x - start[0], unit.z - start[2]) > 0.08) {
-        hasEnemyMove = true
-      }
-    }
   }
 
   const beats: ArenaEnemyBeatVisual[] = []
+  let currentBeat: ArenaEnemyBeatVisual | null = null
   let currentBeatEvents: ArenaSimEvent[] | null = null
   for (const ev of events) {
-    if (ev.kind === 'enemy_beat') {
+    if (ev.kind === 'hero_beat') {
+      const actor = getArenaUnit(arena, ev.unitId)
+      const beatEvents: ArenaSimEvent[] = [ev]
+      currentBeatEvents = beatEvents
+      const kind: 'melee' | 'line' | 'aoe' =
+        ev.skillId === 'kinetic_shot'
+          ? 'line'
+          : ev.skillId === 'meteor' || ev.skillId === 'gravity_well'
+            ? 'aoe'
+            : 'melee'
+      currentBeat = {
+        team: 'ally',
+        unitId: ev.unitId,
+        attackerName: actor?.name ?? 'Hero',
+        beat: ev.beat,
+        skillId: ev.skillId,
+        telegraphKind: kind,
+        cells: [{ col: ev.col, row: ev.row }],
+        bends: [],
+        events: beatEvents
+      }
+      beats.push(currentBeat)
+    } else if (ev.kind === 'enemy_beat') {
       const attacker = getArenaUnit(arena, ev.unitId)
       const beatEvents: ArenaSimEvent[] = [ev]
       currentBeatEvents = beatEvents
-      beats.push({
+      currentBeat = {
+        team: 'enemy',
         unitId: ev.unitId,
         attackerName: attacker?.name ?? 'Enemy',
         beat: ev.beat,
@@ -1389,11 +1554,41 @@ function buildEnemyTurnPlayback(
         cells: ev.cells,
         bends: ev.bends,
         events: beatEvents
-      })
+      }
+      beats.push(currentBeat)
     } else if (ev.kind === 'turn_start') {
+      currentBeat = null
       currentBeatEvents = null
     } else if (currentBeatEvents) {
       currentBeatEvents.push(ev)
+      if (ev.kind === 'beam' && currentBeat && currentBeat.team === 'ally') {
+        currentBeat.cells = ev.cells
+        currentBeat.bends = ev.bends
+      }
+    }
+  }
+
+  // Reconstruct per-beat unit/shard snapshots so pushes, swaps, HP loss, and KOs animate on their exact Beat
+  const rollingUnits = preBeatUnits.map(cloneUnit)
+  const rollingShards = preBeatShards.map(cloneShard)
+  for (const beat of beats) {
+    beat.unitsBefore = rollingUnits.map(cloneUnit)
+    beat.shardsBefore = rollingShards.map(cloneShard)
+    applyBeatEventsToSnapshot(arena, rollingUnits, rollingShards, beat.events)
+    beat.unitsAfter = rollingUnits.map(cloneUnit)
+    beat.shardsAfter = rollingShards.map(cloneShard)
+  }
+
+  const unitPostBeatPos = new Map<string, readonly [number, number, number]>()
+  let hasEnemyMove = false
+  for (const u of rollingUnits) {
+    unitPostBeatPos.set(u.id, [u.x, u.y, u.z])
+  }
+  for (const unit of arena.units) {
+    if (!unit.alive) continue
+    const post = unitPostBeatPos.get(unit.id) ?? unitStartPos.get(unit.id)
+    if (post && Math.hypot(unit.x - post[0], unit.z - post[2]) > 0.08) {
+      hasEnemyMove = true
     }
   }
 
@@ -1401,6 +1596,7 @@ function buildEnemyTurnPlayback(
   return {
     beats,
     unitStartPos,
+    unitPostBeatPos,
     unitEndPos,
     preBeatUnits,
     preBeatShards,
@@ -1569,6 +1765,12 @@ export function handleArenaKeyDown(
   if (key === 'Tab') {
     cycleArenaHero(ctrl, host)
     return true
+  }
+  if (lower === 'x' || key === 'Backspace') {
+    if (ctrl.selectedHeroId) {
+      return cancelArenaHeroQueuedSkill(ctrl, ctrl.selectedHeroId, host)
+    }
+    return false
   }
   if (lower === 'z') {
     return triggerArenaUndo(ctrl, host)

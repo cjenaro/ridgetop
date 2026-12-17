@@ -41,6 +41,8 @@ export type {
   ArenaPackCardSpec,
   ArenaUsableCardSpec,
   ArenaShard,
+  ArenaQueuedSkill,
+  ArenaTimelineEntry,
   ArenaTelegraph,
   ArenaTelegraphTrace,
   ArenaUnit,
@@ -68,6 +70,11 @@ export {
   getArenaShardAt,
   getArenaHeroSkills
 } from './arena-state.ts'
+export {
+  getFrontlineBand,
+  compareTimelineTiebreak,
+  getResolvedTurnOrder
+} from './arena-ai.ts'
 export {
   traceBeamPath,
   traceTelegraphPath,

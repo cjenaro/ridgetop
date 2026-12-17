@@ -128,7 +128,7 @@ export const ARENA_CAMPAIGN_STAGES: readonly ArenaCampaignStageSpec[] = [
         enemyId: 'orc_brute',
         name: 'Orc Brute',
         hp: 7,
-        beat: 1,
+        beat: 2,
         col: 4,
         row: 2,
         facing: 'w',
@@ -184,7 +184,7 @@ export const ARENA_CAMPAIGN_STAGES: readonly ArenaCampaignStageSpec[] = [
         enemyId: 'orc_brute',
         name: 'Orc Brute',
         hp: 7,
-        beat: 1,
+        beat: 2,
         col: 4,
         row: 2,
         facing: 'w',
@@ -198,7 +198,7 @@ export const ARENA_CAMPAIGN_STAGES: readonly ArenaCampaignStageSpec[] = [
         enemyId: 'bone_archer',
         name: 'Bone Archer',
         hp: 4,
-        beat: 2,
+        beat: 3,
         col: 4,
         row: 0,
         facing: 's',
@@ -219,8 +219,8 @@ export const ARENA_CAMPAIGN_STAGES: readonly ArenaCampaignStageSpec[] = [
     curveBand: 'teaching',
     mechanicIntroTitle: 'Meteor & Friendly Fire',
     mechanicIntroTip:
-      'Vesper’s Meteor scatters all four adjacent tiles — allies included. Shove the Brute into the Archer beam lane and let beat ① strike its own ally.',
-    diegeticNudge: { col: 4, row: 2, label: 'METEOR PUSHES ALL 4', accent: '#ffb347' },
+      'Vesper’s Meteor scatters all four adjacent tiles — allies included. Shove the Brute into the Archer beam lane and let beat ② strike its own ally.',
+    diegeticNudge: { col: 2, row: 2, label: 'METEOR PUSHES ALL 4', accent: '#ffb347' },
     unlockedHeroes: ['aldric', 'lyra', 'vesper'],
     allowedSkillIndices: [0],
     allowedCards: [],
@@ -256,7 +256,7 @@ export const ARENA_CAMPAIGN_STAGES: readonly ArenaCampaignStageSpec[] = [
         enemyId: 'orc_brute',
         name: 'Orc Brute',
         hp: 4,
-        beat: 2,
+        beat: 1,
         col: 2,
         row: 1,
         facing: 's',
@@ -270,7 +270,7 @@ export const ARENA_CAMPAIGN_STAGES: readonly ArenaCampaignStageSpec[] = [
         enemyId: 'bone_archer',
         name: 'Bone Archer',
         hp: 3,
-        beat: 1,
+        beat: 2,
         col: 0,
         row: 0,
         facing: 'e',
@@ -1047,6 +1047,7 @@ function cloneCampaignUnit(unit: ArenaUnit): ArenaUnit {
     alive: unit.alive,
     moved: unit.moved,
     acted: unit.acted,
+    queuedSkill: unit.queuedSkill ? { ...unit.queuedSkill } : undefined,
     beat: unit.beat,
     telegraphKind: unit.telegraphKind,
     telegraphDamage: unit.telegraphDamage,
@@ -1082,7 +1083,8 @@ function captureCampaignSnapshot(state: ArenaState): ArenaSnapshot {
     relicsByHero: { ...state.relicsByHero },
     stageId: state.stageId,
     pocketPrismFreeUsed: state.pocketPrismFreeUsed,
-    windCharmFirstGaleUsed: state.windCharmFirstGaleUsed
+    windCharmFirstGaleUsed: state.windCharmFirstGaleUsed,
+    swiftBeaconUsedThisTurn: state.swiftBeaconUsedThisTurn
   }
 }
 
@@ -1205,6 +1207,7 @@ export function createArenaStateForCampaignStage(stageIdOrIndex: string | number
     stageId: stage.stageId,
     pocketPrismFreeUsed: false,
     windCharmFirstGaleUsed: false,
+    swiftBeaconUsedThisTurn: false,
     restartBase: {
       cells: cells.map((row) => row.map((cell) => ({ ...cell }))),
       units: units.map(cloneCampaignUnit),

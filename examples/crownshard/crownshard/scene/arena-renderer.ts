@@ -120,7 +120,11 @@ import {
 } from './arena-vfx.ts'
 
 import type { ArenaEnemyPlayback } from '../app/arena-controller.ts'
-import { getArenaPlaybackUnitPos } from '../app/arena-controller.ts'
+import {
+  getArenaPlaybackShards,
+  getArenaPlaybackUnitPos,
+  getArenaPlaybackUnits
+} from '../app/arena-controller.ts'
 
 export interface ArenaRenderOptions {
   readonly hoveredCell: GridCoord | null
@@ -251,6 +255,7 @@ const C_DIR_ORIGIN_ARROW: Color = [1.0, 0.92, 0.48, 0.92]
 const C_ACTED_RING: Color = [0.48, 0.54, 0.66, 0.64]
 const C_ACTED_FACING: Color = [0.58, 0.64, 0.76, 0.70]
 const C_BLAST_WASH: Color = [1.0, 0.40, 0.16, 0.38]
+const C_FRONTLINE_BORDER: Color = [1.0, 0.86, 0.42, 0.36]
 
 // Pillar palette constants (matching art.ts for ~30% shorter Arena pillars, P1-13)
 const C_PILLAR_STONE_LIGHT = color('d2dbe8')
@@ -1397,6 +1402,27 @@ export function renderArena(
     }
   }
 
+  // Diegetic Frontline Band 0 floor border (North edge of Row 2 & South edge of Row 3 on 6-row boards)
+  if (arena.rows >= 4) {
+    const frontNorthRow = Math.floor((arena.rows - 1) / 2)
+    const frontSouthRow = Math.ceil((arena.rows - 1) / 2)
+    const stripW = TILE_SIZE * 0.96
+    const stripD = TILE_SIZE * 0.065
+    const edgeOffset = TILE_SIZE * 0.465
+    for (let col = 0; col < arena.cols; col++) {
+      const northCell = arena.cells[frontNorthRow]?.[col]
+      if (northCell && northCell.walkable && northCell.terrain !== 'void') {
+        const [wx, wy, wz] = gridToWorld(col, frontNorthRow, northCell.elevation, arena.cols, arena.rows)
+        ctx.pool.add(tileQuad, [wx, wy + 0.022, wz - edgeOffset], [stripW, 1, stripD], 0, C_FRONTLINE_BORDER, 0.94, 'alpha')
+      }
+      const southCell = arena.cells[frontSouthRow]?.[col]
+      if (southCell && southCell.walkable && southCell.terrain !== 'void') {
+        const [wx, wy, wz] = gridToWorld(col, frontSouthRow, southCell.elevation, arena.cols, arena.rows)
+        ctx.pool.add(tileQuad, [wx, wy + 0.022, wz + edgeOffset], [stripW, 1, stripD], 0, C_FRONTLINE_BORDER, 0.94, 'alpha')
+      }
+    }
+  }
+
   // 1. Live Enemy Telegraph Beams / Zones (or weapon-matched Enemy Beat visuals, P1-3)
   const enemyPlayback = opts.enemyPlayback ?? null
   const preview = !enemyPlayback && opts.preview && opts.preview.valid ? opts.preview : null
@@ -1404,21 +1430,27 @@ export function renderArena(
     if (enemyPlayback.phase === 'beat') {
       const activeBeat = enemyPlayback.beats[enemyPlayback.beatIndex]
       if (activeBeat) {
-        const origin = enemyPlayback.unitStartPos.get(activeBeat.unitId)
+        const beforeActor = activeBeat.unitsBefore?.find((u) => u.id === activeBeat.unitId)
+        const origin: readonly [number, number, number] | undefined = beforeActor
+          ? [beforeActor.x, beforeActor.y, beforeActor.z]
+          : enemyPlayback.unitStartPos.get(activeBeat.unitId)
         const beatKey = `${enemyPlayback.beatIndex}:${activeBeat.unitId}:${activeBeat.beat}`
         if (origin && st.lastEnemyBeatKey !== beatKey) {
           st.lastEnemyBeatKey = beatKey
           triggerEnemyBeatVisuals(ctx, arena, activeBeat, origin)
         }
+        const isAllyBeat = activeBeat.team === 'ally'
+        const beatMarkColor = isAllyBeat ? C_HERO_BEAM_PREVIEW : C_ATTACK_MARK
+        const beatTileColor = isAllyBeat ? C_HERO_BEAM_WASH : C_ATTACK_TILE
         const pulse = 0.72 + Math.sin(time * 24) * 0.22
         if (origin && activeBeat.telegraphKind === 'line' && activeBeat.cells.length > 0) {
-          renderBeamSegments(ctx, arena, origin, activeBeat.cells, activeBeat.bends, C_ATTACK_MARK, time, false)
+          renderBeamSegments(ctx, arena, origin, activeBeat.cells, activeBeat.bends, beatMarkColor, time, false)
         }
         for (const c of activeBeat.cells) {
           const pos = arenaTileWorldPos(arena, c.col, c.row)
           if (!pos) continue
-          ctx.pool.add(tileQuad, [pos[0], pos[1] + 0.056, pos[2]], [TILE_SIZE * 0.90, 1, TILE_SIZE * 0.90], 0, C_ATTACK_TILE, 0.98, 'alpha')
-          ctx.pool.add(flatRing, [pos[0], pos[1] + 0.068, pos[2]], [pulse, 1, pulse], time * 3.5, C_ATTACK_MARK, 1.0, 'additive')
+          ctx.pool.add(tileQuad, [pos[0], pos[1] + 0.056, pos[2]], [TILE_SIZE * 0.90, 1, TILE_SIZE * 0.90], 0, beatTileColor, 0.98, 'alpha')
+          ctx.pool.add(flatRing, [pos[0], pos[1] + 0.068, pos[2]], [pulse, 1, pulse], time * 3.5, beatMarkColor, 1.0, 'additive')
         }
       }
     } else {
@@ -1603,7 +1635,8 @@ export function renderArena(
   }
 
   // 6. 3D Crownshards (Prism + Pulse) with smooth 220ms rotation & 180ms slide tweens (P1-2)
-  for (const shard of arena.shards) {
+  const visibleShards = enemyPlayback ? getArenaPlaybackShards(enemyPlayback, arena.shards) : arena.shards
+  for (const shard of visibleShards) {
     const targetPos = arenaTileWorldPos(arena, shard.col, shard.row)
     if (!targetPos) continue
     const sm = getOrCreateShardMotion(st, shard, targetPos)
@@ -1789,7 +1822,8 @@ export function renderArena(
   }
 
   // 8. 3D Units (Heroes + Enemies, including dying units until DEATH_TOTAL / chasm plunge)
-  for (const unit of arena.units) {
+  const visibleUnits = enemyPlayback ? getArenaPlaybackUnits(enemyPlayback, arena.units) : arena.units
+  for (const unit of visibleUnits) {
     const aimForThisUnit = unit.id === previewAimUnitId ? previewAimTarget : null
     renderArenaUnit(
       ctx,

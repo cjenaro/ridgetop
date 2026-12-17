@@ -228,6 +228,24 @@ function scoreOneStepAction(
   score -= allyKos * 900
   score -= allyDmg * 110
 
+  if (action.kind === 'skill') {
+    const baseGo = applyActionFast(before, { kind: 'end_turn' })
+    const afterGo = applyActionFast(after, { kind: 'end_turn' })
+    if (baseGo && afterGo) {
+      const baseD = summarizeDeltas(before, baseGo.afterState)
+      const afterD = summarizeDeltas(after, afterGo.afterState)
+      const gainedEnemyKos = afterD.enemyKos - baseD.enemyKos
+      const gainedEnemyDmg = afterD.enemyDmg - baseD.enemyDmg
+      const preventedAllyKos = baseD.allyKos - afterD.allyKos
+      const preventedAllyDmg = baseD.allyDmg - afterD.allyDmg
+      if (afterGo.afterState.phase === 'victory' && afterD.allyKos === 0) score += 900
+      score += gainedEnemyKos * 300
+      score += gainedEnemyDmg * 26
+      score += preventedAllyKos * 240
+      score += preventedAllyDmg * 32
+    }
+  }
+
   if (action.kind === 'move') {
     const movedUnit = getArenaUnit(after, action.unitId)
     const origUnit = getArenaUnit(before, action.unitId)

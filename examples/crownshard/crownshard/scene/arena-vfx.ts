@@ -850,7 +850,7 @@ export function triggerEnemyBeatVisuals(
   const targetCell = beat.cells[beat.cells.length - 1] ?? beat.cells[0]
   const targetPos = targetCell ? arenaTileWorldPos(arena, targetCell.col, targetCell.row) : null
 
-  if (attacker) {
+  if (attacker && beat.team === 'enemy') {
     const fx = getFx(ctx, `arena_${attacker.id}`)
     if (targetPos) {
       const dx = targetPos[0] - origin[0]

@@ -12,6 +12,7 @@ import {
 } from './arena-content.ts'
 import type {
   ArenaPresetSpec,
+  ArenaQueuedSkill,
   ArenaRestartBase,
   ArenaShard,
   ArenaSkillSpec,
@@ -79,6 +80,18 @@ export function cloneTelegraph(t: ArenaTelegraph | undefined): ArenaTelegraph | 
   }
 }
 
+export function cloneQueuedSkill(q: ArenaQueuedSkill | undefined): ArenaQueuedSkill | undefined {
+  if (!q) return undefined
+  return {
+    skillIndex: q.skillIndex,
+    skillId: q.skillId,
+    beat: q.beat,
+    targetCol: q.targetCol,
+    targetRow: q.targetRow,
+    dir: q.dir
+  }
+}
+
 export function cloneUnit(u: ArenaUnit): ArenaUnit {
   return {
     id: u.id,
@@ -100,6 +113,7 @@ export function cloneUnit(u: ArenaUnit): ArenaUnit {
     alive: u.alive,
     moved: u.moved,
     acted: u.acted,
+    queuedSkill: cloneQueuedSkill(u.queuedSkill),
     beat: u.beat,
     telegraphKind: u.telegraphKind,
     telegraphDamage: u.telegraphDamage,
@@ -146,7 +160,8 @@ export function captureSnapshot(state: ArenaState): ArenaSnapshot {
     relicsByHero: cloneHeroTextRecord(state.relicsByHero),
     stageId: state.stageId,
     pocketPrismFreeUsed: state.pocketPrismFreeUsed,
-    windCharmFirstGaleUsed: state.windCharmFirstGaleUsed
+    windCharmFirstGaleUsed: state.windCharmFirstGaleUsed,
+    swiftBeaconUsedThisTurn: state.swiftBeaconUsedThisTurn
   }
 }
 
@@ -178,6 +193,9 @@ export function cloneSnapshot(snap: ArenaSnapshot): ArenaSnapshot {
       : {}),
     ...(snap.windCharmFirstGaleUsed !== undefined
       ? { windCharmFirstGaleUsed: snap.windCharmFirstGaleUsed }
+      : {}),
+    ...(snap.swiftBeaconUsedThisTurn !== undefined
+      ? { swiftBeaconUsedThisTurn: snap.swiftBeaconUsedThisTurn }
       : {})
   }
 }
@@ -213,6 +231,9 @@ export function restoreSnapshot(state: ArenaState, snap: ArenaSnapshot): void {
   }
   if (snap.windCharmFirstGaleUsed !== undefined) {
     state.windCharmFirstGaleUsed = snap.windCharmFirstGaleUsed
+  }
+  if (snap.swiftBeaconUsedThisTurn !== undefined) {
+    state.swiftBeaconUsedThisTurn = snap.swiftBeaconUsedThisTurn
   }
 }
 
@@ -376,6 +397,7 @@ export function createArenaState(presetIndex = 0): ArenaState {
     stageId: null,
     pocketPrismFreeUsed: false,
     windCharmFirstGaleUsed: false,
+    swiftBeaconUsedThisTurn: false,
     restartBase: {
       cells: cells.map((row) => row.map(cloneCell)),
       units: units.map(cloneUnit),
@@ -418,6 +440,7 @@ export function cloneArenaState(state: ArenaState): ArenaState {
     stageId: state.stageId,
     pocketPrismFreeUsed: state.pocketPrismFreeUsed,
     windCharmFirstGaleUsed: state.windCharmFirstGaleUsed,
+    swiftBeaconUsedThisTurn: state.swiftBeaconUsedThisTurn,
     restartBase: cloneRestartBase(state.restartBase)
   }
 }

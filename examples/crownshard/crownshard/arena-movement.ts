@@ -159,7 +159,7 @@ export function getArenaSkillTargetTiles(
   skillIndex: 0 | 1
 ): GridCoord[] {
   const unit = getArenaUnit(state, unitId)
-  if (!unit || !unit.alive || unit.team !== 'ally' || unit.acted || state.phase !== 'player') {
+  if (!unit || !unit.alive || unit.team !== 'ally' || state.phase !== 'player') {
     return []
   }
   if (!state.allowedSkillIndices.includes(skillIndex)) return []
@@ -174,9 +174,7 @@ export function getArenaSkillTargetTiles(
       const nc = unit.col + dc
       const nr = unit.row + dr
       if (!isInBounds(state, nc, nr)) continue
-      if (getArenaUnitAt(state, nc, nr) || getArenaShardAt(state, nc, nr)) {
-        tiles.push({ col: nc, row: nr })
-      }
+      tiles.push({ col: nc, row: nr })
     }
     return tiles
   }
@@ -212,18 +210,14 @@ export function getArenaSkillTargetTiles(
   }
 
   if (skill.id === 'beacon_swap') {
-    for (const other of state.units) {
-      if (!other.alive || other.team !== 'ally' || other.id === unit.id) continue
-      if (manhattan(unit.col, unit.row, other.col, other.row) <= skill.range) {
-        tiles.push({ col: other.col, row: other.row })
+    for (let row = 0; row < state.rows; row++) {
+      for (let col = 0; col < state.cols; col++) {
+        const dist = manhattan(unit.col, unit.row, col, row)
+        if (dist >= 1 && dist <= skill.range) {
+          tiles.push({ col, row })
+        }
       }
     }
-    for (const shard of state.shards) {
-      if (manhattan(unit.col, unit.row, shard.col, shard.row) <= skill.range) {
-        tiles.push({ col: shard.col, row: shard.row })
-      }
-    }
-    tiles.sort((a, b) => (a.row !== b.row ? a.row - b.row : a.col - b.col))
     return tiles
   }
 
@@ -375,10 +369,14 @@ export function getArenaCardTargetTiles(
   if (cardId === 'gale_shift') {
     const tiles: GridCoord[] = []
     for (const unit of state.units) {
-      if (unit.alive) tiles.push({ col: unit.col, row: unit.row })
+      if (unit.alive && isWithinRangeOfAnyHero(state, unit.col, unit.row, ARENA_DEPLOY_RANGE)) {
+        tiles.push({ col: unit.col, row: unit.row })
+      }
     }
     for (const shard of state.shards) {
-      tiles.push({ col: shard.col, row: shard.row })
+      if (isWithinRangeOfAnyHero(state, shard.col, shard.row, ARENA_DEPLOY_RANGE)) {
+        tiles.push({ col: shard.col, row: shard.row })
+      }
     }
     tiles.sort((a, b) => (a.row !== b.row ? a.row - b.row : a.col - b.col))
     return tiles

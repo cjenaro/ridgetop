@@ -44,7 +44,7 @@ interface SolverNode {
   readonly score: number
 }
 
-function tacticalHeuristic(state: ArenaState, requiredHeroes: number): number {
+function scoreBoardSnapshot(state: ArenaState, requiredHeroes: number): number {
   const allies = state.units.filter((u) => u.team === 'ally')
   const enemies = state.units.filter((u) => u.team === 'enemy')
   const aliveAllies = allies.filter((u) => u.alive)
@@ -95,6 +95,27 @@ function tacticalHeuristic(state: ArenaState, requiredHeroes: number): number {
   return score
 }
 
+function tacticalHeuristic(state: ArenaState, requiredHeroes: number): number {
+  let base = scoreBoardSnapshot(state, requiredHeroes)
+  if (state.phase !== 'player') return base
+  let hasQueued = false
+  for (const h of state.units) {
+    if (h.team !== 'ally' || !h.alive || !h.queuedSkill) continue
+    hasQueued = true
+    const targetUnit = getArenaUnitAt(state, h.queuedSkill.targetCol, h.queuedSkill.targetRow)
+    const targetShard = state.shards.find(
+      (s) => s.col === h.queuedSkill?.targetCol && s.row === h.queuedSkill?.targetRow
+    )
+    if (targetUnit && targetUnit.team === 'enemy') base += 35
+    else if (targetShard) base += 25
+  }
+  if (!hasQueued && state.prismTwistsUsed === 0 && state.usedCardsThisTurn.length === 0) return base
+  const resolved = applyActionFast(state, { kind: 'end_turn' })
+  if (!resolved) return base
+  const postGo = scoreBoardSnapshot(resolved.afterState, requiredHeroes)
+  return Math.max(base, postGo - 5)
+}
+
 type SolverStopReason = 'clean-win' | 'frontier-exhausted' | 'node-budget' | 'turn-budget' | 'depth-budget'
 
 export interface SolverResult {
@@ -127,7 +148,7 @@ export function solveTacticalLines(
     }
   ]
 
-  const beamWidth = 6
+  const beamWidth = 14
   const maxWins = 6
   const { maxNodes, maxTurns, maxDepth } = budget
 
@@ -145,7 +166,7 @@ export function solveTacticalLines(
       }
       if (node.state.phase !== 'player') continue
       const legal = listLegalArenaActions(node.state)
-      const prioritized = prioritizeLegalActions(node.state, legal, 16)
+      const prioritized = prioritizeLegalActions(node.state, legal, 22)
 
       for (const item of prioritized) {
         if (nodesExpanded >= maxNodes) {

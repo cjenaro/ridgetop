@@ -8,12 +8,14 @@ import {
   getArenaHeroSkills,
   getArenaShardAt,
   getArenaUnit,
-  getArenaUnitAt
+  getArenaUnitAt,
+  getResolvedTurnOrder
 } from '../arena-sim.ts'
 import type {
   ArenaActionPreview,
   ArenaSkillSpec,
   ArenaState,
+  ArenaTimelineEntry,
   ArenaUnit,
   ArenaUsableCardId,
   ArenaUsableCardSpec
@@ -255,7 +257,7 @@ function drawTurnApPill(
   const padX = compact ? 8 : 12
 
   if (enemyTurn) {
-    drawText(ctx, compact ? 'Enemy' : 'Enemy Turn', rect.x + rect.width / 2, cy + 0.5, {
+    drawText(ctx, compact ? 'GO!' : 'Resolving', rect.x + rect.width / 2, cy + 0.5, {
       size: compact ? 11.5 : 13,
       weight: 900,
       color: COLOR.danger,
@@ -892,9 +894,9 @@ function resolveGuidedCoachHint(
   if (ctrl.armed.kind === 'skill' && selectedHero) {
     const spec = getArenaHeroSkills(selectedHero)?.[ctrl.armed.skillIndex]
     const hint = spec
-      ? `${spec.name}: ${verb} a highlighted tile (hover to preview knockback & chasm KOs)`
-      : `${verb} a highlighted target tile to cast`
-    return { text: hint, accent: COLOR.danger }
+      ? `${spec.name} (Beat ${spec.beat}): ${verb} a highlighted tile to queue — fires on GO!`
+      : `${verb} a highlighted target tile to queue`
+    return { text: hint, accent: COLOR.ally }
   }
 
   if (ctrl.armed.kind === 'card') {
@@ -914,8 +916,8 @@ function resolveGuidedCoachHint(
   if (allActed) {
     return {
       text: arena.stageId === 'border_watch'
-        ? `All heroes acted! Press End Turn to resolve red enemy telegraphs — Undo is always free.`
-        : `All heroes acted — play a Tactic Card, Undo, or press End Turn to resolve enemy beats.`,
+        ? `All heroes queued! Hit GO! to resolve Beats ① → ② → ③ — Undo is always free.`
+        : `All heroes queued — play a Tactic Card, re-aim a skill, or hit GO! to resolve Beats ① → ② → ③.`,
       accent: COLOR.good
     }
   }
@@ -946,6 +948,127 @@ function resolveGuidedCoachHint(
   }
 }
 
+const TIMELINE_BEAT_GLYPH: Readonly<Record<1 | 2 | 3, string>> = {
+  1: '①',
+  2: '②',
+  3: '③'
+}
+
+function formatTimelineChipLabel(entry: ArenaTimelineEntry, portraitPhone: boolean): string {
+  const lastWord = entry.name.split(' ').pop() ?? entry.name
+  const short = portraitPhone
+    ? lastWord.slice(0, 3)
+    : lastWord.length > 7
+      ? lastWord.slice(0, 7)
+      : lastWord
+  return `${TIMELINE_BEAT_GLYPH[entry.beat]} ${short}`
+}
+
+function buildTimelineStrip(
+  ctrl: ArenaControllerState,
+  vp: ViewportProfile,
+  safeW: number,
+  topOffset: number
+): { readonly node: LayoutNode; readonly height: number } | null {
+  if (ctrl.arena.phase !== 'player' || ctrl.enemyPlayback !== null) return null
+  const preview = resolveArenaHoverPreview(ctrl)
+  const sourceState = preview && preview.valid ? preview.afterState : ctrl.arena
+  const entries = getResolvedTurnOrder(sourceState)
+  if (entries.length === 0) return null
+
+  const stripH = vp.isLandscapePhone ? 24 : vp.isPortraitPhone ? 26 : 28
+  const maxStripW = Math.min(safeW, vp.isPortraitPhone ? safeW : 620)
+  const labels = entries.map((e) => formatTimelineChipLabel(e, vp.isPortraitPhone))
+
+  const node = boxNode({
+    id: 'arena-timeline-strip',
+    style: {
+      anchor: 'top',
+      inset: [0, topOffset],
+      width: maxStripW,
+      height: stripH
+    },
+    widget: {
+      type: 'panel',
+      blocksPointer: false,
+      draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => {
+        let fontSize = vp.isPortraitPhone ? 9 : vp.isLandscapePhone ? 9.5 : 10.5
+        let chipPadX = vp.isPortraitPhone ? 5 : 7
+        let gap = vp.isPortraitPhone ? 3 : 5
+        const outerPadX = vp.isPortraitPhone ? 6 : 10
+
+        const measureChips = (fs: number, pad: number): number[] =>
+          labels.map((lbl) => Math.ceil(measureText(ctx, lbl, fs, 900, true) + pad * 2))
+
+        let chipWidths = measureChips(fontSize, chipPadX)
+        let totalChipsW = chipWidths.reduce((sum, w) => sum + w, 0) + Math.max(0, chipWidths.length - 1) * gap
+        const availW = Math.max(40, rect.width - outerPadX * 2)
+
+        if (totalChipsW > availW) {
+          fontSize = Math.max(7.5, fontSize - 1)
+          chipPadX = Math.max(3, chipPadX - 2)
+          gap = Math.max(2, gap - 1)
+          chipWidths = measureChips(fontSize, chipPadX)
+          totalChipsW = chipWidths.reduce((sum, w) => sum + w, 0) + Math.max(0, chipWidths.length - 1) * gap
+          if (totalChipsW > availW) {
+            const gapsW = Math.max(0, chipWidths.length - 1) * gap
+            const scale = Math.max(0.4, (availW - gapsW) / Math.max(1, totalChipsW - gapsW))
+            chipWidths = chipWidths.map((w) => Math.max(22, Math.floor(w * scale)))
+            totalChipsW = chipWidths.reduce((sum, w) => sum + w, 0) + gapsW
+          }
+        }
+
+        const pillW = Math.min(rect.width, Math.ceil(totalChipsW + outerPadX * 2))
+        const pillX = Math.round(rect.x + (rect.width - pillW) / 2)
+        const pillR = Math.round(rect.height / 2)
+
+        ctx.save()
+        rr(ctx, pillX, rect.y, pillW, rect.height, pillR)
+        ctx.fillStyle = '#0e1529e6'
+        ctx.fill()
+        ctx.lineWidth = 1.6
+        ctx.strokeStyle = COLOR.outline
+        ctx.stroke()
+
+        rr(ctx, pillX + 1, rect.y + 1, pillW - 2, rect.height - 2, Math.max(2, pillR - 1))
+        ctx.lineWidth = 1
+        ctx.strokeStyle = '#ffffff1c'
+        ctx.stroke()
+
+        const chipH = Math.max(14, rect.height - 6)
+        const chipY = Math.round(rect.y + (rect.height - chipH) / 2)
+        const chipR = Math.round(chipH / 2)
+        let cursorX = Math.round(pillX + (pillW - totalChipsW) / 2)
+
+        for (let i = 0; i < entries.length; i++) {
+          const entry = entries[i]
+          const cw = chipWidths[i]
+          const isAlly = entry.team === 'ally'
+          rr(ctx, cursorX, chipY, cw, chipH, chipR)
+          ctx.fillStyle = isAlly ? '#0e3652' : '#471522'
+          ctx.fill()
+          ctx.lineWidth = 1.2
+          ctx.strokeStyle = isAlly ? '#5ceeff' : '#ff5266'
+          ctx.stroke()
+
+          drawText(ctx, labels[i], cursorX + cw / 2, chipY + chipH / 2 + 0.5, {
+            size: fontSize,
+            weight: 900,
+            color: isAlly ? '#d9f8ff' : '#ffd9de',
+            align: 'center',
+            maxW: Math.max(12, cw - 4),
+            display: true
+          })
+          cursorX += cw + gap
+        }
+        ctx.restore()
+      }
+    }
+  })
+
+  return { node, height: stripH }
+}
+
 function buildContextBanner(
   ctrl: ArenaControllerState,
   host: ArenaControllerHost,
@@ -959,9 +1082,13 @@ function buildContextBanner(
   if (ctrl.enemyPlayback) {
     const pb = ctrl.enemyPlayback
     const beat = pb.phase === 'beat' ? pb.beats[pb.beatIndex] : undefined
+    const isAllyBeat = beat?.team === 'ally'
     const label = beat
-      ? `ENEMY TURN · Beat ${beat.beat}: ${beat.attackerName} attacks!`
-      : 'ENEMY TURN · Enemies advancing...'
+      ? isAllyBeat
+        ? `BEAT ${beat.beat} · ${beat.attackerName} acts!`
+        : `BEAT ${beat.beat} · ${beat.attackerName} attacks!`
+      : 'NEXT TURN · Enemies advancing...'
+    const accent = beat ? (isAllyBeat ? COLOR.ally : COLOR.danger) : COLOR.accent
     return boxNode({
       id: 'arena-enemy-turn-pill',
       style: {
@@ -974,7 +1101,7 @@ function buildContextBanner(
         type: 'panel',
         blocksPointer: false,
         draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) =>
-          drawHintPill(ctx, rect, label, COLOR.danger)
+          drawHintPill(ctx, rect, label, accent)
       }
     })
   }
@@ -1224,18 +1351,28 @@ function buildBottomDock(
     }
   })
 
-  const canAct = Boolean(selectedHero && selectedHero.alive && !selectedHero.acted && arena.phase === 'player')
+  const canAct = Boolean(selectedHero && selectedHero.alive && arena.phase === 'player')
+  const BEAT_GLYPH_HUD: Readonly<Record<1 | 2 | 3, string>> = { 1: '①', 2: '②', 3: '③' }
   const skillIndices: readonly (0 | 1)[] = [0, 1]
   const skillNodes: LayoutNode[] = skillIndices.map((skillIdx) => {
     const spec = skills ? skills[skillIdx] : undefined
     const lockedSkill = !arena.allowedSkillIndices.includes(skillIdx)
-    const title = lockedSkill ? '???' : spec ? spec.name : `Skill ${skillIdx + 1}`
+    const isQueued = Boolean(selectedHero?.queuedSkill && selectedHero.queuedSkill.skillIndex === skillIdx)
+    const title = lockedSkill ? '???' : spec ? `${spec.name} ${BEAT_GLYPH_HUD[spec.beat]}` : `Skill ${skillIdx + 1}`
     const subtitle = lockedSkill
       ? ''
       : spec
-        ? spec.damage > 0
-          ? `${spec.damage} DMG • R${spec.range} • FREE`
-          : `Range ${spec.range} • FREE`
+        ? isQueued
+          ? vp.isPortraitPhone
+            ? 'QUEUED · Cancel'
+            : 'QUEUED • Re-aim / Cancel'
+          : vp.isPortraitPhone
+            ? spec.damage > 0
+              ? `${spec.damage} DMG · R${spec.range}`
+              : `Range ${spec.range}`
+            : spec.damage > 0
+              ? `Beat ${spec.beat} • ${spec.damage} DMG • R${spec.range}`
+              : `Beat ${spec.beat} • Range ${spec.range}`
         : ''
     const armed = ctrl.armed.kind === 'skill' && ctrl.armed.skillIndex === skillIdx && canAct && !lockedSkill
     const skillDisabled = lockedSkill ? arena.phase !== 'player' : !canAct || !spec
@@ -1245,7 +1382,7 @@ function buildBottomDock(
       widget: {
         type: 'button',
         label: title,
-        selected: armed,
+        selected: armed || isQueued,
         disabled: skillDisabled,
         onPress: () => {
           if (lockedSkill) showArenaLockedControlToast(ctrl, `arena-skill-${skillIdx}`, host)
@@ -1260,13 +1397,21 @@ function buildBottomDock(
               subtitle,
               keycap: skillIdx === 0 ? '1' : '2',
               showKeycaps: vp.showKeycaps,
-              accent: lockedSkill ? COLOR.muted : skillIdx === 0 ? COLOR.accent : COLOR.ally
+              accent: lockedSkill ? COLOR.muted : isQueued ? COLOR.good : skillIdx === 0 ? COLOR.accent : COLOR.ally
             },
-            { ...st, selected: armed, disabled: skillDisabled || lockedSkill }
+            { ...st, selected: armed || isQueued, disabled: skillDisabled || lockedSkill }
           )
       }
     })
   })
+
+  const aliveAlliesCount = arena.units.filter((u) => u.team === 'ally' && u.alive).length
+  const queuedAlliesCount = arena.units.filter((u) => u.team === 'ally' && u.alive && u.queuedSkill).length
+  const goLabel = queuedAlliesCount > 0
+    ? vp.isPortraitPhone
+      ? `GO! ${queuedAlliesCount}`
+      : `GO! (${queuedAlliesCount}/${aliveAlliesCount})`
+    : 'GO!'
 
   const endTurnNode = boxNode({
     id: 'arena-end-turn',
@@ -1276,14 +1421,14 @@ function buildBottomDock(
     },
     widget: {
       type: 'button',
-      label: 'End Turn',
+      label: goLabel,
       primary: true,
       disabled: arena.phase !== 'player',
       onPress: () => {
         triggerArenaEndTurn(ctrl, host)
       },
       draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) =>
-        drawKeycappedButton(ctx, rect, vp.isPortraitPhone ? 'End' : 'End Turn', st, {
+        drawKeycappedButton(ctx, rect, goLabel, st, {
           variant: 'primary',
           keycap: 'Space',
           showKeycaps: vp.showKeycaps,
@@ -2313,7 +2458,11 @@ export function buildArenaTree(
 
   const topBar = buildTopBar(ctrl, host, vp, safeW)
   const topOffset = topBar.height + (vp.isLandscapePhone ? 4 : 6)
-  const banner = buildContextBanner(ctrl, host, vp, safeW, topOffset)
+  const timelineStrip = buildTimelineStrip(ctrl, vp, safeW, topOffset)
+  const bannerTopOffset = timelineStrip
+    ? topOffset + timelineStrip.height + (vp.isLandscapePhone ? 3 : 4)
+    : topOffset
+  const banner = buildContextBanner(ctrl, host, vp, safeW, bannerTopOffset)
   const bottomDock = buildBottomDock(ctrl, host, vp, safeW, session?.portraits)
   const dockH = computeArenaDockHeight(ctrl, vp)
   const inspectorCard = buildArenaInspectorCard(ctrl, host, vp, safeW, dockH + 6)
@@ -2321,6 +2470,7 @@ export function buildArenaTree(
   const combatLogPanel = buildArenaCombatLogPanel(ctrl, host, vp, safeW, safeH, topOffset)
 
   const hudChildren: LayoutNode[] = [topBar.node]
+  if (timelineStrip) hudChildren.push(timelineStrip.node)
   if (banner) hudChildren.push(banner)
   if (inspectorCard) hudChildren.push(inspectorCard)
   hudChildren.push(bottomDock)
