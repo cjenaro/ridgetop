@@ -43,6 +43,8 @@ import type {
 import { buildArenaMapTree } from '../examples/crownshard/crownshard/screens/arena-map.ts'
 import { buildArenaCampTree } from '../examples/crownshard/crownshard/screens/arena-camp.ts'
 import { createCrownshardScene } from '../examples/crownshard/crownshard/scene.ts'
+import { CHAPTER_BY_ID } from '../examples/crownshard/crownshard/data.ts'
+import { createWorldMap3DCamera, focusDioramaOnStage } from '../examples/crownshard/crownshard/world-map-3d.ts'
 import { TILE_SIZE, gridToWorld } from '../examples/crownshard/crownshard/types.ts'
 import { computeViewportProfile } from '../examples/crownshard/crownshard/viewport-profile.ts'
 import type { ViewportProfile } from '../examples/crownshard/crownshard/viewport-profile.ts'
@@ -564,47 +566,20 @@ test('layout: map at 844x390 touch has valid touch targets, selected-stage detai
   const texts = collectDrawnTexts(tree, rects)
   const selected = getArenaCampaignStage('border_watch')
   assert.ok(texts.includes(selected.title))
-  assert.ok(texts.includes(selected.mechanicIntroTitle))
+  assert.ok(texts.includes(selected.subtitle))
   assert.ok(texts.includes('Teaching'))
   assert.match(texts, /0 Gold/)
+  assert.match(texts, /1 Hero · \+40g/)
   for (const stage of ARENA_CAMPAIGN_STAGES) {
-    if (stage.stageId === selected.stageId) continue
     assert.equal(
       texts.includes(stage.mechanicIntroTitle),
       false,
-      `map detail leaked ${stage.stageId} mechanic tip title`
+      `map bottom strip should not show mechanic tip spoiler ${stage.mechanicIntroTitle}`
     )
   }
   assert.equal(texts.includes('Click'), false)
   assert.equal(texts.includes('Hover'), false)
-
-  const mechanicButton = buttons.find((entry) => entry.id === 'arena-map-mechanic-title')
-  assert.ok(mechanicButton, 'mechanic title button present')
-  if (mechanicButton) {
-    pressButton(mechanicButton)
-    assert.equal(ctrl.mechanicTipOpen, true)
-    const openTree = buildArenaMapTree(ctrl, host, LANDSCAPE, 844, 390)
-    const openRects = assertTouchLayout('map-mechanic-popover', openTree, LANDSCAPE, 844, 390)
-    const openTexts = collectDrawnTexts(openTree, openRects)
-    assert.ok(openTexts.includes(selected.mechanicIntroTip), 'popover shows selected stage mechanic tip')
-    assert.ok(openRects.get('arena-map-mechanic-popover'), 'mechanic popover rect present')
-    for (const stage of ARENA_CAMPAIGN_STAGES) {
-      if (stage.stageId === selected.stageId) continue
-      assert.equal(
-        openTexts.includes(stage.mechanicIntroTip),
-        false,
-        `popover leaked ${stage.stageId} mechanic tip`
-      )
-    }
-    const openButtons = collectButtons(openTree, openRects)
-    const openDeploy = openButtons.find((entry) => entry.id === 'arena-map-deploy')
-    assert.ok(openDeploy, 'deploy button present while popover open')
-    if (openDeploy) pressButton(openDeploy)
-    assert.equal(ctrl.mechanicTipOpen, false, 'deploy closes mechanic popover')
-    assert.equal(closeMechanicTip(ctrl, host), false)
-    assert.equal(toggleMechanicTip(ctrl, host), true)
-    assert.equal(closeMechanicTip(ctrl, host), true)
-  }
+  assert.equal(buttons.some((entry) => entry.id === 'arena-map-mechanic-title'), false)
 
   const clearedProgress = createInitialArenaProgress()
   clearedProgress.clearedStageIds.push('border_watch')
@@ -626,7 +601,7 @@ test('layout: map at 844x390 touch has valid touch targets, selected-stage detai
   assert.equal(lockedDeploy ? buttonDisabled(lockedDeploy) : false, true)
 })
 
-test('layout: camp Packs tab at 844x390 touch masks locked pool items and shows pack details', () => {
+test('layout: camp Packs tab at 844x390 touch renders foil booster packs and masks locked pool items', () => {
   const ctrl = createArenaCampaignControllerState()
   const { host } = createHost()
   const tree = buildArenaCampTree(ctrl, host, LANDSCAPE, 844, 390)
@@ -638,8 +613,8 @@ test('layout: camp Packs tab at 844x390 touch masks locked pool items and shows 
     assert.ok(texts.includes(pack.name), `missing pack name ${pack.name}`)
     assert.ok(texts.includes(`${pack.cost}g`), `missing pack cost for ${pack.id}`)
     assert.ok(
-      texts.includes(pack.desc.split(' ').slice(0, 3).join(' ')),
-      `missing pack desc for ${pack.id}`
+      texts.includes(`0/${pack.pool.length} collected`),
+      `missing collected progress for ${pack.id}`
     )
     const openButton = buttons.find((entry) => entry.id === `arena-pack-open-${pack.id}`)
     assert.ok(openButton, `missing open button for ${pack.id}`)
@@ -657,11 +632,20 @@ test('layout: camp Packs tab at 844x390 touch masks locked pool items and shows 
       )
     }
   }
-  assert.ok(texts.includes('???'))
-  assert.ok(texts.includes('LOCKED'))
   assert.ok(texts.includes('No pack opened yet'))
   assert.equal(texts.includes('Click'), false)
   assert.equal(texts.includes('Hover'), false)
+
+  // Desktop bottom glass sheet leaves the upper ~48% open for the 3D campfire diorama
+  const desktopVp = computeViewportProfile(1280, 720)
+  const desktopTree = buildArenaCampTree(ctrl, host, desktopVp, 1280, 720)
+  const desktopRects = resolveLayout(desktopTree, { width: 1280, height: 720 })
+  const sheetRect = desktopRects.get('arena-camp-sheet')
+  assert.ok(sheetRect, 'expected bottom glass sheet arena-camp-sheet on desktop')
+  if (sheetRect) {
+    assert.ok(sheetRect.y >= Math.round(720 * 0.45), `desktop sheet top ${sheetRect.y} should leave upper 3D campfire open`)
+    assert.ok(sheetRect.height <= 380, `desktop sheet height ${sheetRect.height} should stay compact`)
+  }
 })
 
 test('layout: camp Deck tab at 844x390 touch shows deck count and masks locked extended cards', () => {
@@ -672,7 +656,7 @@ test('layout: camp Deck tab at 844x390 touch shows deck count and masks locked e
   const rects = assertTouchLayout('camp-deck-landscape', tree, LANDSCAPE, 844, 390)
   const texts = collectDrawnTexts(tree, rects)
 
-  assert.ok(texts.includes('Deck 4/4..6'))
+  assert.ok(texts.includes('Deck: 4 / 6 (min 4)'))
   assert.ok(texts.includes('???'))
   for (const card of ARENA_EXTENDED_CARDS) {
     if (ctrl.progress.ownedCards.includes(card.id)) {
@@ -707,6 +691,11 @@ test('layout: camp Perks & Relics tab at 844x390 touch shows branches/relics and
   assert.ok(texts.includes('Aldric'))
   assert.ok(texts.includes('Vesper'))
   assert.ok(texts.includes('Lyra'))
+
+  const perkButtons = collectButtons(tree, rects)
+  assert.equal(perkButtons.some((entry) => entry.id === 'arena-relic-aldric-prism_lens'), false, 'Prism Lens is Lyra-only')
+  assert.equal(perkButtons.some((entry) => entry.id === 'arena-relic-vesper-prism_lens'), false, 'Prism Lens is Lyra-only')
+  assert.equal(perkButtons.some((entry) => entry.id === 'arena-relic-lyra-prism_lens'), true, 'Lyra can equip Prism Lens')
 
   for (const hero of ARENA_CORE_HERO_KEYS) {
     for (const perk of ARENA_HERO_PERKS[hero]) {
@@ -859,28 +848,15 @@ test('layout: map at 844x390 keeps the live 3D board clear of every opaque panel
 
     ctrl.mapMode = 'campaign'
     ctrl.selectedStageId = 'border_watch'
-    ctrl.mechanicTipOpen = false
     const campaignTree = buildArenaMapTree(ctrl, host, LANDSCAPE, W, H)
     const campaignRects = resolveLayout(campaignTree, { width: W, height: H })
     for (const panel of collectPanelRects(campaignTree, campaignRects)) {
       assert.equal(
         rectsOverlap(panel.rect, boardRect),
         false,
-        `${entry.label}: closed map panel ${panel.id} covers board`
+        `${entry.label}: map panel ${panel.id} covers board`
       )
     }
-
-    ctrl.mechanicTipOpen = true
-    const popoverTree = buildArenaMapTree(ctrl, host, LANDSCAPE, W, H)
-    const popoverRects = resolveLayout(popoverTree, { width: W, height: H })
-    for (const panel of collectPanelRects(popoverTree, popoverRects)) {
-      assert.equal(
-        rectsOverlap(panel.rect, boardRect),
-        false,
-        `${entry.label}: open popover panel ${panel.id} covers board`
-      )
-    }
-    ctrl.mechanicTipOpen = false
   }
 })
 
@@ -922,4 +898,60 @@ test('layout: camp Back and map Camp buttons invoke navigation callbacks', () =>
   assert.ok(backButton)
   if (backButton) pressButton(backButton)
   assert.equal(log.openedMap, 1)
+})
+
+test('3D campaign world map: projects all 10 Shard stage pins without top route bar and supports 3D node picking', () => {
+  const W = 1280
+  const H = 720
+  const desktopVp = computeViewportProfile(W, H)
+  const scene = createCrownshardScene(createFakeArenaRenderer())
+  const cam = createWorldMap3DCamera()
+  focusDioramaOnStage(cam, 0.40, 0.44, 1.08, true)
+
+  const ctrl = createArenaCampaignControllerState()
+  ctrl.progress.clearedStageIds.push('border_watch')
+  const { host } = createHost()
+  let resetCalls = 0
+  const worldMapView = {
+    projectPoint: (normX: number, normY: number, vw: number, vh: number, yOffset?: number) =>
+      scene.projectWorldMapPoint(normX, normY, cam, vw, vh, yOffset),
+    cam,
+    time: 1.5,
+    onResetCamera: () => {
+      resetCalls += 1
+    }
+  }
+
+  const tree = buildArenaMapTree(ctrl, host, desktopVp, W, H, worldMapView)
+  const rects = resolveLayout(tree, { width: W, height: H })
+  assert.equal(rects.has('arena-map-route-strip'), false, '3D campaign map should not render the heavy top route bar')
+  assert.equal(rects.has('arena-world-map-overlay'), true, '3D campaign map should render cartographic world map overlay')
+
+  const buttons = collectButtons(tree, rects)
+  const resetBtn = buttons.find((b) => b.id === 'arena-map-reset-cam')
+  assert.ok(resetBtn, 'expected reset camera button on 3D campaign map')
+  if (resetBtn) pressButton(resetBtn)
+  assert.equal(resetCalls, 1)
+
+  const stageIds = ARENA_CAMPAIGN_STAGES.map((stage) => stage.stageId)
+  const seenCoords = new Set<string>()
+  for (const stage of ARENA_CAMPAIGN_STAGES) {
+    const pin = buttons.find((b) => b.id === `arena-map-stage-${stage.stageId}`)
+    assert.ok(pin, `expected projected 3D pin for ${stage.stageId}`)
+    if (pin) {
+      seenCoords.add(`${Math.round(pin.rect.x)},${Math.round(pin.rect.y)}`)
+    }
+    const ch = CHAPTER_BY_ID[stage.stageId]
+    assert.ok(ch, `expected chapter entry for ${stage.stageId}`)
+    if (ch) {
+      const pt = scene.projectWorldMapPoint(ch.mapX, ch.mapY, cam, W, H, 0.52)
+      assert.ok(pt, `expected projected point for ${stage.stageId}`)
+      if (pt) {
+        const picked = scene.pickWorldMapNodeAt(stageIds, cam, pt.x, pt.y, W, H)
+        assert.equal(picked, stage.stageId, `pickWorldMapNodeAt should pick ${stage.stageId}`)
+      }
+    }
+  }
+  assert.equal(seenCoords.size, 10, 'all 10 projected 3D stage pins should occupy distinct positions')
+  assert.equal(rects.has('arena-map-mode-sandbox'), false, 'player-facing campaign map should not expose sandbox toggle')
 })

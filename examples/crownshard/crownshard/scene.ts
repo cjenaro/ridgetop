@@ -12,6 +12,7 @@ import { cancelActionCamera, createActionCameraState, isActionCameraActive } fro
 import { createCrownshardCampShaders } from './camp-shaders.ts'
 import { createCrownshardBattleShaders, createCrownshardWorldMapShaders } from './atmosphere-shaders.ts'
 import { getUnitByUid } from './simulation.ts'
+import { CHAPTER_BY_ID } from './data.ts'
 import type { GridCursorRenderSpec } from './grid-cursor.ts'
 import { FACING_DIRS, vectorToFacing } from './types.ts'
 import type { BattleState, BattleUnit, CombatForecast, EquipSlot, FacingDir, GameState } from './types.ts'
@@ -31,7 +32,8 @@ import { getFx, spawnDust, startAction } from './scene/unit-vfx.ts'
 import { computeCameraPanBounds, renderBattle } from './scene/battle-renderer.ts'
 import { renderArena as renderArenaScene } from './scene/arena-renderer.ts'
 import type { ArenaRenderOptions } from './scene/arena-renderer.ts'
-import type { ArenaState } from './arena-sim.ts'
+import { arenaTileWorldPos, consumeArenaEvents } from './scene/arena-vfx.ts'
+import type { ArenaSimEvent, ArenaState } from './arena-sim.ts'
 import { renderCamp, renderWorldMap3D } from './scene/diorama-renderer.ts'
 
 export { BIOME_STYLES as BIOME_SCENE_PALETTES } from './art.ts'
@@ -52,6 +54,8 @@ export {
   projectWorldMapPoint
 } from './scene/camera-math.ts'
 export type { CrownshardRenderOptions, WorldMap3DRenderOpts } from './scene/mesh-bank.ts'
+export type { ArenaFramingRect, ArenaRenderOptions } from './scene/arena-renderer.ts'
+export { consumeArenaEvents } from './scene/arena-vfx.ts'
 
 export function createCrownshardScene(renderer: LowPolyRenderer) {
   const pool = createMeshPool(128)
@@ -125,14 +129,88 @@ export function createCrownshardScene(renderer: LowPolyRenderer) {
     })
   }
 
+  function isArenaStateLike(
+    board: Pick<BattleState, 'cells' | 'cols' | 'rows'> | ArenaState
+  ): board is ArenaState {
+    return 'shards' in board && Array.isArray(board.shards) && 'units' in board && Array.isArray(board.units)
+  }
+
+  function pickArenaCellAt(
+    arena: ArenaState | null,
+    cssX: number,
+    cssY: number,
+    width: number,
+    height: number
+  ): { col: number; row: number } | null {
+    if (!arena) return null
+
+    // P0-8: Test screen-space bounding boxes of living units (head to feet) and shards BEFORE ground-plane tile intersection
+    let bestHit: { col: number; row: number; depth: number } | null = null
+
+    for (const unit of arena.units) {
+      if (!unit.alive) continue
+      const scale = unit.enemyId === 'orc_brute'
+        ? 1.12
+        : unit.enemyId === 'goblin' || unit.enemyId === 'bone_thrall'
+          ? 0.90
+          : 1.0
+      const fx = ctx.unitFx.get(`arena_${unit.id}`)
+      const ux = fx && (fx.pos[0] !== 0 || fx.pos[1] !== 0 || fx.pos[2] !== 0) ? fx.pos[0] : unit.x
+      const uy = fx && (fx.pos[0] !== 0 || fx.pos[1] !== 0 || fx.pos[2] !== 0) ? fx.pos[1] : unit.y
+      const uz = fx && (fx.pos[0] !== 0 || fx.pos[1] !== 0 || fx.pos[2] !== 0) ? fx.pos[2] : unit.z
+      const feet = worldToScreen(ctx.lastMatrix, ux, uy, uz, width, height)
+      const head = worldToScreen(ctx.lastMatrix, ux, uy + 1.55 * scale, uz, width, height)
+      if (!feet || !head) continue
+      const minY = Math.min(head.y, feet.y) - 6
+      const maxY = Math.max(head.y, feet.y) + 4
+      const bodyH = Math.max(18, maxY - minY)
+      const halfW = Math.max(14, bodyH * 0.34)
+      const cx = (feet.x + head.x) * 0.5
+      if (cssX >= cx - halfW && cssX <= cx + halfW && cssY >= minY && cssY <= maxY) {
+        const depth = Math.min(feet.depth, head.depth)
+        if (!bestHit || depth < bestHit.depth) {
+          bestHit = { col: unit.col, row: unit.row, depth }
+        }
+      }
+    }
+
+    for (const shard of arena.shards) {
+      const basePos = arenaTileWorldPos(arena, shard.col, shard.row)
+      if (!basePos) continue
+      const feet = worldToScreen(ctx.lastMatrix, basePos[0], basePos[1], basePos[2], width, height)
+      const top = worldToScreen(ctx.lastMatrix, basePos[0], basePos[1] + 1.15, basePos[2], width, height)
+      if (!feet || !top) continue
+      const minY = Math.min(top.y, feet.y) - 4
+      const maxY = Math.max(top.y, feet.y) + 4
+      const bodyH = Math.max(14, maxY - minY)
+      const halfW = Math.max(12, bodyH * 0.38)
+      const cx = (feet.x + top.x) * 0.5
+      if (cssX >= cx - halfW && cssX <= cx + halfW && cssY >= minY && cssY <= maxY) {
+        const depth = Math.min(feet.depth, top.depth)
+        if (!bestHit || depth < bestHit.depth) {
+          bestHit = { col: shard.col, row: shard.row, depth }
+        }
+      }
+    }
+
+    if (bestHit) return { col: bestHit.col, row: bestHit.row }
+
+    const ray = screenToRay(ctx.lastMatrix, cssX, cssY, width, height)
+    if (!ray) return null
+    return pickCellFromRay(arena, ray.origin, ray.direction)
+  }
+
   function pickCellAt(
-    battle: Pick<BattleState, 'cells' | 'cols' | 'rows'> | null,
+    battle: Pick<BattleState, 'cells' | 'cols' | 'rows'> | ArenaState | null,
     cssX: number,
     cssY: number,
     width: number,
     height: number
   ): { col: number; row: number } | null {
     if (!battle) return null
+    if (isArenaStateLike(battle)) {
+      return pickArenaCellAt(battle, cssX, cssY, width, height)
+    }
     const ray = screenToRay(ctx.lastMatrix, cssX, cssY, width, height)
     if (!ray) return null
     return pickCellFromRay(battle, ray.origin, ray.direction)
@@ -194,6 +272,22 @@ export function createCrownshardScene(renderer: LowPolyRenderer) {
     return worldToScreen(ctx.lastMatrix, x, y, z, width, height)
   }
 
+  const arenaExtras: {
+    triggerArenaEvents?: (arena: ArenaState, events: readonly ArenaSimEvent[]) => void
+    pickArenaCellAt?: (
+      arena: ArenaState | null,
+      cssX: number,
+      cssY: number,
+      width: number,
+      height: number
+    ) => { col: number; row: number } | null
+  } = {
+    triggerArenaEvents(arena: ArenaState, events: readonly ArenaSimEvent[]): void {
+      consumeArenaEvents(ctx, arena, events)
+    },
+    pickArenaCellAt
+  }
+
   return {
     render(state: GameState, dt: number, width: number, height: number, options?: CrownshardRenderOptions): Readonly<RenderStats> {
       if (state.battle) return renderBattle(ctx, state, dt, width, height, options)
@@ -202,6 +296,7 @@ export function createCrownshardScene(renderer: LowPolyRenderer) {
     renderArena(arena: ArenaState, dt: number, width: number, height: number, opts: ArenaRenderOptions): Readonly<RenderStats> {
       return renderArenaScene(ctx, arena, width, height, dt, opts)
     },
+    ...arenaExtras,
     renderWorldMap3D(state: GameState, dioramaCam: WorldMap3DCamera, opts: WorldMap3DRenderOpts): Readonly<RenderStats> {
       return renderWorldMap3D(ctx, state, dioramaCam, opts)
     },
@@ -214,6 +309,30 @@ export function createCrownshardScene(renderer: LowPolyRenderer) {
       yOffset = 0.52
     ) {
       return projectWorldMapPoint(normX, normY, dioramaCam, viewportW, viewportH, yOffset)
+    },
+    pickWorldMapNodeAt(
+      stageIds: readonly string[],
+      dioramaCam: WorldMap3DCamera,
+      cssX: number,
+      cssY: number,
+      viewportW: number,
+      viewportH: number,
+      hitRadius = 42
+    ): string | null {
+      let bestId: string | null = null
+      let bestDist = hitRadius
+      for (const stageId of stageIds) {
+        const ch = CHAPTER_BY_ID[stageId]
+        if (!ch) continue
+        const pt = projectWorldMapPoint(ch.mapX, ch.mapY, dioramaCam, viewportW, viewportH, 0.52)
+        if (!pt) continue
+        const dist = Math.hypot(cssX - pt.x, cssY - pt.y)
+        if (dist <= bestDist) {
+          bestDist = dist
+          bestId = stageId
+        }
+      }
+      return bestId
     },
     setCampFraming(mode: 'title' | 'camp' | 'armory' | 'story' | 'world') {
       ctx.campFraming = mode

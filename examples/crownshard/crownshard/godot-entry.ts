@@ -431,6 +431,30 @@ function createGodotSceneAdapter(gs: GodotSession, sc: GodotSceneState) {
     ) {
       return projectWorldMapPoint(normX, normY, dioramaCam, viewportW, viewportH, yOffset)
     },
+    pickWorldMapNodeAt(
+      stageIds: readonly string[],
+      dioramaCam: typeof gs.worldMapCam,
+      cssX: number,
+      cssY: number,
+      viewportW: number,
+      viewportH: number,
+      hitRadius = 42
+    ): string | null {
+      let bestId: string | null = null
+      let bestDist = hitRadius
+      for (const stageId of stageIds) {
+        const ch = CHAPTER_BY_ID[stageId]
+        if (!ch) continue
+        const pt = projectWorldMapPoint(ch.mapX, ch.mapY, dioramaCam, viewportW, viewportH, 0.52)
+        if (!pt) continue
+        const dist = Math.hypot(cssX - pt.x, cssY - pt.y)
+        if (dist <= bestDist) {
+          bestDist = dist
+          bestId = stageId
+        }
+      }
+      return bestId
+    },
     setCampFraming(mode: 'title' | 'camp' | 'armory' | 'story' | 'world') {
       gs.campFraming = mode
     },

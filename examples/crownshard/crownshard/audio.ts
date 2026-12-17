@@ -1219,16 +1219,17 @@ export function createCrownshardAudio(options: CrownshardAudioOptions = {}) {
     }
   }
 
-  function update(state: GameState, dt: number, active: boolean) {
+  function update(state: GameState, dt: number, active: boolean, arenaBiome?: BiomeId | null) {
     if (state.sounds.length) {
       for (const ev of state.sounds) playSfx(ev)
       state.sounds.length = 0
     }
 
     // Auto-sync battle biome if state entered/left battle without an explicit setMusicMode call.
-    if (state.battle) {
-      if (musicMode !== 'battle' || battleBiome !== state.battle.biome) {
-        setMusicMode('battle', state.battle.biome)
+    const activeBattleBiome: BiomeId | null = arenaBiome ?? state.battle?.biome ?? null
+    if (activeBattleBiome) {
+      if (musicMode !== 'battle' || battleBiome !== activeBattleBiome) {
+        setMusicMode('battle', activeBattleBiome)
       }
     } else if (musicMode === 'battle') {
       setMusicMode('camp')

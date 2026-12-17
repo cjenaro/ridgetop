@@ -533,9 +533,24 @@ test('relic equip enforces unlock and cleanly swaps unique owner between heroes'
   assert.equal(progress.heroRelics.aldric, null)
   assert.equal(progress.heroRelics.lyra, 'iron_greaves')
 
-  const other = equipArenaHeroRelic(progress, 'vesper', 'prism_lens')
+  const other = equipArenaHeroRelic(progress, 'vesper', 'wind_charm')
   assert.equal(other.ok, true)
-  assert.equal(progress.heroRelics.vesper, 'prism_lens')
+  assert.equal(progress.heroRelics.vesper, 'wind_charm')
+
+  // Hero-specific relic (prism_lens -> Lyra only) rejects mismatched heroes
+  const wrongAldric = equipArenaHeroRelic(progress, 'aldric', 'prism_lens')
+  assert.equal(wrongAldric.ok, false)
+  assert.equal(wrongAldric.reason, 'wrong_hero')
+  assert.equal(progress.heroRelics.aldric, null)
+
+  const wrongVesper = equipArenaHeroRelic(progress, 'vesper', 'prism_lens')
+  assert.equal(wrongVesper.ok, false)
+  assert.equal(wrongVesper.reason, 'wrong_hero')
+  assert.equal(progress.heroRelics.vesper, 'wind_charm')
+
+  const lyraPrism = equipArenaHeroRelic(progress, 'lyra', 'prism_lens')
+  assert.equal(lyraPrism.ok, true)
+  assert.equal(progress.heroRelics.lyra, 'prism_lens')
 
   const cleared = equipArenaHeroRelic(progress, 'lyra', null)
   assert.equal(cleared.ok, true)
@@ -550,8 +565,9 @@ test('relic equip enforces unlock and cleanly swaps unique owner between heroes'
     'tactician_sigil'
   ]
   for (const relicId of relicIds) {
-    assert.equal(equipArenaHeroRelic(progress, 'vesper', relicId).ok, true)
-    assert.equal(progress.heroRelics.vesper, relicId)
+    const targetHero = ARENA_RELIC_BY_ID[relicId].heroKey ?? 'vesper'
+    assert.equal(equipArenaHeroRelic(progress, targetHero, relicId).ok, true)
+    assert.equal(progress.heroRelics[targetHero], relicId)
   }
 })
 
@@ -650,6 +666,14 @@ test('save/load round-trips cleanly and corrupted or missing data falls back saf
   assert.equal(corrupted.heroRelics.aldric, 'iron_greaves')
   assert.equal(corrupted.heroRelics.lyra, null)
   assert.deepEqual(corrupted.clearedStageIds, ['border_watch'])
+
+  const mismatchedRelic = deserializeArenaProgress({
+    unlockedRelics: ['prism_lens'],
+    heroRelics: { aldric: 'prism_lens', vesper: 'prism_lens', lyra: 'prism_lens' }
+  })
+  assert.equal(mismatchedRelic.heroRelics.aldric, null)
+  assert.equal(mismatchedRelic.heroRelics.vesper, null)
+  assert.equal(mismatchedRelic.heroRelics.lyra, 'prism_lens')
 })
 
 test('applyArenaLoadout gates extended cards behind full core access and stamps perks/relics', () => {
@@ -661,33 +685,33 @@ test('applyArenaLoadout gates extended cards behind full core access and stamps 
   assert.equal(equipArenaHeroPerk(progress, 'aldric', 'juggernaut_ram').ok, true)
   assert.equal(equipArenaHeroRelic(progress, 'aldric', 'iron_greaves').ok, true)
 
-  const stage2 = createArenaStateForCampaignStage('sunken_bridge')
-  applyArenaLoadout(stage2, progress)
-  assert.deepEqual([...stage2.usableCardIds], ['gale_shift'])
-  assert.equal(stage2.perksByHero.aldric, 'juggernaut_ram')
-  assert.equal(stage2.relicsByHero.aldric, 'iron_greaves')
-  assert.equal(stage2.perksByHero.vesper, null)
-  assert.equal(stage2.relicsByHero.vesper, null)
-
-  const stage4 = createArenaStateForCampaignStage('frostspire_pass')
+  const stage4 = createArenaStateForCampaignStage('lantern_crypt')
   applyArenaLoadout(stage4, progress)
+  assert.deepEqual([...stage4.usableCardIds], ['gale_shift'])
+  assert.equal(stage4.perksByHero.aldric, 'juggernaut_ram')
+  assert.equal(stage4.relicsByHero.aldric, 'iron_greaves')
+  assert.equal(stage4.perksByHero.vesper, null)
+  assert.equal(stage4.relicsByHero.vesper, null)
+
+  const stage7 = createArenaStateForCampaignStage('frozen_lake')
+  applyArenaLoadout(stage7, progress)
   for (const core of ARENA_CORE_CARD_IDS) {
-    assert.ok(stage4.usableCardIds.includes(core))
+    assert.ok(stage7.usableCardIds.includes(core))
   }
-  assert.ok(stage4.usableCardIds.includes('twin_twist'))
-  assert.ok(stage4.usableCardIds.includes('aftershock'))
-  assert.equal(stage4.usableCardIds.includes('phase_swap'), false)
-  assert.equal(stage4.stageId, 'frostspire_pass')
+  assert.ok(stage7.usableCardIds.includes('twin_twist'))
+  assert.ok(stage7.usableCardIds.includes('aftershock'))
+  assert.equal(stage7.usableCardIds.includes('phase_swap'), false)
+  assert.equal(stage7.stageId, 'frozen_lake')
 
   const stage0 = createArenaStateForCampaignStage('border_watch')
   applyArenaLoadout(stage0, progress)
   assert.deepEqual([...stage0.usableCardIds], [])
 
   const preset = createArenaState(0)
-  applyArenaLoadout(preset, progress, 'sunken_bridge')
+  applyArenaLoadout(preset, progress, 'lantern_crypt')
   assert.deepEqual([...preset.usableCardIds], ['gale_shift'])
   assert.deepEqual([...preset.allowedSkillIndices], [0])
-  assert.equal(preset.stageId, 'sunken_bridge')
+  assert.equal(preset.stageId, 'lantern_crypt')
 })
 
 test('perk juggernaut_ram: Shield Ram pushes 3 tiles and advances Aldric 1 tile', () => {
@@ -1147,7 +1171,7 @@ test('no perk or relic inflates unit atk, hp, maxHp, or move stats', () => {
     const progress = createInitialArenaProgress(55)
     progress.gold = 10000
     unlockEverything(progress)
-    assert.equal(equipArenaHeroRelic(progress, 'aldric', relic.id).ok, true)
+    assert.equal(equipArenaHeroRelic(progress, relic.heroKey ?? 'aldric', relic.id).ok, true)
     const state = createArenaState(0)
     applyArenaLoadout(state, progress)
     assertUnchanged(state, `relic ${relic.id}`)

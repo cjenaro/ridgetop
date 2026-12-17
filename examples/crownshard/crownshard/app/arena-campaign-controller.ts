@@ -41,7 +41,10 @@ export interface ArenaCampaignHost {
   readonly onOpenCamp?: () => void
   readonly onOpenMap?: () => void
   readonly onEnterSandbox?: (presetIndex: 0 | 1 | 2 | 3) => void
+  readonly onStageSelected?: (stageId: string) => void
+  readonly onMapModeChanged?: (mode: ArenaMapMode) => void
   readonly onSound?: (kind: 'tap' | 'buy' | 'equip' | 'error') => void
+  readonly onEquipFlourish?: (heroKey: ArenaCampaignHeroKey, accentHex?: string) => void
 }
 
 export interface ArenaCampaignControllerState {
@@ -85,12 +88,13 @@ export function computeArenaMapBoardBand(
   h: number
 ): ArenaMapBoardBand {
   const layout = getArenaMapBandLayout(vp)
+  const extraModeRow = w < 480 ? 44 + layout.gap : 0
   const x = vp.safeArea.left
-  const y = vp.safeArea.top + layout.headerHeight + layout.gap + layout.routeHeight + layout.gap
+  const y = vp.safeArea.top + layout.headerHeight + layout.gap + extraModeRow + layout.routeHeight + layout.gap
   const width = Math.max(0, w - vp.safeArea.left - vp.safeArea.right)
   const height = Math.max(
     0,
-    h - vp.safeArea.top - vp.safeArea.bottom - layout.headerHeight - layout.routeHeight - layout.bottomHeight - layout.gap * 3
+    h - vp.safeArea.top - vp.safeArea.bottom - layout.headerHeight - extraModeRow - layout.routeHeight - layout.bottomHeight - layout.gap * 3
   )
   return { x, y, width, height }
 }
@@ -186,6 +190,7 @@ export function setMapMode(
   ctrl.mapMode = mode
   ctrl.mechanicTipOpen = false
   setToast(ctrl, mode === 'sandbox' ? 'Sandbox presets — no campaign rewards' : 'Shard Campaign', 1.8)
+  host.onMapModeChanged?.(mode)
   host.onSound?.('tap')
   host.onChanged()
   return true
@@ -233,6 +238,7 @@ export function selectStage(
     return false
   }
   ctrl.selectedStageId = stage.stageId
+  host.onStageSelected?.(stage.stageId)
   host.onSound?.('tap')
   host.onChanged()
   return true
@@ -381,6 +387,7 @@ export function equipPerk(
     : `${heroLabel} equips ${getArenaPackItemName(perkId)}`
   setToast(ctrl, msg, 2.0)
   host.onSound?.('equip')
+  if (perkId !== null) host.onEquipFlourish?.(heroKey, '#f5c451')
   host.onChanged()
   return true
 }
@@ -393,11 +400,14 @@ export function equipRelic(
 ): boolean {
   const result = equipArenaHeroRelic(ctrl.progress, heroKey, relicId)
   if (!result.ok) {
-    const reason = result.reason === 'relic_locked'
+    const isLocked = relicId !== null && !ctrl.progress.unlockedRelics.includes(relicId)
+    const reason = result.reason === 'relic_locked' || (result.reason === 'wrong_hero' && isLocked)
       ? 'Relic not unlocked yet'
-      : result.reason === 'unknown_relic'
-        ? 'Unknown relic'
-        : 'Could not equip relic'
+      : result.reason === 'wrong_hero'
+        ? 'That relic belongs to another hero'
+        : result.reason === 'unknown_relic'
+          ? 'Unknown relic'
+          : 'Could not equip relic'
     fail(ctrl, host, reason)
     return false
   }
@@ -414,6 +424,7 @@ export function equipRelic(
     setToast(ctrl, `${heroLabel} equips ${getArenaPackItemName(relicId)}`, 2.0)
   }
   host.onSound?.('equip')
+  if (relicId !== null) host.onEquipFlourish?.(heroKey, '#6ee7ff')
   host.onChanged()
   return true
 }
@@ -444,6 +455,8 @@ export function setCampTab(
   host: ArenaCampaignHost
 ): void {
   ctrl.campTab = tab
+  ctrl.toastText = ''
+  ctrl.toastTimer = 0
   host.onSound?.('tap')
   host.onChanged()
 }

@@ -41,7 +41,7 @@ import {
 import { facingVector, vectorToFacing } from './types.ts'
 import type { FacingDir } from './types.ts'
 
-function summarizeEvents(action: ArenaAction, events: readonly ArenaSimEvent[]): string {
+function summarizeEvents(state: ArenaState, action: ArenaAction, events: readonly ArenaSimEvent[]): string {
   const kos = events.filter((e) => e.kind === 'ko').length
   const detonations = events.filter((e) => e.kind === 'pulse_detonate').length
   const slams = events.filter((e) => e.kind === 'wall_slam' || e.kind === 'collision' || e.kind === 'cliff_drop').length
@@ -50,7 +50,9 @@ function summarizeEvents(action: ArenaAction, events: readonly ArenaSimEvent[]):
   if (action.kind === 'move') {
     parts.push(`Move to (${action.col},${action.row})`)
   } else if (action.kind === 'skill') {
-    parts.push(`Skill ${action.skillIndex} at (${action.col},${action.row})`)
+    const caster = getArenaUnit(state, action.unitId)
+    const spec = caster ? getArenaHeroSkills(caster)?.[action.skillIndex] : undefined
+    parts.push(`${spec ? spec.name : `Skill ${action.skillIndex}`} at (${action.col},${action.row})`)
   } else if (action.kind === 'card') {
     const spec = ARENA_USABLE_CARD_BY_ID[action.cardId]
     parts.push(`${spec ? spec.name : action.cardId} at (${action.col},${action.row})`)
@@ -102,7 +104,7 @@ export function applyArenaActionCore(state: ArenaState, action: ArenaAction): Ar
       toRow: action.row
     })
 
-    return { valid: true, events, summary: summarizeEvents(action, events) }
+    return { valid: true, events, summary: summarizeEvents(state, action, events) }
   }
 
   if (action.kind === 'skill') {
@@ -431,7 +433,7 @@ export function applyArenaActionCore(state: ArenaState, action: ArenaAction): Ar
     }
 
     checkBattleOutcome(state, events)
-    return { valid: true, events, summary: summarizeEvents(action, events) }
+    return { valid: true, events, summary: summarizeEvents(state, action, events) }
   }
 
   if (action.kind === 'card') {
@@ -648,11 +650,11 @@ export function applyArenaActionCore(state: ArenaState, action: ArenaAction): Ar
     }
 
     checkBattleOutcome(state, events)
-    return { valid: true, events, summary: summarizeEvents(action, events) }
+    return { valid: true, events, summary: summarizeEvents(state, action, events) }
   }
 
   // end_turn
   resolveEnemyTurn(state, events)
-  return { valid: true, events, summary: summarizeEvents(action, events) }
+  return { valid: true, events, summary: summarizeEvents(state, action, events) }
 }
 

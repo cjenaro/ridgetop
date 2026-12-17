@@ -4,7 +4,7 @@ import { isTestingActive } from 'ridgetop/testing'
 import { CHAPTERS, CHAPTER_BY_ID, EQUIPMENT_BY_ID, HERO_SPECS, RARITY_ORDER } from '../data.ts'
 import { CROWNLESS_DEEP_MAX_FLOOR, abandonBattle, areDiscoveryTipsEnabled, autoEquipBestFit, cancelAutoBattle, checkDiscoveryTipForBattle, clearSave, createInitialState, dismissDiscoveryTip, draftEndlessBlessing, formatEndlessBiomeLabel, getActiveDiscoveryTip, getHeroByUid, getNextRecommendedStage, getSelectedCrownlessDeepFloor, getStageMasteryRecord, getTutorialSteps, getWorldMapEventById, getWorldMapStageVisibility, isCrownlessDeepStage, isEndlessUnlocked, isStageUnlocked, resetDiscoveryTips, restoreBattleState, selectEndlessWaveStage, setActionCameraEnabled, setDiscoveryTipsEnabled, setSelectedCrownlessDeepFloor, skipAllDiscoveryTips, startChapterBattle, startEndlessRun, startWorldEventBattle, syncTurnBoundaryTracker, isActionCameraEnabled } from '../simulation.ts'
 import type { CodexTab, DiscoveryTipSpec } from '../simulation.ts'
-import { checkDiscoveryTipForArenaCampaign, dismissScreenDiscoveryTip, getActiveScreenDiscoveryTip } from '../discovery-tips.ts'
+import { dismissScreenDiscoveryTip, getActiveScreenDiscoveryTip } from '../discovery-tips.ts'
 import type { DiscoveryTipScreen } from '../discovery-tips.ts'
 import type { BattleSaveSnapshot, EndlessBlessingId, OwnedEquipCard } from '../types.ts'
 import { getUnlockedCampTabs, isCampTabUnlocked, shouldLaunchDirectlyIntoBattle1 } from '../progression-unlocks.ts'
@@ -16,10 +16,11 @@ import { toCampTabId, fromCampTabId, saveNow, showToast, clearArmoryHover, clear
 import type { Screen, CampTab, CrownshardSession } from './session-state.ts'
 import { createArenaControllerState, createArenaControllerStateFromArena, getArenaHighlightedTiles, resetArenaControllerState, resetArenaControllerStateFromArena, resolveArenaHoverPreview } from './arena-controller.ts'
 import type { ArenaBattleSource, ArenaControllerHost } from './arena-controller.ts'
-import { ARENA_CAMPAIGN_STAGE_BY_ID, createArenaStateForCampaignStage } from '../arena-campaign.ts'
-import { applyArenaLoadout } from '../arena-perks.ts'
+import { ARENA_CAMPAIGN_STAGES, ARENA_CAMPAIGN_STAGE_BY_ID, createArenaStateForCampaignStage, getNextArenaCampaignStage, isArenaCampaignStageUnlocked } from '../arena-campaign.ts'
+import { focusDioramaOnStage } from '../world-map-3d.ts'
+import { applyArenaLoadout, createInitialArenaProgress } from '../arena-perks.ts'
 import { loadArenaProgress, saveArenaProgress } from '../arena-progress-store.ts'
-import { closeMechanicTip, computeArenaMapBoardBand, createArenaCampaignControllerState, recordBattleResult } from './arena-campaign-controller.ts'
+import { computeArenaMapBoardBand, createArenaCampaignControllerState, recordBattleResult } from './arena-campaign-controller.ts'
 import type { ArenaCampaignControllerState, ArenaCampaignHost } from './arena-campaign-controller.ts'
 import { createArenaState } from '../arena-sim.ts'
 import type { ArenaState } from '../arena-sim.ts'
@@ -30,13 +31,12 @@ export type { Screen, CampTab, WorldInspectorTab, ArmoryFilter, ForgeCategory, P
 
 export type SceneTransitionKind = 'none' | 'wipe' | 'dissolve'
 
-export type WebLaunchRoute = 'shard_battle' | 'shard_map'
+export type WebLaunchRoute = 'title' | 'shard_battle' | 'shard_map'
 
 /**
  * Pure default entry decision for the web build when no explicit campaign/arena URL override is present.
- * The web build has a single playable mode (the Shard campaign); any classic save in storage is ignored.
- * - Shard progress exists: open the Shard map.
- * - Brand new profile: launch directly into Shard Battle 1 (border_watch).
+ * Always lands on the polished Title Screen so the player sees the diorama, framing, and entry CTA
+ * rather than being dropped cold into combat.
  */
 export interface WebLaunchInput {
   readonly hasShardProgress: boolean
@@ -48,8 +48,8 @@ export interface WebLaunchInput {
   readonly arenaSupported?: boolean
 }
 
-export function decideWebLaunch(input: WebLaunchInput): WebLaunchRoute {
-  return input.hasShardProgress ? 'shard_map' : 'shard_battle'
+export function decideWebLaunch(_input: WebLaunchInput): WebLaunchRoute {
+  return 'title'
 }
 
   export function triggerOtaRestart(s: CrownshardSession) {
@@ -260,11 +260,26 @@ export function decideWebLaunch(input: WebLaunchInput): WebLaunchRoute {
         backFromArenaCamp(s)
       },
       onEnterSandbox: (presetIndex) => openArena(s, presetIndex),
+      onStageSelected: (stageId) => {
+        const ch = CHAPTER_BY_ID[stageId]
+        if (ch) focusDioramaOnStage(s.worldMap3DCam, ch.mapX, ch.mapY)
+      },
+      onMapModeChanged: (mode) => {
+        if (mode === 'campaign' && s.arenaCampaign) {
+          const ch = CHAPTER_BY_ID[s.arenaCampaign.selectedStageId]
+          if (ch) focusDioramaOnStage(s.worldMap3DCam, ch.mapX, ch.mapY)
+        }
+      },
       onSound: (kind) => {
         if (kind === 'tap') s.state.sounds.push({ kind: 'card', pitch: 1.1 })
-        else if (kind === 'buy') s.state.sounds.push({ kind: 'magic', pitch: 1.18 })
-        else if (kind === 'equip') s.state.sounds.push({ kind: 'card', pitch: 1.04 })
-        else if (kind === 'error') s.state.sounds.push({ kind: 'ko', pitch: 0.9 })
+        else if (kind === 'buy') s.state.sounds.push({ kind: 'pack', rarity: 'rare' })
+        else if (kind === 'equip') s.state.sounds.push({ kind: 'equip' })
+        else if (kind === 'error') s.state.sounds.push({ kind: 'ko', pitch: 0.88 })
+      },
+      onEquipFlourish: (heroKey, accentHex) => {
+        const classId = heroKey === 'aldric' ? 'knight' : heroKey === 'vesper' ? 'mage' : 'archer'
+        const hero = s.state.campaign.heroes.find((entry) => entry.heroId === classId)
+        s.scene.triggerCampEquipFlourish(hero?.uid ?? heroKey, undefined, accentHex)
       }
     }
   }
@@ -284,6 +299,12 @@ export function decideWebLaunch(input: WebLaunchInput): WebLaunchRoute {
       },
       onExitToTitle() {
         s.audio.unlock()
+        if (s.screen === 'arena' && s.arenaCtrl?.source === 'blueprint') {
+          if (typeof window !== 'undefined' && window.location) {
+            window.location.href = '/level-editor.html'
+            return
+          }
+        }
         if (s.screen === 'arena' && s.arenaCtrl?.arena.stageId) {
           openArenaCampaignMap(s)
           return
@@ -312,7 +333,17 @@ export function decideWebLaunch(input: WebLaunchInput): WebLaunchRoute {
         openArenaCampaignMap(s)
       },
       getCampaignProgress() {
-        return s.arenaCampaign ? s.arenaCampaign.progress : null
+        return s.arenaCampaign
+          ? { clearedStageIds: s.arenaCampaign.progress.clearedStageIds, gold: s.arenaCampaign.progress.gold }
+          : null
+      },
+      onSoundEvent(event) {
+        s.state.sounds.push(event)
+      },
+      onVisualEvents(events) {
+        if (s.arenaCtrl) {
+          s.scene.triggerArenaEvents?.(s.arenaCtrl.arena, events)
+        }
       },
       onSound(kind) {
         if (kind === 'tap') s.state.sounds.push({ kind: 'card', pitch: 1.1 })
@@ -320,7 +351,7 @@ export function decideWebLaunch(input: WebLaunchInput): WebLaunchRoute {
         else if (kind === 'hit') s.state.sounds.push({ kind: 'hit', pitch: 1.08 })
         else if (kind === 'shard') s.state.sounds.push({ kind: 'magic', pitch: 1.24 })
         else if (kind === 'victory') s.state.sounds.push({ kind: 'victory' })
-        else if (kind === 'defeat') s.state.sounds.push({ kind: 'ko', pitch: 0.85 })
+        else if (kind === 'defeat') s.state.sounds.push({ kind: 'defeat' })
       }
     }
   }
@@ -338,6 +369,7 @@ export function decideWebLaunch(input: WebLaunchInput): WebLaunchRoute {
     s.scene.resetCamera()
     s.scene.setCameraYaw(0, true)
     s.scene.setHoveredCell(null)
+    s.gridCursor.active = false
     if (instant) {
       commitScreen(s, 'arena')
     } else {
@@ -360,14 +392,13 @@ export function decideWebLaunch(input: WebLaunchInput): WebLaunchRoute {
     } else {
       resetArenaControllerStateFromArena(s.arenaCtrl, arena, resolvedSource)
     }
-    if (arena.stageId && ARENA_CAMPAIGN_STAGE_BY_ID[arena.stageId]) {
-      checkDiscoveryTipForArenaCampaign(s.state.campaign, arena.stageId)
-    } else if (s.state.campaign.activeScreenTipId?.startsWith('arena_')) {
+    if (s.state.campaign.activeScreenTipId?.startsWith('arena_')) {
       s.state.campaign.activeScreenTipId = null
     }
     s.scene.resetCamera()
     s.scene.setCameraYaw(0, true)
     s.scene.setHoveredCell(null)
+    s.gridCursor.active = false
     if (instant) {
       commitScreen(s, 'arena')
     } else {
@@ -376,33 +407,22 @@ export function decideWebLaunch(input: WebLaunchInput): WebLaunchRoute {
     s.renderer.canvas.focus()
   }
 
-  const arenaMapPopoverDismissWatch = new WeakSet<CrownshardSession>()
-
-  function ensureArenaMapPopoverDismiss(s: CrownshardSession) {
-    if (arenaMapPopoverDismissWatch.has(s)) return
-    arenaMapPopoverDismissWatch.add(s)
-    s.uiCanvas.addEventListener('pointerdown', event => {
-      if (s.screen !== 'arena_map') return
-      const ctrl = s.arenaCampaign
-      if (!ctrl || !ctrl.mechanicTipOpen) return
-      const box = s.uiCanvas.getBoundingClientRect()
-      const x = event.clientX - box.left
-      const y = event.clientY - box.top
-      const inside = (rect: { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | undefined): boolean =>
-        Boolean(rect && x >= rect.x && x <= rect.x + rect.width && y >= rect.y && y <= rect.y + rect.height)
-      if (inside(s.ui.rects.get('arena-map-mechanic-popover')) || inside(s.ui.rects.get('arena-map-mechanic-title'))) return
-      closeMechanicTip(ctrl, createArenaCampaignHost(s))
-    })
-  }
-
   export function openArenaCampaignMap(s: CrownshardSession, instant = false) {
     s.audio.unlock()
     const ctrl = ensureArenaCampaign(s)
     ctrl.mechanicTipOpen = false
-    ensureArenaMapPopoverDismiss(s)
     s.scene.resetCamera()
     s.scene.setCameraYaw(0, true)
     s.scene.setHoveredCell(null)
+    const targetZoom = defaultWorldMapZoom(s)
+    const selectedChapter = CHAPTER_BY_ID[ctrl.selectedStageId]
+    resetWorldMapOverview(s, true)
+    if (targetZoom > 1.05 && selectedChapter) {
+      focusDioramaOnStage(s.worldMap3DCam, selectedChapter.mapX, selectedChapter.mapY, targetZoom, true)
+    } else {
+      // Frame the 10 Shard Campaign stages across Solis Vale -> Eclipse Throne cleanly
+      focusDioramaOnStage(s.worldMap3DCam, 0.40, 0.44, 1.08, true)
+    }
     if (instant) {
       commitScreen(s, 'arena_map')
     } else {
@@ -412,7 +432,9 @@ export function decideWebLaunch(input: WebLaunchInput): WebLaunchRoute {
 
   export function openArenaCamp(s: CrownshardSession) {
     s.audio.unlock()
-    ensureArenaCampaign(s)
+    const ctrl = ensureArenaCampaign(s)
+    ctrl.toastText = ''
+    ctrl.toastTimer = 0
     setScreen(s, 'arena_camp')
   }
 
@@ -436,12 +458,44 @@ export function decideWebLaunch(input: WebLaunchInput): WebLaunchRoute {
     openArenaBattleState(s, arena, instant, 'campaign')
   }
 
+  export function startNewArenaCampaign(s: CrownshardSession, instant = false) {
+    s.audio.unlock()
+    const fresh = createInitialArenaProgress()
+    s.arenaCampaign = createArenaCampaignControllerState(fresh)
+    saveArenaProgress(s.page.storage, fresh)
+    s.uiDirty = true
+    s.hudRev++
+    openArenaCampaignStage(s, 'border_watch', instant)
+  }
+
   export function renderCurrentStage(s: CrownshardSession, w: number, h: number, renderDt: number) {
     if (s.screen === 'arena_map' && s.arenaCampaign) {
       const mapCtrl = s.arenaCampaign
-      const previewArena = mapCtrl.mapMode === 'sandbox'
-        ? createArenaState(mapCtrl.selectedPresetIndex)
-        : createArenaStateForCampaignStage(mapCtrl.selectedStageId)
+      if (mapCtrl.mapMode === 'campaign') {
+        const clearedIds = new Set(mapCtrl.progress.clearedStageIds)
+        const unlockedIds = new Set(
+          ARENA_CAMPAIGN_STAGES
+            .filter((stage) => isArenaCampaignStageUnlocked(mapCtrl.progress.clearedStageIds, stage.stageId))
+            .map((stage) => stage.stageId)
+        )
+        const visibleStageIds = new Set(ARENA_CAMPAIGN_STAGES.map((stage) => stage.stageId))
+        const nextRecommended = getNextArenaCampaignStage(mapCtrl.progress.clearedStageIds)
+        return s.scene.renderWorldMap3D(s.state, s.worldMap3DCam, {
+          dt: renderDt,
+          width: w,
+          height: h,
+          time: s.worldMapTime,
+          selectedStageId: mapCtrl.selectedStageId,
+          recommendedStageId: nextRecommended.stageId,
+          clearedIds,
+          unlockedIds,
+          visibleStageIds,
+          mastered3StarIds: clearedIds,
+          selectedEventId: null,
+          events: []
+        })
+      }
+      const previewArena = createArenaState(mapCtrl.selectedPresetIndex)
       const vp = getViewportProfile(s, w, h)
       return s.scene.renderArena(previewArena, renderDt, w, h, {
         hoveredCell: null,
@@ -457,16 +511,27 @@ export function decideWebLaunch(input: WebLaunchInput): WebLaunchRoute {
       const ctrl = s.arenaCtrl
       const highlights = getArenaHighlightedTiles(ctrl)
       const preview = resolveArenaHoverPreview(ctrl)
-      const pendingDirOrigin = ctrl.armed.kind === 'card' && ctrl.armed.cardId === 'gale_shift'
-        ? (ctrl.armed.shiftTarget ?? null)
-        : null
+      const pendingDirOrigin =
+        ctrl.armed.kind === 'card' && (ctrl.armed.cardId === 'gale_shift' || ctrl.armed.cardId === 'aftershock')
+          ? (ctrl.armed.shiftTarget ?? null)
+          : null
+      const gridCursorMode: 'attack' | 'normal' =
+        ctrl.armed.kind === 'skill' || ctrl.armed.kind === 'card'
+          ? 'attack'
+          : 'normal'
+      const arenaGridCursor =
+        s.gridCursor.active && !ctrl.enemyPlayback && s.gridCursor.col >= 0 && s.gridCursor.row >= 0
+          ? { col: s.gridCursor.col, row: s.gridCursor.row, active: true, mode: gridCursorMode }
+          : null
       return s.scene.renderArena(ctrl.arena, renderDt, w, h, {
-        hoveredCell: ctrl.hoveredCell,
-        selectedHeroId: ctrl.selectedHeroId,
-        moveTiles: highlights.moveTiles,
-        targetTiles: highlights.targetTiles,
-        preview,
-        pendingDirOrigin
+        hoveredCell: ctrl.enemyPlayback ? null : ctrl.hoveredCell,
+        selectedHeroId: ctrl.enemyPlayback ? null : ctrl.selectedHeroId,
+        moveTiles: ctrl.enemyPlayback ? [] : highlights.moveTiles,
+        targetTiles: ctrl.enemyPlayback ? [] : highlights.targetTiles,
+        preview: ctrl.enemyPlayback ? null : preview,
+        pendingDirOrigin: ctrl.enemyPlayback ? null : pendingDirOrigin,
+        enemyPlayback: ctrl.enemyPlayback,
+        gridCursor: arenaGridCursor
       })
     }
     if (s.screen === 'world' && !s.state.battle) {
@@ -929,8 +994,7 @@ export function decideWebLaunch(input: WebLaunchInput): WebLaunchRoute {
   export function getVisibleTutorialScreen(s: CrownshardSession): DiscoveryTipScreen | null {
     if (!areDiscoveryTipsEnabled(s.state.campaign)) return null
     if (s.screen === 'arena') {
-      if (s.focusMode) return null
-      return getActiveScreenDiscoveryTip(s.state.campaign, 'battle') ? 'battle' : null
+      return null
     }
     if (s.screen === 'battle') {
       if (s.focusMode || s.combatLogOpen) return null

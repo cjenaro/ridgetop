@@ -78,6 +78,7 @@ export {
 } from './arena-impulse.ts'
 export {
   getArenaMoveTiles,
+  findArenaMovePath,
   getArenaSkillTargetTiles,
   getArenaCardTargetTiles
 } from './arena-movement.ts'

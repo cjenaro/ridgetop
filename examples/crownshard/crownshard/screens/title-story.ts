@@ -5,11 +5,64 @@ import { STAGE_TIER_SPECS, areDiscoveryTipsEnabled, computeChallengeRewards, for
 import { drawButton, drawControlHints, drawDevVersionPill, drawLabel, drawLetterbox, drawLootRow, drawModal, drawSettingRow, drawSheet, drawSpeakerPortrait, drawStoryHeading, drawTitleCard, drawTitleLogo, COLOR, TYPE } from '../ui-art.ts'
 import type { IconName } from '../ui-art.ts'
 import { formatDevVersionLabel } from '../ota-ui.ts'
-import { TITLE_HINTS_TOUCH, TITLE_HINTS, SPEAKER_PORTRAIT, getViewportProfile, formatResumableBattleLabel, resumeSavedBattle, discardResumableBattle, startCampaign, onPressDevVersionPill, openArenaCampaignMap, openWorldMap, launchBattle, setScreen, togglePerfOverlay, toggleMusic, toggleMute, toggleActionCameraSetting, toggleDiscoveryTipsSetting, resetDiscoveryTipsNow, retreatFromBattle } from '../app/session.ts'
+import { TITLE_HINTS_TOUCH, TITLE_HINTS, SPEAKER_PORTRAIT, getViewportProfile, formatResumableBattleLabel, resumeSavedBattle, discardResumableBattle, startCampaign, startNewArenaCampaign, onPressDevVersionPill, openArenaCampaignMap, openArenaCampaignStage, ensureArenaCampaign, openWorldMap, launchBattle, setScreen, showToast, togglePerfOverlay, toggleMusic, toggleMute, toggleActionCameraSetting, toggleDiscoveryTipsSetting, resetDiscoveryTipsNow, retreatFromBattle } from '../app/session.ts'
+import { ARENA_CAMPAIGN_STAGES } from '../arena-campaign.ts'
 import type { CrownshardSession } from '../app/session.ts'
 import { getStageChallenge } from '../app/world-map-controller.ts'
 
 export type ScreenSession = CrownshardSession
+
+const TITLE_HINTS_ARENA: readonly (readonly [string, string])[] = [
+  ['Arrows / Click', 'Cursor / Move'],
+  ['Enter / 1-4', 'Act / Skills'],
+  ['[ / ]', 'Snap 90°'],
+  ['Space / F', 'Wait / Face']
+]
+
+let tipsResetFeedbackUntil = 0
+let newCampaignConfirmUntil = 0
+
+function isNewCampaignConfirmActive(): boolean {
+  return Date.now() < newCampaignConfirmUntil
+}
+
+function onPressNewArenaCampaign(s: ScreenSession): void {
+  if (isNewCampaignConfirmActive()) {
+    newCampaignConfirmUntil = 0
+    startNewArenaCampaign(s)
+    return
+  }
+  newCampaignConfirmUntil = Date.now() + 3500
+  showToast(s, 'Click again to reset progress and start from Stage 1')
+  s.uiDirty = true
+  if (typeof s.hudRev === 'number') s.hudRev++
+  if (typeof window !== 'undefined' && typeof window.setTimeout === 'function') {
+    window.setTimeout(() => {
+      if (!isNewCampaignConfirmActive()) {
+        s.uiDirty = true
+        if (typeof s.hudRev === 'number') s.hudRev++
+      }
+    }, 3550)
+  }
+}
+
+function triggerReplayTutorialsFeedback(s: ScreenSession): void {
+  resetDiscoveryTipsNow(s)
+  tipsResetFeedbackUntil = Date.now() + 2000
+  showToast(s, 'Tutorials reset!')
+  s.uiDirty = true
+  if (typeof s.hudRev === 'number') s.hudRev++
+  if (typeof window !== 'undefined' && typeof window.setTimeout === 'function') {
+    window.setTimeout(() => {
+      s.uiDirty = true
+      if (typeof s.hudRev === 'number') s.hudRev++
+    }, 2050)
+  }
+}
+
+function isTipsResetFeedbackActive(): boolean {
+  return Date.now() < tipsResetFeedbackUntil
+}
 
   // =========================================================================
   // TITLE SCREEN
@@ -18,7 +71,10 @@ export type ScreenSession = CrownshardSession
   export function buildTitleTree(s: ScreenSession, w: number, h: number): LayoutNode {
     const vp = getViewportProfile(s, w, h)
     const mobile = vp.isPortraitPhone
+    const narrow = w < 480
     const shortH = vp.isLandscapePhone || h < 480
+    const touchTargets = vp.isPhone || vp.isTouchPrimary
+    const compactDesktop = !shortH && !narrow && !touchTargets
     const hasBattleSave = Boolean(s.resumableBattle)
     const hasSave = hasBattleSave || Boolean(s.existingSave && (s.existingSave.campaign.battlesWon > 0 || s.existingSave.campaign.packsOpened > 0))
     const playLabel = hasSave
@@ -28,14 +84,23 @@ export type ScreenSession = CrownshardSession
       ? formatResumableBattleLabel(s, s.resumableBattle, mobile || shortH)
       : ''
 
-    const logoH = shortH ? Math.min(104, Math.round(h * 0.28)) : Math.min(138, Math.round(h * 0.22))
-    const cardW = Math.min(w - 28, shortH ? (s.arenaSupported ? 560 : 460) : 520)
-    const btnH = shortH ? 44 : 48
-    const settingH = 44
+    const logoH = shortH
+      ? Math.min(104, Math.round(h * 0.28))
+      : narrow
+        ? Math.min(108, Math.round(h * 0.14))
+        : compactDesktop
+          ? Math.min(118, Math.round(h * 0.17))
+          : Math.min(132, Math.round(h * 0.2))
+    const cardW = narrow
+      ? Math.min(w - 20, 440)
+      : Math.min(w - 28, shortH ? (s.arenaSupported ? 560 : 460) : 560)
+    const btnH = touchTargets ? 44 : compactDesktop ? 42 : 46
+    const settingH = touchTargets ? 44 : compactDesktop ? 32 : 40
     const devVersionLabel = formatDevVersionLabel(s.otaState.status, {
       isLocalWeb: s.isLocalWebHost,
       checking: s.otaState.checking
     })
+    const tipsResetActive = isTipsResetFeedbackActive()
 
     const settingButton = (
       id: string,
@@ -43,9 +108,10 @@ export type ScreenSession = CrownshardSession
       drawTitle: string,
       icon: IconName,
       on: boolean,
-      onPress: () => void
+      onPress: () => void,
+      fullWidth = false
     ): LayoutNode => boxNode({
-      id, style: { grow: 1, height: settingH },
+      id, style: fullWidth ? { height: settingH } : { grow: 1, height: settingH },
       widget: {
         type: 'button',
         label,
@@ -56,37 +122,170 @@ export type ScreenSession = CrownshardSession
       }
     })
 
+    const shardProgress = s.arenaSupported ? s.arenaCampaign?.progress : null
+    const shardClearedCount = shardProgress?.clearedStageIds.length ?? 0
+    const hasShardProgress = Boolean(
+      shardProgress && (shardProgress.clearedStageIds.length > 0 || shardProgress.openedPackCount > 0 || shardProgress.gold > 0)
+    )
+    const shardPrimaryLabel = hasShardProgress
+      ? `Continue (${shardClearedCount}/${ARENA_CAMPAIGN_STAGES.length})`
+      : 'Shard Campaign'
+
+    const tipsResetButton = (height: number, grow?: number): LayoutNode => boxNode({
+      id: 'cs-tips-reset',
+      style: grow !== undefined ? { grow, height } : { height },
+      widget: {
+        type: 'button',
+        label: tipsResetActive ? 'Tutorials reset!' : 'Replay Tutorials',
+        onPress: () => triggerReplayTutorialsFeedback(s),
+        draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawButton(
+          ctx,
+          rect,
+          tipsResetActive ? 'Tutorials reset!' : 'Replay Tutorials',
+          st,
+          {
+            variant: tipsResetActive ? 'success' : 'secondary',
+            icon: tipsResetActive ? 'check' : undefined,
+            size: compactDesktop ? 11.5 : 12.5
+          }
+        )
+      }
+    })
+
+    const devVersionButton = (label: string, height: number, grow?: number): LayoutNode => boxNode({
+      id: 'cs-dev-version',
+      style: grow !== undefined ? { grow, height } : { height },
+      widget: {
+        type: 'button',
+        label,
+        onPress: () => onPressDevVersionPill(s),
+        draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawDevVersionPill(
+          ctx, rect, label, st, { highlight: Boolean(s.otaState.pending) }
+        )
+      }
+    })
+
     const shardSettings: LayoutNode[] = []
+    let devVersionInline = false
     if (s.arenaSupported) {
-      shardSettings.push(
-        row({ id: 't-settings-a', style: { height: settingH, gap: 6 } }, [
-          settingButton('cs-music', 'Music', 'Background Music', 'music', s.audio.isMusicEnabled(), () => toggleMusic(s)),
-          settingButton('cs-mute', 'Audio', 'Master Audio', s.audio.isMuted() ? 'mute' : 'volume', !s.audio.isMuted(), () => toggleMute(s))
-        ]),
-        row({ id: 't-settings-b', style: { height: settingH, gap: 6 } }, [
-          settingButton('cs-tips-toggle', 'Tutorials', 'Tutorials', 'sparkle', areDiscoveryTipsEnabled(s.state.campaign), () => toggleDiscoveryTipsSetting(s)),
-          settingButton('cs-setting-action-camera', 'Action Camera', 'Action Camera', 'target', isActionCameraEnabled(s.state.campaign), () => toggleActionCameraSetting(s))
-        ])
-      )
-      if (!shortH) {
-        shardSettings.push(row({ id: 't-settings-c', style: { height: settingH, gap: 6 } }, [
-          boxNode({
-            id: 'cs-tips-reset', style: { grow: 1, height: settingH },
-            widget: {
-              type: 'button', label: 'Replay Tutorials', onPress: () => resetDiscoveryTipsNow(s),
-              draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawButton(
-                ctx, rect, 'Replay Tutorials', st, { variant: 'secondary', size: 12.5 }
-              )
-            }
-          })
-        ]))
+      if (narrow) {
+        shardSettings.push(
+          settingButton('cs-music', 'Music', 'Music', 'music', s.audio.isMusicEnabled(), () => toggleMusic(s), true),
+          settingButton('cs-mute', 'Audio', 'Master Audio', s.audio.isMuted() ? 'mute' : 'volume', !s.audio.isMuted(), () => toggleMute(s), true),
+          settingButton('cs-tips-toggle', 'Tutorials', 'Tutorials', 'sparkle', areDiscoveryTipsEnabled(s.state.campaign), () => toggleDiscoveryTipsSetting(s), true),
+          settingButton('cs-setting-action-camera', 'Action Camera', 'Action Camera', 'target', isActionCameraEnabled(s.state.campaign), () => toggleActionCameraSetting(s), true)
+        )
+        if (!shortH) {
+          shardSettings.push(tipsResetButton(settingH))
+        }
+      } else {
+        shardSettings.push(
+          row({ id: 't-settings-a', style: { height: settingH, gap: 6 } }, [
+            settingButton('cs-music', 'Music', 'Music', 'music', s.audio.isMusicEnabled(), () => toggleMusic(s)),
+            settingButton('cs-mute', 'Audio', 'Master Audio', s.audio.isMuted() ? 'mute' : 'volume', !s.audio.isMuted(), () => toggleMute(s))
+          ]),
+          row({ id: 't-settings-b', style: { height: settingH, gap: 6 } }, [
+            settingButton('cs-tips-toggle', 'Tutorials', 'Tutorials', 'sparkle', areDiscoveryTipsEnabled(s.state.campaign), () => toggleDiscoveryTipsSetting(s)),
+            settingButton('cs-setting-action-camera', 'Action Camera', 'Action Camera', 'target', isActionCameraEnabled(s.state.campaign), () => toggleActionCameraSetting(s))
+          ])
+        )
+        if (!shortH) {
+          if (compactDesktop && devVersionLabel) {
+            devVersionInline = true
+            shardSettings.push(row({ id: 't-settings-c', style: { height: 28, gap: 6 } }, [
+              tipsResetButton(28, 1),
+              devVersionButton(devVersionLabel, 28, 1)
+            ]))
+          } else {
+            shardSettings.push(row({ id: 't-settings-c', style: { height: settingH, gap: 6 } }, [
+              tipsResetButton(settingH, 1)
+            ]))
+          }
+        }
       }
     }
+
+    const shardCampaignBtn = (fullWidth: boolean): LayoutNode => boxNode({
+      id: 'cs-arena-campaign',
+      style: fullWidth ? { height: btnH } : { grow: 1.5, height: btnH },
+      widget: {
+        type: 'button',
+        label: shardPrimaryLabel,
+        primary: true,
+        onPress: () => {
+          const ctrl = ensureArenaCampaign(s)
+          const started = ctrl.progress.clearedStageIds.length > 0 || ctrl.progress.openedPackCount > 0 || ctrl.progress.gold > 0
+          if (started) openArenaCampaignMap(s)
+          else openArenaCampaignStage(s, 'border_watch')
+        },
+        draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawButton(
+          ctx, rect, shardPrimaryLabel, st, { variant: 'primary', icon: hasShardProgress ? 'map' : 'play', size: shortH ? 14 : 15 }
+        )
+      }
+    })
+
+    const shardMapBtn = (fullWidth: boolean): LayoutNode => boxNode({
+      id: 'cs-arena-map-shortcut',
+      style: fullWidth ? { height: btnH } : { grow: 1, height: btnH },
+      widget: {
+        type: 'button',
+        label: 'Campaign Map',
+        onPress: () => openArenaCampaignMap(s),
+        draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawButton(
+          ctx, rect, 'Campaign Map', st, { variant: 'secondary', icon: 'map', size: shortH ? 12.5 : 13 }
+        )
+      }
+    })
+
+    const confirmNewActive = isNewCampaignConfirmActive()
+    const newCampaignLabel = confirmNewActive ? 'Confirm New?' : 'New Campaign'
+    const shardNewBtn = (grow: number): LayoutNode => boxNode({
+      id: 'cs-arena-new',
+      style: { grow, height: btnH },
+      widget: {
+        type: 'button',
+        label: newCampaignLabel,
+        onPress: () => onPressNewArenaCampaign(s),
+        draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawButton(
+          ctx,
+          rect,
+          newCampaignLabel,
+          st,
+          {
+            variant: confirmNewActive ? 'danger' : 'secondary',
+            icon: confirmNewActive ? 'retreat' : 'auto',
+            size: shortH ? 12 : 12.5
+          }
+        )
+      }
+    })
+
+    const shardActionNodes: LayoutNode[] = narrow
+      ? (hasShardProgress
+        ? [
+            shardCampaignBtn(true),
+            row({ id: 't-shard-secondary', style: { height: btnH, gap: 8 } }, [
+              shardMapBtn(false),
+              shardNewBtn(1)
+            ])
+          ]
+        : [shardCampaignBtn(true), shardMapBtn(true)])
+      : [
+          row(
+            { id: 't-shard-actions', style: { height: btnH, gap: 8 } },
+            hasShardProgress
+              ? [shardCampaignBtn(false), shardMapBtn(false), shardNewBtn(0.95)]
+              : [shardCampaignBtn(false), shardMapBtn(false)]
+          )
+        ]
+
+    const showDesc = !shortH && (!narrow || h >= 680)
+    const desktopHints = s.arenaSupported ? TITLE_HINTS_ARENA : TITLE_HINTS
 
     return overlay({ id: 'root', style: { anchor: 'fill' } }, [
       boxNode({
         id: 'title-banner',
-        style: { anchor: 'top', width: Math.min(w - 24, 580), height: logoH, inset: shortH ? 8 : mobile ? 18 : 22, respectSafeArea: true },
+        style: { anchor: 'top', width: Math.min(w - 24, 580), height: logoH, inset: shortH ? 8 : narrow ? 12 : compactDesktop ? 14 : 18, respectSafeArea: true },
         widget: {
           type: 'panel',
           draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => drawTitleLogo(ctx, rect)
@@ -95,26 +294,35 @@ export type ScreenSession = CrownshardSession
       column({
         id: 'title-card',
         transition: { preset: 'slideUp', spring: 'sheet', distance: 26, exit: false },
-        style: { anchor: 'bottom', width: cardW, inset: shortH ? 10 : mobile ? 14 : 20, padding: shortH ? [10, 14] : [16, 18], gap: shortH ? 7 : 12, respectSafeArea: true },
+        style: {
+          anchor: 'bottom',
+          width: cardW,
+          inset: shortH ? 10 : narrow ? 10 : compactDesktop ? 12 : 16,
+          padding: shortH ? [10, 14] : narrow ? [10, 12] : compactDesktop ? [10, 14] : [14, 16],
+          gap: shortH ? 6 : narrow ? 6 : compactDesktop ? 6 : 10,
+          respectSafeArea: true
+        },
         widget: {
           type: 'panel',
           blocksPointer: true,
           draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => drawTitleCard(ctx, rect)
         }
       }, [
-        ...(shortH ? [] : [boxNode({
+        ...(showDesc ? [boxNode({
           id: 't-desc',
-          style: { height: mobile ? 52 : 32 },
+          style: { height: narrow ? 38 : compactDesktop ? 26 : 34 },
           widget: {
             type: 'panel',
             draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => drawLabel(
               ctx,
               rect,
-              'Tactical grid combat meets deckbuilding. Collect relic gear, unseal card packs, and ascend heroes to Tier 3.',
-              { size: 12.5, weight: 500, color: COLOR.muted, align: 'center', wrap: true, lineHeight: 16.5 }
+              s.arenaSupported
+                ? 'Read telegraphed beams, shove foes into chasms, bend rays with Prisms, and chain Pulse blasts.'
+                : 'Tactical grid combat meets deckbuilding. Collect relic gear, unseal card packs, and ascend heroes to Tier 3.',
+              { size: compactDesktop ? 11.5 : 12, weight: 500, color: COLOR.muted, align: 'center', wrap: true, lineHeight: compactDesktop ? 13.5 : 15.5 }
             )
           }
-        })]),
+        })] : []),
         ...(!s.arenaSupported && hasBattleSave ? [row({ id: 't-resume', style: { height: btnH, gap: 8 } }, [
           boxNode({
             id: 'cs-resume-battle', style: { grow: 2.5, height: btnH },
@@ -140,20 +348,7 @@ export type ScreenSession = CrownshardSession
             }
           })
         ])] : []),
-        ...(s.arenaSupported ? [row({ id: 't-shard-actions', style: { height: btnH, gap: 10 } }, [
-          boxNode({
-            id: 'cs-arena-campaign', style: { grow: 1, height: btnH },
-            widget: {
-              type: 'button',
-              label: 'Shard Campaign',
-              primary: true,
-              onPress: () => openArenaCampaignMap(s),
-              draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawButton(
-                ctx, rect, 'Shard Campaign', st, { variant: 'primary', icon: 'sparkle', size: shortH ? 14 : 15 }
-              )
-            }
-          })
-        ]), ...shardSettings] : [row({ id: 't-actions', style: { height: btnH, gap: 10 } }, [
+        ...(s.arenaSupported ? [...shardActionNodes, ...shardSettings] : [row({ id: 't-actions', style: { height: btnH, gap: 10 } }, [
           boxNode({
             id: 'cs-play', style: { grow: 1.5, height: btnH },
             widget: {
@@ -182,24 +377,13 @@ export type ScreenSession = CrownshardSession
             }
           })
         ])]),
-        ...(devVersionLabel ? [boxNode({
-          id: 'cs-dev-version',
-          style: { height: vp.isPhone || vp.isTouchPrimary ? 44 : 24 },
-          widget: {
-            type: 'button',
-            label: devVersionLabel,
-            onPress: () => onPressDevVersionPill(s),
-            draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawDevVersionPill(
-              ctx, rect, devVersionLabel, st, { highlight: Boolean(s.otaState.pending) }
-            )
-          }
-        })] : []),
-        ...(mobile || shortH ? [] : [boxNode({
+        ...(devVersionLabel && !devVersionInline ? [devVersionButton(devVersionLabel, touchTargets ? 44 : 24)] : []),
+        ...(mobile || shortH || narrow ? [] : [boxNode({
           id: 't-help',
           style: { height: 18 },
           widget: {
             type: 'panel',
-            draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => drawControlHints(ctx, rect, vp.isTouchPrimary ? TITLE_HINTS_TOUCH : TITLE_HINTS)
+            draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => drawControlHints(ctx, rect, vp.isTouchPrimary ? TITLE_HINTS_TOUCH : desktopHints)
           }
         })])
       ])

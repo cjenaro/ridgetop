@@ -167,13 +167,15 @@ export function detectInitialInputModality(): InputModality {
   if (typeof window === 'undefined') return 'keyboard_mouse'
   try {
     const coarse = Boolean(window.matchMedia?.('(pointer: coarse)')?.matches)
-    const noHover = Boolean(window.matchMedia?.('(hover: none)')?.matches)
+    const fine = Boolean(window.matchMedia?.('(pointer: fine)')?.matches)
+    if (coarse && !fine) return 'touch'
     const touchCapableCompact =
+      !fine &&
       typeof navigator !== 'undefined' &&
       typeof navigator.maxTouchPoints === 'number' &&
       navigator.maxTouchPoints > 0 &&
       window.innerWidth < 1100
-    return coarse || noHover || touchCapableCompact ? 'touch' : 'keyboard_mouse'
+    return touchCapableCompact ? 'touch' : 'keyboard_mouse'
   } catch {
     return 'keyboard_mouse'
   }

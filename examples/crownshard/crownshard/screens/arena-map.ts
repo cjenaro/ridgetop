@@ -5,17 +5,14 @@ import {
   isArenaCampaignStageUnlocked
 } from '../arena-campaign.ts'
 import type { ArenaCampaignCurveBand, ArenaCampaignStageSpec } from '../arena-campaign.ts'
-import { ARENA_PRESETS } from '../arena-sim.ts'
+import { CHAPTER_BY_ID } from '../data.ts'
+import { buildDioramaLandmarks, getDioramaFlyInProgress } from '../world-map-3d.ts'
+import type { WorldMap3DCamera } from '../world-map-3d.ts'
 import {
-  computeArenaMapBoardBand,
-  deploySandboxPreset,
   deploySelectedStage,
   getArenaMapBandLayout,
-  selectSandboxPreset,
   selectStage,
-  setCampTab,
-  setMapMode,
-  toggleMechanicTip
+  setCampTab
 } from '../app/arena-campaign-controller.ts'
 import type {
   ArenaCampaignControllerState,
@@ -27,14 +24,29 @@ import {
   drawButton,
   drawChip,
   drawIcon,
+  drawIconButton,
   drawPanel,
-  drawParagraph,
   drawSurface,
-  drawTab,
   drawText,
+  drawWorldMap3DOverlay,
+  drawWorldMapNode,
   measureText
 } from '../ui-art.ts'
+import type { ProjectedRegionBanner } from '../ui-art.ts'
 import type { ViewportProfile } from '../viewport-profile.ts'
+
+export interface ArenaWorldMapView {
+  readonly projectPoint: (
+    normX: number,
+    normY: number,
+    w: number,
+    h: number,
+    yOffset?: number
+  ) => { readonly x: number; readonly y: number; readonly depth: number } | null
+  readonly cam: WorldMap3DCamera
+  readonly time: number
+  readonly onResetCamera?: () => void
+}
 
 type StageNodeState = 'cleared' | 'available' | 'locked'
 
@@ -54,26 +66,18 @@ const CURVE_BAND_COLORS: Readonly<Record<ArenaCampaignCurveBand, string>> = {
   gambit: COLOR.danger
 }
 
-const SANDBOX_SHORT_LABELS: Readonly<Record<0 | 1 | 2 | 3, string>> = {
-  0: 'Causeway',
-  1: 'Prism',
-  2: 'Caldera',
-  3: 'Gambit'
-}
-
 const STAGE_SHORT_LABELS: Readonly<Record<string, string>> = {
   border_watch: 'Border',
-  miller_ford: "Millers'",
-  sunken_bridge: 'Sunken',
-  lantern_crypt: 'Lantern',
-  frostspire_pass: 'Frostspire',
-  obsidian_gate: 'Obsidian',
-  eclipse_throne: 'Eclipse'
+  miller_ford: 'Ford',
+  sunken_bridge: 'Bridge',
+  briar_hollow: 'Briar',
+  lantern_crypt: 'Crypt',
+  whispering_barrow: 'Barrow',
+  frostspire_pass: 'Pass',
+  frozen_lake: 'Tarn',
+  obsidian_gate: 'Gate',
+  eclipse_throne: 'Throne'
 }
-
-const SANDBOX_MECHANIC_TITLE = 'Free Play Arena'
-const SANDBOX_MECHANIC_TIP =
-  'Deploy into any preset for a full-handed skirmish. Use Campaign mode to progress stages and earn rewards.'
 
 function getStageNodeState(
   stage: ArenaCampaignStageSpec,
@@ -87,61 +91,6 @@ function getStageNodeState(
 function getSelectedStage(ctrl: ArenaCampaignControllerState): ArenaCampaignStageSpec {
   const selected = ARENA_CAMPAIGN_STAGES.find((stage) => stage.stageId === ctrl.selectedStageId)
   return selected ?? ARENA_CAMPAIGN_STAGES[0]
-}
-
-function getSelectedPreset(ctrl: ArenaCampaignControllerState) {
-  return ARENA_PRESETS[ctrl.selectedPresetIndex] ?? ARENA_PRESETS[0]
-}
-
-function drawSandboxPresetNode(
-  ctx: CanvasRenderingContext2D,
-  rect: LayoutRect,
-  index: 0 | 1 | 2 | 3,
-  title: string,
-  selected: boolean,
-  st: CanvasWidgetDrawState
-): void {
-  const { x, y, width: w, height: h } = rect
-  const pressed = st.pressed && !st.disabled
-  const hot = (st.hovered || st.focused) && !st.disabled
-  const drawY = y + (pressed ? 2 : 0)
-  const drawH = Math.max(8, h - (pressed ? 2 : 0))
-  const faceH = Math.max(6, drawH - 3)
-  drawSurface(ctx, { x, y: drawY, width: w, height: drawH }, {
-    r: RADIUS.sm,
-    lipH: 3,
-    fill: selected ? '#4f78c7' : hot ? '#3d5182' : '#2d426d',
-    fillBot: selected ? '#274d99' : hot ? '#29395f' : '#202e50',
-    border: selected ? COLOR.accentHi : COLOR.outline,
-    glow: selected ? COLOR.glow : undefined
-  })
-  drawText(ctx, `${index + 1}`, x + 8, drawY + 15, {
-    size: 11,
-    weight: 900,
-    color: selected ? '#ffffff' : COLOR.accentHi,
-    display: true,
-    stroke: true,
-    strokeWidth: 2
-  })
-  drawIcon(ctx, selected ? 'flag' : 'sparkle', x + w - 14, drawY + 15, 11, selected ? COLOR.accentHi : COLOR.muted)
-  drawText(ctx, SANDBOX_SHORT_LABELS[index], x + w / 2, drawY + faceH - 17, {
-    size: w < 52 ? 8 : 9.5,
-    weight: 900,
-    color: COLOR.text,
-    align: 'center',
-    maxW: Math.max(18, w - 8),
-    display: true,
-    stroke: true,
-    strokeWidth: 1.8
-  })
-  drawText(ctx, title, x + w / 2, drawY + faceH - 5, {
-    size: 7,
-    weight: 800,
-    color: COLOR.muted,
-    align: 'center',
-    maxW: Math.max(18, w - 8),
-    display: true
-  })
 }
 
 function drawMapStageNode(
@@ -191,13 +140,13 @@ function drawMapStageNode(
   drawIcon(ctx, iconName, x + w - 14, topY, 11, iconColor)
 
   const titleY = drawY + faceH - 17
-  const shortLabel = STAGE_SHORT_LABELS[stage.stageId] ?? stage.title
+  const labelText = w >= 130 ? stage.title : (STAGE_SHORT_LABELS[stage.stageId] ?? stage.title)
   const maxLabelW = Math.max(18, w - 8)
-  let labelSize = w < 52 ? 8 : 9.5
-  while (labelSize > 7 && measureText(ctx, shortLabel, labelSize, 900, true) > maxLabelW) {
+  let labelSize = w >= 130 ? 10 : w < 52 ? 8 : 9.5
+  while (labelSize > 7 && measureText(ctx, labelText, labelSize, 900, true) > maxLabelW) {
     labelSize -= 0.5
   }
-  drawText(ctx, shortLabel, x + w / 2, titleY, {
+  drawText(ctx, labelText, x + w / 2, titleY, {
     size: labelSize,
     weight: 900,
     color: locked ? COLOR.muted : COLOR.text,
@@ -248,31 +197,6 @@ function buildStageRow(
   return row({ id: 'arena-map-stage-row', style: { height, gap: 4, align: 'center' } }, nodes)
 }
 
-function buildSandboxPresetRow(
-  ctrl: ArenaCampaignControllerState,
-  host: ArenaCampaignHost,
-  height: number
-): LayoutNode {
-  const nodes = ARENA_PRESETS.map((preset) => {
-    const selected = ctrl.selectedPresetIndex === preset.index
-    return boxNode({
-      id: `arena-map-preset-${preset.index}`,
-      style: { grow: 1, height },
-      widget: {
-        type: 'button',
-        label: preset.title,
-        selected,
-        onPress: () => {
-          selectSandboxPreset(ctrl, preset.index, host)
-        },
-        draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) =>
-          drawSandboxPresetNode(ctx, rect, preset.index, preset.title, selected, st)
-      }
-    })
-  })
-  return row({ id: 'arena-map-preset-row', style: { height, gap: 4, align: 'center' } }, nodes)
-}
-
 function buildRouteStrip(
   ctrl: ArenaCampaignControllerState,
   host: ArenaCampaignHost,
@@ -280,7 +204,6 @@ function buildRouteStrip(
 ): LayoutNode {
   const routeHeight = getArenaMapBandLayout(vp).routeHeight
   const rowHeight = routeHeight - 4
-  const sandbox = ctrl.mapMode === 'sandbox'
   return boxNode({
     id: 'arena-map-route-strip',
     style: { height: routeHeight },
@@ -295,9 +218,7 @@ function buildRouteStrip(
       id: 'arena-map-route-col',
       style: { padding: [2, 4] }
     }, [
-      sandbox
-        ? buildSandboxPresetRow(ctrl, host, rowHeight)
-        : buildStageRow(ctrl, host, rowHeight)
+      buildStageRow(ctrl, host, rowHeight)
     ])
   ])
 }
@@ -322,19 +243,43 @@ function drawGoldReadout(ctx: CanvasRenderingContext2D, rect: LayoutRect, gold: 
   })
 }
 
-function buildHeader(ctrl: ArenaCampaignControllerState, host: ArenaCampaignHost, vp: ViewportProfile): LayoutNode {
+function buildHeader(
+  ctrl: ArenaCampaignControllerState,
+  host: ArenaCampaignHost,
+  vp: ViewportProfile,
+  narrow: boolean,
+  worldMapView?: ArenaWorldMapView
+): LayoutNode {
   const headerHeight = getArenaMapBandLayout(vp).headerHeight
-  const sandbox = ctrl.mapMode === 'sandbox'
-  const modeBtnW = vp.isPortraitPhone ? 64 : 76
+  const is3DWorldMap = Boolean(worldMapView)
+  const resetNodes: LayoutNode[] = is3DWorldMap && worldMapView?.onResetCamera
+    ? [
+        boxNode({
+          id: 'arena-map-reset-cam',
+          style: { width: 44, height: 44 },
+          widget: {
+            type: 'button',
+            label: 'Reset map view',
+            onPress: () => {
+              host.onSound?.('tap')
+              worldMapView.onResetCamera?.()
+            },
+            draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) =>
+              drawIconButton(ctx, rect, 'map', st, { active: false })
+          }
+        })
+      ]
+    : []
   return row({
     id: 'arena-map-header',
-    style: { height: headerHeight, gap: vp.isPortraitPhone ? 4 : 6, align: 'center' }
+    style: { height: headerHeight, gap: narrow ? 4 : 6, align: 'center' }
   }, [
     boxNode({
       id: 'arena-map-heading',
       style: { grow: 1, height: 44 },
       widget: {
         type: 'panel',
+        blocksPointer: true,
         draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => {
           drawSurface(ctx, rect, {
             r: RADIUS.md,
@@ -342,8 +287,8 @@ function buildHeader(ctrl: ArenaCampaignControllerState, host: ArenaCampaignHost
             fill: '#2d426d',
             fillBot: '#1c2947'
           })
-          drawText(ctx, sandbox ? 'SHARD SANDBOX' : 'SHARD CAMPAIGN', rect.x + 12, rect.y + 16, {
-            size: vp.isPortraitPhone ? 12.5 : 14,
+          drawText(ctx, 'SHARD CAMPAIGN', rect.x + 12, rect.y + 16, {
+            size: narrow ? 12.5 : 14,
             weight: 900,
             color: COLOR.text,
             maxW: Math.max(24, rect.width - 24),
@@ -351,49 +296,31 @@ function buildHeader(ctrl: ArenaCampaignControllerState, host: ArenaCampaignHost
             stroke: true,
             strokeWidth: 2.4
           })
-          drawText(ctx, sandbox ? 'Four free-play arena presets' : 'Seven-stage tactical arena ladder', rect.x + 12, rect.y + 31, {
-            size: 9.5,
-            weight: 700,
-            color: COLOR.muted,
-            maxW: Math.max(24, rect.width - 24),
-            display: true
-          })
+          drawText(
+            ctx,
+            is3DWorldMap
+              ? `Solis Continent · ${ARENA_CAMPAIGN_STAGES.length} Shard Stages`
+              : `${ARENA_CAMPAIGN_STAGES.length}-stage tactical arena ladder`,
+            rect.x + 12,
+            rect.y + 31,
+            {
+              size: 9.5,
+              weight: 700,
+              color: COLOR.muted,
+              maxW: Math.max(24, rect.width - 24),
+              display: true
+            }
+          )
         }
       }
     }),
-    boxNode({
-      id: 'arena-map-mode-campaign',
-      style: { width: modeBtnW, height: 44 },
-      widget: {
-        type: 'button',
-        label: 'Campaign',
-        selected: !sandbox,
-        onPress: () => {
-          setMapMode(ctrl, 'campaign', host)
-        },
-        draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) =>
-          drawTab(ctx, rect, 'Campaign', { ...st, selected: !sandbox })
-      }
-    }),
-    boxNode({
-      id: 'arena-map-mode-sandbox',
-      style: { width: modeBtnW, height: 44 },
-      widget: {
-        type: 'button',
-        label: 'Sandbox',
-        selected: sandbox,
-        onPress: () => {
-          setMapMode(ctrl, 'sandbox', host)
-        },
-        draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) =>
-          drawTab(ctx, rect, 'Sandbox', { ...st, selected: sandbox })
-      }
-    }),
+    ...resetNodes,
     boxNode({
       id: 'arena-map-gold',
-      style: { width: vp.isPortraitPhone ? 86 : 108, height: 44 },
+      style: { width: narrow ? 92 : 108, height: 44 },
       widget: {
         type: 'panel',
+        blocksPointer: true,
         draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) =>
           drawGoldReadout(ctx, rect, ctrl.progress.gold)
       }
@@ -403,50 +330,50 @@ function buildHeader(ctrl: ArenaCampaignControllerState, host: ArenaCampaignHost
 
 function getDetailCopy(ctrl: ArenaCampaignControllerState): {
   readonly title: string
+  readonly stageLabel: string
+  readonly subtitle: string
   readonly chipLabel: string
   readonly chipColor: string
-  readonly mechanicTitle: string
-  readonly mechanicTip: string
+  readonly rewardLabel: string
 } {
-  if (ctrl.mapMode === 'sandbox') {
-    const preset = getSelectedPreset(ctrl)
-    return {
-      title: preset.title,
-      chipLabel: 'SANDBOX',
-      chipColor: COLOR.accentHi,
-      mechanicTitle: SANDBOX_MECHANIC_TITLE,
-      mechanicTip: SANDBOX_MECHANIC_TIP
-    }
-  }
   const stage = getSelectedStage(ctrl)
+  const cleared = ctrl.progress.clearedStageIds.includes(stage.stageId)
+  const heroCount = stage.unlockedHeroes.length
+  const heroLabel = heroCount === 1 ? '1 Hero' : `${heroCount} Heroes`
+  const goldAmt = cleared ? Math.floor(stage.rewardGold / 2) : stage.rewardGold
+  const rewardLabel = cleared
+    ? `Cleared · ${heroLabel} · Replay +${goldAmt}g`
+    : stage.rewardPackId
+      ? `${heroLabel} · +${goldAmt}g + Pack`
+      : `${heroLabel} · +${goldAmt}g`
   return {
     title: stage.title,
+    stageLabel: `Stage ${stage.stageIndex + 1}/${ARENA_CAMPAIGN_STAGES.length}`,
+    subtitle: stage.subtitle,
     chipLabel: CURVE_BAND_LABELS[stage.curveBand],
     chipColor: CURVE_BAND_COLORS[stage.curveBand],
-    mechanicTitle: stage.mechanicIntroTitle,
-    mechanicTip: stage.mechanicIntroTip
+    rewardLabel
   }
 }
 
 function buildInfoBlock(
   ctrl: ArenaCampaignControllerState,
-  host: ArenaCampaignHost,
   vp: ViewportProfile
 ): LayoutNode {
   const copy = getDetailCopy(ctrl)
   const chipW = vp.isPortraitPhone ? 82 : 96
   const line1 = row({
     id: 'arena-map-info-line',
-    style: { height: 18, gap: 6, align: 'center' }
+    style: { height: 22, gap: 6, align: 'center' }
   }, [
     boxNode({
       id: 'arena-map-detail-title',
-      style: { grow: 1, height: 18 },
+      style: { grow: 1, height: 22 },
       widget: {
         type: 'panel',
         draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => {
-          drawText(ctx, copy.title, rect.x, rect.y + rect.height / 2 + 0.5, {
-            size: vp.isPortraitPhone ? 13 : 14,
+          drawText(ctx, `${copy.stageLabel} · ${copy.title}`, rect.x, rect.y + rect.height / 2 + 0.5, {
+            size: vp.isPortraitPhone ? 13 : 14.5,
             weight: 900,
             color: COLOR.text,
             maxW: Math.max(24, rect.width),
@@ -459,12 +386,12 @@ function buildInfoBlock(
     }),
     boxNode({
       id: 'arena-map-detail-chip',
-      style: { width: chipW, height: 18 },
+      style: { width: chipW, height: 20 },
       widget: {
         type: 'panel',
         draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => {
           drawChip(ctx, rect.x, rect.y + 1, copy.chipLabel, {
-            h: 16,
+            h: 18,
             size: 8.5,
             color: copy.chipColor,
             bg: '#1c2642',
@@ -475,50 +402,43 @@ function buildInfoBlock(
     })
   ])
 
-  const mechanicButton = boxNode({
-    id: 'arena-map-mechanic-title',
-    style: { height: 44 },
+  const metaLine = boxNode({
+    id: 'arena-map-stage-meta',
+    style: { height: 26 },
     widget: {
-      type: 'button',
-      label: `${copy.mechanicTitle} (mechanic tip)`,
-      selected: ctrl.mechanicTipOpen,
-      onPress: () => {
-        toggleMechanicTip(ctrl, host)
-      },
-      draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => {
-        const active = ctrl.mechanicTipOpen || st.selected
-        const hot = (st.hovered || st.focused) && !st.disabled
-        drawSurface(ctx, rect, {
-          r: RADIUS.sm,
-          lipH: 2,
-          fill: active ? '#3d5182' : hot ? '#2d3d64' : '#202c4b',
-          fillBot: active ? '#29395f' : '#18223c',
-          border: active ? COLOR.accentHi : COLOR.outline
+      type: 'panel',
+      draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => {
+        const cy = rect.y + rect.height / 2 + 0.5
+        const rewardW = Math.min(rect.width * 0.58, measureText(ctx, copy.rewardLabel, 11, 800, true) + 12)
+        drawText(ctx, copy.subtitle, rect.x, cy, {
+          size: vp.isPortraitPhone ? 11 : 12,
+          weight: 700,
+          color: COLOR.muted,
+          maxW: Math.max(24, rect.width - rewardW - 10),
+          display: true
         })
-        const cy = rect.y + (rect.height - 2) / 2 + 0.5
-        drawIcon(ctx, 'sparkle', rect.x + 15, cy - 0.5, 12, COLOR.accentHi)
-        drawText(ctx, copy.mechanicTitle, rect.x + 28, cy, {
-          size: 11.5,
-          weight: 900,
+        drawText(ctx, copy.rewardLabel, rect.x + rect.width, cy, {
+          size: vp.isPortraitPhone ? 10.5 : 11.5,
+          weight: 800,
           color: COLOR.accentHi,
-          maxW: Math.max(24, rect.width - 52),
+          align: 'right',
+          maxW: Math.max(24, rewardW),
           display: true,
           stroke: true,
-          strokeWidth: 2
+          strokeWidth: 1.8
         })
-        drawIcon(ctx, active ? 'chevron-down' : 'chevron-up', rect.x + rect.width - 14, cy - 0.5, 12, active ? COLOR.accentHi : COLOR.muted)
       }
     }
   })
 
   return column({
     id: 'arena-map-info-block',
-    style: { height: 64, gap: 2 }
-  }, [line1, mechanicButton])
+    style: { height: 52, gap: 4, justify: 'center' }
+  }, [line1, metaLine])
 }
 
 function buildActionRow(ctrl: ArenaCampaignControllerState, host: ArenaCampaignHost, vp: ViewportProfile): LayoutNode {
-  const state = ctrl.mapMode === 'sandbox' ? 'available' : getStageNodeState(getSelectedStage(ctrl), ctrl)
+  const state = getStageNodeState(getSelectedStage(ctrl), ctrl)
   const locked = state === 'locked'
   return row({
     id: 'arena-map-detail-actions',
@@ -561,12 +481,7 @@ function buildActionRow(ctrl: ArenaCampaignControllerState, host: ArenaCampaignH
         primary: true,
         disabled: locked,
         onPress: () => {
-          if (ctrl.mechanicTipOpen) toggleMechanicTip(ctrl, host)
-          if (ctrl.mapMode === 'sandbox') {
-            deploySandboxPreset(ctrl, host)
-          } else {
-            deploySelectedStage(ctrl, host)
-          }
+          deploySelectedStage(ctrl, host)
         },
         draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) =>
           drawButton(ctx, rect, 'Deploy', st, { variant: 'primary', icon: 'play', size: 13 })
@@ -581,15 +496,15 @@ function buildBottomStrip(
   vp: ViewportProfile
 ): LayoutNode {
   const bottomHeight = getArenaMapBandLayout(vp).bottomHeight
-  const info = buildInfoBlock(ctrl, host, vp)
+  const info = buildInfoBlock(ctrl, vp)
   const actions = buildActionRow(ctrl, host, vp)
   const content = vp.isPortraitPhone
-    ? column({ id: 'arena-map-bottom-col', style: { padding: [2, 8], gap: 4 } }, [info, actions])
+    ? column({ id: 'arena-map-bottom-col', style: { padding: [6, 10], gap: 6 } }, [info, actions])
     : row({
         id: 'arena-map-bottom-row',
-        style: { height: bottomHeight - 4, padding: [0, 8], gap: 8, align: 'center' }
+        style: { height: bottomHeight - 4, padding: [0, 12], gap: 10, align: 'center' }
       }, [
-        column({ id: 'arena-map-bottom-left', style: { grow: 1, height: 64 } }, [info]),
+        column({ id: 'arena-map-bottom-left', style: { grow: 1, height: 52 } }, [info]),
         actions
       ])
   return boxNode({
@@ -604,58 +519,114 @@ function buildBottomStrip(
   }, [content])
 }
 
-function buildMechanicPopover(
+function buildProjectedWorldMapLayers(
   ctrl: ArenaCampaignControllerState,
+  host: ArenaCampaignHost,
   vp: ViewportProfile,
   w: number,
-  h: number
-): LayoutNode | null {
-  if (!ctrl.mechanicTipOpen) return null
-  const copy = getDetailCopy(ctrl)
-  const band = computeArenaMapBoardBand(vp, w, h)
-  const popW = vp.isLandscapePhone
-    ? 224
-    : Math.min(320, Math.max(180, band.width - 16))
-  const charsPerLine = Math.max(12, Math.floor(Math.max(60, popW - 24) / 6))
-  const tipLines = Math.max(2, Math.ceil(copy.mechanicTip.length / charsPerLine))
-  const desiredH = 25 + tipLines * 12.5 + 12
-  const popH = Math.min(band.height - 8, Math.max(100, Math.ceil(desiredH)))
-  const popX = vp.isLandscapePhone
-    ? vp.safeArea.left + 2
-    : Math.round(band.x + Math.max(8, (band.width - popW) / 2))
-  const popY = Math.round(band.y + band.height - popH - 4)
-  return boxNode({
-    id: 'arena-map-mechanic-popover',
-    style: {
-      anchor: 'top-left',
-      inset: [popX, popY],
-      width: popW,
-      height: popH
-    },
+  h: number,
+  worldMapView: ArenaWorldMapView,
+  topClearY: number,
+  bottomClearY: number
+): LayoutNode[] {
+  const compactMap = vp.isPortraitPhone || vp.isLandscapePhone || w < 780
+  const nodeW = compactMap ? 82 : 116
+  const nodeH = compactMap ? 58 : 82
+  const pinCenterY = compactMap ? 19 : 25
+
+  const campaignRegions = new Set<string>()
+  const pinEntries: { readonly node: LayoutNode; readonly zOrder: number }[] = []
+
+  for (const stage of ARENA_CAMPAIGN_STAGES) {
+    const ch = CHAPTER_BY_ID[stage.stageId]
+    if (!ch) continue
+    campaignRegions.add(ch.region)
+    const pt = worldMapView.projectPoint(ch.mapX, ch.mapY, w, h, 0.52)
+    if (!pt) continue
+    const left = Math.round(pt.x - nodeW / 2)
+    const top = Math.round(pt.y - pinCenterY)
+    if (left + nodeW < -20 || left > w + 20 || top + nodeH < -20 || top > h + 20) continue
+    if (pt.y < topClearY || pt.y > bottomClearY) continue
+
+    const state = getStageNodeState(stage, ctrl)
+    const cleared = state === 'cleared'
+    const locked = state === 'locked'
+    const unlocked = !locked
+    const selected = ctrl.selectedStageId === stage.stageId
+    const stateLabel = cleared ? 'Cleared' : locked ? 'Locked' : 'Available'
+    const isNextStory = unlocked && !cleared
+    const zOrder = selected ? 3 : isNextStory ? 2 : unlocked ? 1 : 0
+
+    pinEntries.push({
+      zOrder,
+      node: boxNode({
+        id: `arena-map-stage-${stage.stageId}`,
+        style: { anchor: 'top-left', inset: [left, top], width: nodeW, height: nodeH },
+        widget: {
+          type: 'button',
+          label: `${stage.title} (${stateLabel})`,
+          selected,
+          onPress: () => {
+            selectStage(ctrl, stage.stageId, host)
+          },
+          draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) =>
+            drawWorldMapNode(
+              ctx,
+              rect,
+              ch,
+              {
+                unlocked,
+                cleared,
+                selected,
+                time: worldMapView.time,
+                compact: compactMap,
+                showLabel: true,
+                zoom: Math.max(1.15, worldMapView.cam.zoom),
+                isNextStory,
+                isSideQuest: false
+              },
+              st
+            )
+        }
+      })
+    })
+  }
+  pinEntries.sort((a, b) => a.zOrder - b.zOrder)
+
+  const regionBanners: ProjectedRegionBanner[] = []
+  for (const reg of buildDioramaLandmarks().regions) {
+    if (!campaignRegions.has(reg.region)) continue
+    const rp = worldMapView.projectPoint(reg.mapX, reg.mapY, w, h, 0.95)
+    if (!rp) continue
+    if (rp.y < topClearY || rp.y > bottomClearY) continue
+    regionBanners.push({
+      name: reg.name,
+      tierRange: reg.tierRange,
+      x: rp.x,
+      y: rp.y,
+      accentHex: reg.accentHex,
+      futureFrontier: reg.futureFrontier
+    })
+  }
+
+  const bgOverlay = boxNode({
+    id: 'arena-world-map-overlay',
+    style: { anchor: 'fill' },
     widget: {
       type: 'panel',
-      blocksPointer: true,
-      draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => {
-        drawPanel(ctx, rect, { r: RADIUS.md, lipH: 3, fill: '#243358', fillBot: '#141d35', border: COLOR.accentHi })
-        drawText(ctx, copy.mechanicTitle, rect.x + 12, rect.y + 15, {
-          size: 11.5,
-          weight: 900,
-          color: COLOR.accentHi,
-          maxW: Math.max(40, rect.width - 24),
-          display: true,
-          stroke: true,
-          strokeWidth: 2
+      draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) =>
+        drawWorldMap3DOverlay(ctx, rect, {
+          time: worldMapView.time,
+          zoom: worldMapView.cam.zoom,
+          yaw: worldMapView.cam.yaw,
+          flyInProgress: getDioramaFlyInProgress(worldMapView.cam),
+          regionBanners,
+          compact: compactMap
         })
-        drawParagraph(ctx, copy.mechanicTip, rect.x + 12, rect.y + 25, Math.max(40, rect.width - 24), Math.max(24, rect.height - 35), {
-          size: 10,
-          weight: 700,
-          color: COLOR.text,
-          lineHeight: 12.5,
-          display: true
-        })
-      }
     }
   })
+
+  return [bgOverlay, ...pinEntries.map((entry) => entry.node)]
 }
 
 export function buildArenaMapTree(
@@ -663,19 +634,33 @@ export function buildArenaMapTree(
   host: ArenaCampaignHost,
   vp: ViewportProfile,
   w: number,
-  h: number
+  h: number,
+  worldMapView?: ArenaWorldMapView
 ): LayoutNode {
   const safe = vp.safeArea
+  const narrow = w < 480
   const layout = getArenaMapBandLayout(vp)
-  const header = buildHeader(ctrl, host, vp)
-  const route = buildRouteStrip(ctrl, host, vp)
+  const is3DWorldMap = Boolean(worldMapView)
+  const header = buildHeader(ctrl, host, vp, narrow, worldMapView)
+  const route = is3DWorldMap ? null : buildRouteStrip(ctrl, host, vp)
   const boardBand = boxNode({
     id: 'arena-map-board-band',
     style: { grow: 1, minHeight: vp.isLandscapePhone ? 190 : 0 }
   })
   const bottom = buildBottomStrip(ctrl, host, vp)
-  const popover = buildMechanicPopover(ctrl, vp, w, h)
-  const layers: LayoutNode[] = [
+  const safeChildren: LayoutNode[] = [header]
+  if (route) safeChildren.push(route)
+  safeChildren.push(boardBand, bottom)
+
+  const layers: LayoutNode[] = []
+  if (is3DWorldMap && worldMapView) {
+    const topClearY = safe.top + layout.headerHeight + 6
+    const bottomClearY = h - safe.bottom - layout.bottomHeight - 6
+    layers.push(
+      ...buildProjectedWorldMapLayers(ctrl, host, vp, w, h, worldMapView, topClearY, bottomClearY)
+    )
+  }
+  layers.push(
     column({
       id: 'arena-map-safe-layer',
       style: {
@@ -683,8 +668,7 @@ export function buildArenaMapTree(
         padding: [safe.top, safe.right, safe.bottom, safe.left],
         gap: layout.gap
       }
-    }, [header, route, boardBand, bottom])
-  ]
-  if (popover) layers.push(popover)
+    }, safeChildren)
+  )
   return overlay({ id: 'arena-map-root', style: { anchor: 'fill' } }, layers)
 }

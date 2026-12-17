@@ -1002,8 +1002,8 @@ function renderCampaignCurve(state: EditorState): void {
   const points = getCampaignCurvePoints()
   const width = canvas.width
   const height = canvas.height
-  const padLeft = 38
-  const padRight = 18
+  const padLeft = 44
+  const padRight = 42
   const padTop = 24
   const padBottom = 40
   const plotW = width - padLeft - padRight

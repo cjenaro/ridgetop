@@ -28,7 +28,7 @@ import type {
   WorldRegionId
 } from './types.ts'
 
-export type ArenaCampaignStageIndex = 0 | 1 | 2 | 3 | 4 | 5 | 6
+export type ArenaCampaignStageIndex = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9
 export type ArenaCampaignCurveBand =
   | 'teaching'
   | 'intermediate'
@@ -36,6 +36,13 @@ export type ArenaCampaignCurveBand =
   | 'catharsis'
   | 'gambit'
 export type ArenaCampaignPackId = 'prism_pack' | 'seismic_pack' | 'tempest_pack'
+
+export interface ArenaDiegeticNudge {
+  readonly col: number
+  readonly row: number
+  readonly label: string
+  readonly accent: string
+}
 
 export interface ArenaCampaignStageSpec {
   readonly stageIndex: ArenaCampaignStageIndex
@@ -46,6 +53,7 @@ export interface ArenaCampaignStageSpec {
   readonly curveBand: ArenaCampaignCurveBand
   readonly mechanicIntroTitle: string
   readonly mechanicIntroTip: string
+  readonly diegeticNudge?: ArenaDiegeticNudge
   readonly unlockedHeroes: readonly ArenaHeroKey[]
   readonly allowedSkillIndices: readonly (0 | 1)[]
   readonly allowedCards: readonly ArenaCardId[]
@@ -84,13 +92,69 @@ export const ARENA_CAMPAIGN_STAGES: readonly ArenaCampaignStageSpec[] = [
     title: 'Border Watch',
     subtitle: 'Sunlit Meadow Outpost',
     curveBand: 'teaching',
-    mechanicIntroTitle: 'Telegraphs & Shove Drops',
+    mechanicIntroTitle: 'Shove Into Water',
     mechanicIntroTip:
-      'Enemy beats ① ② mark exact danger tiles before they strike. Move out of red lanes, then Shield Ram or Kinetic Shot foes off ledges and into water for instant KOs.',
-    unlockedHeroes: ['aldric', 'lyra'],
+      'Shield Ram shoves adjacent foes one tile. Knock the Orc Brute into the water for an instant Water KO.',
+    diegeticNudge: { col: 4, row: 2, label: 'SHOVE → WATER KO!', accent: '#5eeeff' },
+    unlockedHeroes: ['aldric'],
     allowedSkillIndices: [0],
     allowedCards: [],
     rewardGold: 40,
+    biome: 'meadow',
+    cols: 7,
+    rows: 6,
+    terrain: [
+      ['grass', 'grass', 'grass', 'hill', 'hill', 'water', 'water'],
+      ['grass', 'grass', 'stone', 'stone', 'hill', 'water', 'water'],
+      ['grass', 'grass', 'stone', 'stone', 'grass', 'water', 'water'],
+      ['grass', 'grass', 'grass', 'stone', 'grass', 'grass', 'grass'],
+      ['grass', 'grass', 'grass', 'grass', 'grass', 'grass', 'grass'],
+      ['void', 'grass', 'grass', 'grass', 'grass', 'grass', 'void']
+    ],
+    heights: [
+      [0, 0, 0, 1, 1, 0, 0],
+      [0, 0, 0, 1, 1, 0, 0],
+      [0, 0, 0, 0, 0, 0, 0],
+      [0, 0, 0, 0, 0, 0, 0],
+      [0, 0, 0, 0, 0, 0, 0],
+      [-1, 0, 0, 0, 0, 0, -1]
+    ],
+    heroes: [
+      { key: 'aldric', col: 3, row: 2, facing: 'e' }
+    ],
+    enemies: [
+      {
+        id: 'enemy_1',
+        enemyId: 'orc_brute',
+        name: 'Orc Brute',
+        hp: 7,
+        beat: 1,
+        col: 4,
+        row: 2,
+        facing: 'w',
+        telegraphKind: 'melee',
+        telegraphTargetCol: 3,
+        telegraphTargetRow: 2,
+        telegraphDir: 'w'
+      }
+    ],
+    shards: []
+  },
+  {
+    stageIndex: 1,
+    stageId: 'miller_ford',
+    region: 'solis_vale',
+    title: "Millers' Ford",
+    subtitle: 'Twin Creek Crossing',
+    curveBand: 'teaching',
+    mechanicIntroTitle: 'Telegraphs & Kinetic Shot',
+    mechanicIntroTip:
+      'Enemy beats ① ② mark exact danger lanes before they strike. Step clear of red lines, then use Lyra’s Kinetic Shot and Aldric’s Shield Ram to shove foes off ledges and into water.',
+    diegeticNudge: { col: 4, row: 0, label: 'RED LINE = DANGER', accent: '#ff5d73' },
+    unlockedHeroes: ['aldric', 'lyra'],
+    allowedSkillIndices: [0],
+    allowedCards: [],
+    rewardGold: 55,
     biome: 'meadow',
     cols: 7,
     rows: 6,
@@ -147,20 +211,22 @@ export const ARENA_CAMPAIGN_STAGES: readonly ArenaCampaignStageSpec[] = [
     shards: []
   },
   {
-    stageIndex: 1,
-    stageId: 'miller_ford',
-    region: 'solis_vale',
-    title: "Millers' Ford",
-    subtitle: 'Twin Creek Crossing',
+    stageIndex: 2,
+    stageId: 'sunken_bridge',
+    region: 'silverfen',
+    title: 'Sunken Bridge',
+    subtitle: 'Misty River Crossing',
     curveBand: 'teaching',
     mechanicIntroTitle: 'Meteor & Friendly Fire',
     mechanicIntroTip:
-      'Meteor scatters all four adjacent tiles — allies included! Shove a Brute into an Archer beam lane and let the beat ① shot strike its own ally.',
+      'Vesper’s Meteor scatters all four adjacent tiles — allies included. Shove the Brute into the Archer beam lane and let beat ① strike its own ally.',
+    diegeticNudge: { col: 4, row: 2, label: 'METEOR PUSHES ALL 4', accent: '#ffb347' },
     unlockedHeroes: ['aldric', 'lyra', 'vesper'],
     allowedSkillIndices: [0],
     allowedCards: [],
-    rewardGold: 60,
-    biome: 'meadow',
+    rewardGold: 80,
+    rewardPackId: 'seismic_pack',
+    biome: 'river',
     cols: 7,
     rows: 6,
     terrain: [
@@ -231,21 +297,109 @@ export const ARENA_CAMPAIGN_STAGES: readonly ArenaCampaignStageSpec[] = [
     shards: []
   },
   {
-    stageIndex: 2,
-    stageId: 'sunken_bridge',
+    stageIndex: 3,
+    stageId: 'briar_hollow',
     region: 'silverfen',
-    title: 'Sunken Bridge',
-    subtitle: 'Misty River Crossing',
+    title: 'Briar Hollow',
+    subtitle: 'Thorny River Bend',
     curveBand: 'intermediate',
-    mechanicIntroTitle: 'Pulse Shards & Gale Shift',
+    mechanicIntroTitle: 'Pulse Shard Detonation',
     mechanicIntroTip:
-      'Gale Shift slides any unit or Shard two tiles. Detonating a Pulse Shard blasts all four neighbors — line up the target before setting it off.',
+      'Hitting or shoving a Pulse Shard detonates it in a four-way shockwave, blasting every adjacent foe into water or hazards.',
+    diegeticNudge: { col: 3, row: 2, label: 'HIT PULSE → BLAST!', accent: '#ff8a3d' },
+    unlockedHeroes: ['aldric', 'lyra', 'vesper'],
+    allowedSkillIndices: [0],
+    allowedCards: [],
+    rewardGold: 90,
+    biome: 'river',
+    cols: 7,
+    rows: 6,
+    terrain: [
+      ['water', 'water', 'hill', 'hill', 'hill', 'water', 'water'],
+      ['water', 'water', 'stone', 'bridge', 'stone', 'water', 'water'],
+      ['water', 'water', 'stone', 'bridge', 'stone', 'water', 'water'],
+      ['water', 'grass', 'stone', 'stone', 'stone', 'grass', 'water'],
+      ['grass', 'grass', 'grass', 'stone', 'grass', 'grass', 'grass'],
+      ['void', 'grass', 'grass', 'grass', 'grass', 'grass', 'void']
+    ],
+    heights: [
+      [0, 0, 1, 1, 1, 0, 0],
+      [0, 0, 0, 0, 0, 0, 0],
+      [0, 0, 0, 0, 0, 0, 0],
+      [0, 0, 0, 0, 0, 0, 0],
+      [0, 0, 0, 0, 0, 0, 0],
+      [-1, 0, 0, 0, 0, 0, -1]
+    ],
+    heroes: [
+      { key: 'aldric', col: 3, row: 3, facing: 'n' },
+      { key: 'lyra', col: 2, row: 3, facing: 'n' },
+      { key: 'vesper', col: 4, row: 3, facing: 'n' }
+    ],
+    enemies: [
+      {
+        id: 'enemy_1',
+        enemyId: 'orc_brute',
+        name: 'Orc Brute',
+        hp: 7,
+        beat: 1,
+        col: 2,
+        row: 2,
+        facing: 's',
+        telegraphKind: 'melee',
+        telegraphTargetCol: 2,
+        telegraphTargetRow: 3,
+        telegraphDir: 's'
+      },
+      {
+        id: 'enemy_2',
+        enemyId: 'bone_archer',
+        name: 'Bone Archer',
+        hp: 6,
+        beat: 2,
+        col: 4,
+        row: 2,
+        facing: 's',
+        telegraphKind: 'line',
+        telegraphTargetCol: 4,
+        telegraphTargetRow: 3,
+        telegraphDir: 's'
+      },
+      {
+        id: 'enemy_3',
+        enemyId: 'ember_pyromancer',
+        name: 'Ember Pyromancer',
+        hp: 5,
+        beat: 3,
+        col: 4,
+        row: 1,
+        facing: 's',
+        telegraphKind: 'aoe',
+        telegraphTargetCol: 3,
+        telegraphTargetRow: 3,
+        telegraphDir: 's'
+      }
+    ],
+    shards: [
+      { id: 'shard_pulse_1', kind: 'pulse', col: 3, row: 2, facing: 's' }
+    ]
+  },
+  {
+    stageIndex: 4,
+    stageId: 'lantern_crypt',
+    region: 'ashen_catacombs',
+    title: 'Lantern Crypt',
+    subtitle: 'Torchlit Catacomb Vault',
+    curveBand: 'intermediate',
+    mechanicIntroTitle: 'Gale Shift',
+    mechanicIntroTip:
+      'Gale Shift spends 1 AP to slide any unit or Shard two tiles in a cardinal direction. Slide foes into water or align a Pulse Shard before setting it off.',
+    diegeticNudge: { col: 3, row: 0, label: 'GALE SHIFT SLIDES 2', accent: '#66e6a3' },
     unlockedHeroes: ['aldric', 'lyra', 'vesper'],
     allowedSkillIndices: [0],
     allowedCards: ['gale_shift'],
-    rewardGold: 80,
-    rewardPackId: 'seismic_pack',
-    biome: 'river',
+    rewardGold: 105,
+    rewardPackId: 'prism_pack',
+    biome: 'crypt',
     cols: 7,
     rows: 6,
     terrain: [
@@ -319,20 +473,20 @@ export const ARENA_CAMPAIGN_STAGES: readonly ArenaCampaignStageSpec[] = [
   },
   {
     // pressureArchetype: prism-lane timing — overlapping crypt beats seal the center, and a 0-AP Prism Twist redirects the archer's lane into the Pulse, clearing both guards before the trapped Vesper takes the follow-up beat
-    stageIndex: 3,
-    stageId: 'lantern_crypt',
+    stageIndex: 5,
+    stageId: 'whispering_barrow',
     region: 'ashen_catacombs',
-    title: 'Lantern Crypt',
-    subtitle: 'Torchlit Catacomb Vault',
+    title: 'Whispering Barrow',
+    subtitle: 'Echoing Tomb Chamber',
     curveBand: 'intermediate',
     mechanicIntroTitle: 'Prism Bend & Twist',
     mechanicIntroTip:
       'Prism Twist rotates any Prism Shard 90° for 0 AP. Bend a Bone Archer beam into a foe or a Pulse Shard so the enemy fires the first shot.',
+    diegeticNudge: { col: 3, row: 2, label: 'TWIST → BEND BEAM 90°', accent: '#7ce8ff' },
     unlockedHeroes: ['aldric', 'lyra', 'vesper'],
     allowedSkillIndices: [0],
     allowedCards: ['gale_shift', 'prism_twist'],
-    rewardGold: 105,
-    rewardPackId: 'prism_pack',
+    rewardGold: 120,
     biome: 'crypt',
     cols: 7,
     rows: 6,
@@ -408,7 +562,7 @@ export const ARENA_CAMPAIGN_STAGES: readonly ArenaCampaignStageSpec[] = [
   },
   {
     // pressureArchetype: terrace decoy chain — split frost ledges force Gale Shift and Gravity Well grouping around the central pool, and detonating the wrong Pulse to set up a chain exposes trapped Vesper to the finishing beat
-    stageIndex: 4,
+    stageIndex: 6,
     stageId: 'frostspire_pass',
     region: 'frostspire',
     title: 'Frostspire Pass',
@@ -416,10 +570,11 @@ export const ARENA_CAMPAIGN_STAGES: readonly ArenaCampaignStageSpec[] = [
     curveBand: 'challenge',
     mechanicIntroTitle: 'Strike, Gravity Well & Beacon Swap',
     mechanicIntroTip:
-      'All Skill 2 abilities and four Tactic Cards are now open. Pull foes together with Gravity Well, swap with a Shard via Beacon Swap, and Deploy your own Prisms and Pulses.',
+      'Every hero’s Skill 2 is now unlocked. Pull foes together with Gravity Well, trade places with a Shard via Beacon Swap, or finish tough targets with Strike.',
+    diegeticNudge: { col: 4, row: 3, label: 'NEW: SKILL 2 UNLOCKED', accent: '#9fd3ff' },
     unlockedHeroes: ['aldric', 'lyra', 'vesper'],
     allowedSkillIndices: [0, 1],
-    allowedCards: ['deploy_prism', 'deploy_pulse', 'gale_shift', 'prism_twist'],
+    allowedCards: ['gale_shift', 'prism_twist'],
     rewardGold: 135,
     rewardPackId: 'prism_pack',
     biome: 'frost',
@@ -496,7 +651,96 @@ export const ARENA_CAMPAIGN_STAGES: readonly ArenaCampaignStageSpec[] = [
     ]
   },
   {
-    stageIndex: 5,
+    // pressureArchetype: forge-your-own-trap — frozen lake basin where opening with Deploy Pulse @ (5,3) + Gravity Well + Deploy Prism @ (5,1) builds a lethal beam-refraction rescue chain across the tarn
+    stageIndex: 7,
+    stageId: 'frozen_lake',
+    region: 'frostspire',
+    title: 'Mirror Tarn',
+    subtitle: 'Frozen Ice Basin',
+    curveBand: 'challenge',
+    mechanicIntroTitle: 'Deploy Prism & Deploy Pulse',
+    mechanicIntroTip:
+      'Build your own traps on the ice. Deploy Prism and Deploy Pulse place fresh Shards anywhere in range to bend enemy beams and spark lethal chains.',
+    diegeticNudge: { col: 5, row: 3, label: 'DEPLOY YOUR OWN SHARDS', accent: '#c084fc' },
+    unlockedHeroes: ['aldric', 'lyra', 'vesper'],
+    allowedSkillIndices: [0, 1],
+    allowedCards: ['deploy_prism', 'deploy_pulse', 'gale_shift', 'prism_twist'],
+    rewardGold: 155,
+    biome: 'frost',
+    cols: 7,
+    rows: 6,
+    terrain: [
+      ['pillar', 'pillar', 'pillar', 'water', 'water', 'water', 'pillar'],
+      ['snow', 'ice', 'ice', 'water', 'water', 'ice', 'snow'],
+      ['pillar', 'pillar', 'water', 'water', 'pillar', 'ice', 'pillar'],
+      ['water', 'water', 'water', 'pillar', 'ice', 'ice', 'snow'],
+      ['water', 'snow', 'snow', 'water', 'pillar', 'ice', 'pillar'],
+      ['water', 'snow', 'snow', 'snow', 'snow', 'snow', 'water']
+    ],
+    heights: [
+      [2, 2, 2, 0, 0, 0, 2],
+      [2, 2, 2, 0, 0, 2, 0],
+      [2, 2, 0, 0, 2, 2, 2],
+      [0, 0, 0, 2, 2, 2, 2],
+      [0, 0, 0, 0, 2, 0, 2],
+      [0, 0, 0, 0, 0, 0, 0]
+    ],
+    heroes: [
+      { key: 'vesper', col: 6, row: 1, facing: 'w' },
+      { key: 'lyra', col: 4, row: 5, facing: 'e' },
+      { key: 'aldric', col: 2, row: 5, facing: 'e' }
+    ],
+    enemies: [
+      {
+        id: 'enemy_1',
+        enemyId: 'bone_archer',
+        name: 'Bone Archer',
+        hp: 5,
+        beat: 1,
+        col: 0,
+        row: 1,
+        facing: 'e',
+        telegraphKind: 'line',
+        telegraphTargetCol: 1,
+        telegraphTargetRow: 1,
+        telegraphDir: 'e'
+      },
+      {
+        id: 'enemy_2',
+        enemyId: 'ember_pyromancer',
+        name: 'Ember Pyromancer',
+        hp: 7,
+        beat: 2,
+        col: 6,
+        row: 3,
+        facing: 'n',
+        telegraphKind: 'aoe',
+        telegraphTargetCol: 6,
+        telegraphTargetRow: 1,
+        telegraphDir: 'n'
+      },
+      {
+        id: 'enemy_3',
+        enemyId: 'orc_brute',
+        name: 'Orc Brute',
+        hp: 7,
+        beat: 3,
+        col: 5,
+        row: 1,
+        facing: 'e',
+        telegraphKind: 'melee',
+        telegraphTargetCol: 6,
+        telegraphTargetRow: 1,
+        telegraphDir: 'e'
+      }
+    ],
+    shards: [
+      { id: 'shard_pulse_1', kind: 'pulse', col: 5, row: 2, facing: 's' },
+      { id: 'shard_prism_1', kind: 'prism', col: 5, row: 5, facing: 'n' }
+    ]
+  },
+  {
+    stageIndex: 8,
     stageId: 'obsidian_gate',
     region: 'emberwaste',
     title: 'Obsidian Gate',
@@ -586,7 +830,7 @@ export const ARENA_CAMPAIGN_STAGES: readonly ArenaCampaignStageSpec[] = [
   },
   {
     // pressureArchetype: quiet-gambit rescue — greed kills here, so turn one is a zero-damage Prism Twist and Deploy setup before the Gravity-Well beam-refraction rescue chain
-    stageIndex: 6,
+    stageIndex: 9,
     stageId: 'eclipse_throne',
     region: 'eclipse_dominion',
     title: 'Eclipse Throne',
@@ -737,16 +981,16 @@ export function getStageAllowedCards(
 }
 
 function campaignPresetIndex(stageIndex: ArenaCampaignStageIndex): 0 | 1 | 2 | 3 {
-  if (stageIndex === 4) return 1
-  if (stageIndex === 5) return 2
-  if (stageIndex === 6) return 3
+  if (stageIndex === 6 || stageIndex === 7) return 1
+  if (stageIndex === 8) return 2
+  if (stageIndex === 9) return 3
   return 0
 }
 
 function campaignPresetId(stageIndex: ArenaCampaignStageIndex): ArenaPresetId {
-  if (stageIndex === 4) return 'prism_bastion'
-  if (stageIndex === 5) return 'caldera_drop'
-  if (stageIndex === 6) return 'prism_gambit'
+  if (stageIndex === 6 || stageIndex === 7) return 'prism_bastion'
+  if (stageIndex === 8) return 'caldera_drop'
+  if (stageIndex === 9) return 'prism_gambit'
   return 'causeway'
 }
 

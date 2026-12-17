@@ -23,18 +23,15 @@ import type { ArenaCampaignHost } from '../examples/crownshard/crownshard/app/ar
 
 const LANDSCAPE_TOUCH = computeViewportProfile(844, 390, { modality: 'touch' })
 
-test('decideWebLaunch: fresh profile launches directly into Shard battle 1', () => {
-  assert.equal(decideWebLaunch({ hasShardProgress: false }), 'shard_battle')
+test('decideWebLaunch: lands on the Title Screen for fresh and returning profiles', () => {
+  assert.equal(decideWebLaunch({ hasShardProgress: false }), 'title')
+  assert.equal(decideWebLaunch({ hasShardProgress: true }), 'title')
 })
 
-test('decideWebLaunch: Shard progress opens the Shard map', () => {
-  assert.equal(decideWebLaunch({ hasShardProgress: true }), 'shard_map')
-})
-
-test('decideWebLaunch: classic save and legacy ?classic override no longer change the outcome', () => {
-  assert.equal(decideWebLaunch({ hasShardProgress: false, hasClassicSave: true, forceClassic: true }), 'shard_battle')
-  assert.equal(decideWebLaunch({ hasShardProgress: true, hasClassicSave: true, forceClassic: true }), 'shard_map')
-  assert.equal(decideWebLaunch({ hasShardProgress: false, hasClassicSave: true, arenaSupported: false }), 'shard_battle')
+test('decideWebLaunch: classic save and legacy ?classic override do not bypass the Title Screen', () => {
+  assert.equal(decideWebLaunch({ hasShardProgress: false, hasClassicSave: true, forceClassic: true }), 'title')
+  assert.equal(decideWebLaunch({ hasShardProgress: true, hasClassicSave: true, forceClassic: true }), 'title')
+  assert.equal(decideWebLaunch({ hasShardProgress: false, hasClassicSave: true, arenaSupported: false }), 'title')
 })
 
 test('source guards: main ignores classic param and enables arena capability; Godot disables it', () => {
@@ -241,15 +238,17 @@ function assertTitleTouchLayout(label: string, session: CrownshardSession): Titl
   return buttons
 }
 
-test('title layout at 844x390 touch (web, no classic save): single Shard primary, settings, no classic entries', () => {
+test('title layout at 844x390 touch (web, no classic save): Shard Campaign primary, Campaign Map shortcut, settings, no classic entries', () => {
   const session = createTitleSession({ classicSave: false })
   const buttons = assertTitleTouchLayout('web-fresh', session)
   const shard = buttons.find((b) => b.id === 'cs-arena-campaign')
+  const mapBtn = buttons.find((b) => b.id === 'cs-arena-map-shortcut')
   assert.ok(shard, 'Shard Campaign button present')
+  assert.ok(mapBtn, 'Campaign Map shortcut button present')
   assert.equal(shard.primary, true)
   assert.equal(shard.label, 'Shard Campaign')
   assert.equal(drawnTextForButton(shard).includes('Shard Campaign'), true)
-  assert.equal(buttons.filter((b) => b.primary).length, 1, 'only the Shard button is primary on web')
+  assert.equal(buttons.filter((b) => b.primary).length, 1, 'only the primary campaign button is primary on web')
   for (const classicId of ['cs-play', 'cs-new', 'cs-resume-battle', 'cs-abandon-battle']) {
     assert.equal(buttons.some((b) => b.id === classicId), false, `web title must not show ${classicId}`)
     assert.equal(collectAllNodeIds(buildTitleTree(session, 844, 390)).includes(classicId), false, `web title must not define ${classicId}`)
@@ -266,11 +265,28 @@ test('title layout at 844x390 touch (web, classic save + classic battle save): c
   assert.ok(shard, 'Shard Campaign button present')
   assert.equal(shard.primary, true)
   assert.equal(shard.label, 'Shard Campaign')
-  assert.equal(buttons.filter((b) => b.primary).length, 1, 'only the Shard button is primary on web')
+  assert.equal(buttons.filter((b) => b.primary).length, 1, 'only the primary campaign button is primary on web')
   for (const classicId of ['cs-play', 'cs-new', 'cs-resume-battle', 'cs-abandon-battle']) {
     assert.equal(buttons.some((b) => b.id === classicId), false, `web title must not show ${classicId} even with a classic save`)
     assert.equal(collectAllNodeIds(buildTitleTree(session, 844, 390)).includes(classicId), false, `web title must not define ${classicId}`)
   }
+})
+
+test('title layout at 844x390 touch (web, with Shard progress): exposes New Campaign alongside Continue and Campaign Map', () => {
+  const session = createTitleSession({})
+  const progress = createInitialArenaProgress()
+  progress.clearedStageIds.push('border_watch', 'miller_ford')
+  progress.gold = 90
+  session.arenaCampaign = createArenaCampaignControllerState(progress)
+
+  const buttons = assertTitleTouchLayout('web-shard-progress', session)
+  const cont = buttons.find((b) => b.id === 'cs-arena-campaign')
+  const mapBtn = buttons.find((b) => b.id === 'cs-arena-map-shortcut')
+  const newBtn = buttons.find((b) => b.id === 'cs-arena-new')
+  assert.ok(cont && mapBtn && newBtn, 'Continue, Campaign Map, and New Campaign buttons all present')
+  assert.equal(cont.primary, true)
+  assert.match(cont.label, /^Continue \(2\//)
+  assert.equal(newBtn.label, 'New Campaign')
 })
 
 test('title layout at 844x390 touch (Godot): classic campaign stays and defines classic entries', () => {

@@ -286,6 +286,7 @@ export interface ArenaRelicSpec {
   readonly name: string
   readonly desc: string
   readonly packId: ArenaThemedPackId
+  readonly heroKey?: ArenaHeroKey
   readonly effect: ArenaRelicEffect
 }
 
@@ -316,6 +317,7 @@ export const ARENA_RELICS: readonly ArenaRelicSpec[] = [
     name: 'Prism Lens',
     desc: 'Kinetic Shot gains +1 beam range and rotates each Prism Shard it refracts through 90° clockwise after firing.',
     packId: 'prism_pack',
+    heroKey: 'lyra',
     effect: {
       kind: 'prism_lens',
       rotatesAfterFire: true,
@@ -507,7 +509,7 @@ export const ARENA_THEMED_PACKS: readonly ArenaThemedPackSpec[] = [
     name: 'Seismic Pack',
     cost: ARENA_THEMED_PACK_COST,
     drops: ARENA_THEMED_PACK_DROPS,
-    desc: 'Collision, detonation, and yes-and force tools for Seismic control.',
+    desc: 'Collision, detonation, and chain-force tools for Seismic control.',
     pool: [
       'aftershock',
       'shatter_command',
@@ -926,6 +928,15 @@ export function equipArenaHeroPerk(
   }
 }
 
+export function canHeroEquipRelic(
+  relicId: ArenaRelicId,
+  heroKey: ArenaHeroKey
+): boolean {
+  if (!isArenaRelicId(relicId) || !isArenaHeroKey(heroKey)) return false
+  const spec = ARENA_RELIC_BY_ID[relicId]
+  return spec.heroKey === undefined || spec.heroKey === heroKey
+}
+
 export function equipArenaHeroRelic(
   progress: ArenaProgressState,
   heroKey: ArenaHeroKey,
@@ -953,6 +964,14 @@ export function equipArenaHeroRelic(
       heroKey,
       equippedRelicId: progress.heroRelics[heroKey],
       reason: 'unknown_relic'
+    }
+  }
+  if (!canHeroEquipRelic(relicId, heroKey)) {
+    return {
+      ok: false,
+      heroKey,
+      equippedRelicId: progress.heroRelics[heroKey],
+      reason: 'wrong_hero'
     }
   }
   if (!progress.unlockedRelics.includes(relicId)) {
@@ -1242,6 +1261,7 @@ function sanitizeHeroRelics(
     const value = readRecordField(raw, heroKey)
     if (!isArenaRelicId(value)) continue
     if (!unlockedRelics.includes(value)) continue
+    if (!canHeroEquipRelic(value, heroKey)) continue
     if (used.has(value)) continue
     used.add(value)
     loadouts[heroKey] = value

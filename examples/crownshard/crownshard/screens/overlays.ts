@@ -185,6 +185,7 @@ export type ScreenSession = CrownshardSession
   export interface TutorialCardPlacementOptions {
     readonly arenaBoard?: boolean
     readonly gap?: number
+    readonly bottomClearance?: number
   }
 
   export function computeTutorialCardPlacement(
@@ -199,7 +200,7 @@ export type ScreenSession = CrownshardSession
     const padX = vp.isPortraitPhone ? Math.max(8, vp.safeArea.left + 2) : Math.max(10, vp.safeArea.left + 8)
     const padRight = vp.isPortraitPhone ? Math.max(8, vp.safeArea.right + 2) : Math.max(10, vp.safeArea.right + 8)
     const padTop = Math.max(10, vp.safeArea.top + 8)
-    const padBot = Math.max(10, vp.safeArea.bottom + 8)
+    const padBot = Math.max(10, vp.safeArea.bottom + 8, opts.bottomClearance ?? 0)
     const minX = padX
     const maxX = Math.max(minX, w - padRight - cardW)
     const minY = padTop
@@ -416,9 +417,12 @@ function fitActionPromptToWidth(
       }
     }
 
+    const arenaDesktop = s.screen === 'arena' && screenKey === 'battle' && !vp.isPhone
     const cardPos = arenaLandscape
       ? computeTutorialCardPlacement(w, h, cardW, cardH, initialSpotlight, vp, { arenaBoard: true, gap: 12 })
-      : computeTutorialCardPlacement(w, h, cardW, cardH, initialSpotlight, vp)
+      : arenaDesktop
+        ? computeTutorialCardPlacement(w, h, cardW, cardH, initialSpotlight, vp, { bottomClearance: 110 })
+        : computeTutorialCardPlacement(w, h, cardW, cardH, initialSpotlight, vp)
 
     const stepSpec: DiscoveryTipSpec = {
       ...tip,
@@ -443,9 +447,12 @@ function fitActionPromptToWidth(
         transition: { preset: 'fade', spring: 'gentle' },
         style: { anchor: 'fill' },
         widget: {
-          type: 'panel',
-          scrim: true,
-          blocksPointer: true,
+          type: 'button',
+          label: 'Dismiss tutorial',
+          onPress: () => {
+            s.audio.unlock()
+            advanceGuidedTutorial(s, screenKey)
+          },
           draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => {
             const liveSpot = resolveTutorialSpotlightRect(s, step, rect.width, rect.height, vp)
             const liveCard = s.ui.rects.get('discovery-tip-card') ?? {

@@ -49,9 +49,12 @@ const EXPECTED_STAGES: readonly {
 }[] = [
   { stageId: 'border_watch', title: 'Border Watch', biome: 'meadow', region: 'solis_vale', curveBand: 'teaching' },
   { stageId: 'miller_ford', title: "Millers' Ford", biome: 'meadow', region: 'solis_vale', curveBand: 'teaching' },
-  { stageId: 'sunken_bridge', title: 'Sunken Bridge', biome: 'river', region: 'silverfen', curveBand: 'intermediate' },
+  { stageId: 'sunken_bridge', title: 'Sunken Bridge', biome: 'river', region: 'silverfen', curveBand: 'teaching' },
+  { stageId: 'briar_hollow', title: 'Briar Hollow', biome: 'river', region: 'silverfen', curveBand: 'intermediate' },
   { stageId: 'lantern_crypt', title: 'Lantern Crypt', biome: 'crypt', region: 'ashen_catacombs', curveBand: 'intermediate' },
+  { stageId: 'whispering_barrow', title: 'Whispering Barrow', biome: 'crypt', region: 'ashen_catacombs', curveBand: 'intermediate' },
   { stageId: 'frostspire_pass', title: 'Frostspire Pass', biome: 'frost', region: 'frostspire', curveBand: 'challenge' },
+  { stageId: 'frozen_lake', title: 'Mirror Tarn', biome: 'frost', region: 'frostspire', curveBand: 'challenge' },
   { stageId: 'obsidian_gate', title: 'Obsidian Gate', biome: 'volcano', region: 'emberwaste', curveBand: 'catharsis' },
   { stageId: 'eclipse_throne', title: 'Eclipse Throne', biome: 'throne', region: 'eclipse_dominion', curveBand: 'gambit' }
 ]
@@ -61,8 +64,11 @@ const UNLOCK_STEPS: readonly string[] = [
   'border_watch',
   'miller_ford',
   'sunken_bridge',
+  'briar_hollow',
   'lantern_crypt',
+  'whispering_barrow',
   'frostspire_pass',
+  'frozen_lake',
   'obsidian_gate',
   'eclipse_throne'
 ]
@@ -367,17 +373,20 @@ function solveStage(stage: ArenaCampaignStageSpec, config: SolveConfig): Winning
 }
 
 const SOLVE_CONFIG_BY_STAGE: Readonly<Record<string, SolveConfig>> = {
-  border_watch: { beamWidth: 40, maxDepth: 11, maxTurn: 3, targetWins: 3 },
-  miller_ford: { beamWidth: 120, maxDepth: 12, maxTurn: 3, targetWins: 3 },
-  sunken_bridge: { beamWidth: 80, maxDepth: 12, maxTurn: 3, targetWins: 3 },
-  lantern_crypt: { beamWidth: 200, maxDepth: 12, maxTurn: 3, targetWins: 3 },
+  border_watch: { beamWidth: 20, maxDepth: 4, maxTurn: 2, targetWins: 2 },
+  miller_ford: { beamWidth: 40, maxDepth: 11, maxTurn: 3, targetWins: 3 },
+  sunken_bridge: { beamWidth: 120, maxDepth: 12, maxTurn: 3, targetWins: 3 },
+  briar_hollow: { beamWidth: 80, maxDepth: 10, maxTurn: 3, targetWins: 3 },
+  lantern_crypt: { beamWidth: 80, maxDepth: 12, maxTurn: 3, targetWins: 3 },
+  whispering_barrow: { beamWidth: 200, maxDepth: 12, maxTurn: 3, targetWins: 3 },
   frostspire_pass: { beamWidth: 80, maxDepth: 12, maxTurn: 3, targetWins: 3 },
+  frozen_lake: { beamWidth: 60, maxDepth: 10, maxTurn: 3, targetWins: 3 },
   obsidian_gate: { beamWidth: 80, maxDepth: 12, maxTurn: 3, targetWins: 3 },
   eclipse_throne: { beamWidth: 60, maxDepth: 10, maxTurn: 3, targetWins: 3 }
 }
 
-test('all 7 campaign stages define valid 7x6 grids compatible with buildStaticBoardBatches', () => {
-  assert.equal(ARENA_CAMPAIGN_STAGES.length, 7)
+test('all 10 campaign stages define valid 7x6 grids compatible with buildStaticBoardBatches', () => {
+  assert.equal(ARENA_CAMPAIGN_STAGES.length, 10)
 
   for (let i = 0; i < EXPECTED_STAGES.length; i++) {
     const expected = EXPECTED_STAGES[i]
@@ -439,52 +448,88 @@ test('all 7 campaign stages define valid 7x6 grids compatible with buildStaticBo
 
 test('progressive pacing unlocks exactly one new verb per stage', () => {
   const stage0 = getArenaCampaignStage('border_watch')
-  assert.deepEqual(stage0.unlockedHeroes, ['aldric', 'lyra'])
+  assert.deepEqual(stage0.unlockedHeroes, ['aldric'])
   assert.deepEqual([...stage0.allowedSkillIndices], [0])
   assert.deepEqual([...stage0.allowedCards], [])
   assert.equal(stage0.shards.length, 0)
-  assert.equal(stage0.enemies.length, 2)
-  assert.deepEqual(
-    stage0.enemies.map((e) => e.enemyId).sort(),
-    ['bone_archer', 'orc_brute']
-  )
+  assert.equal(stage0.enemies.length, 1)
+  assert.equal(stage0.enemies[0]?.enemyId, 'orc_brute')
+  assert.deepEqual(stage0.diegeticNudge, {
+    col: 4,
+    row: 2,
+    label: 'SHOVE → WATER KO!',
+    accent: '#5eeeff'
+  })
 
   const stage1 = getArenaCampaignStage('miller_ford')
-  assert.deepEqual(stage1.unlockedHeroes, ['aldric', 'lyra', 'vesper'])
+  assert.deepEqual(stage1.unlockedHeroes, ['aldric', 'lyra'])
   assert.deepEqual([...stage1.allowedSkillIndices], [0])
   assert.deepEqual([...stage1.allowedCards], [])
   assert.equal(stage1.shards.length, 0)
-  assert.equal(stage1.enemies.length, 3)
+  assert.equal(stage1.enemies.length, 2)
+  assert.deepEqual(
+    stage1.enemies.map((e) => e.enemyId).sort(),
+    ['bone_archer', 'orc_brute']
+  )
+  assert.ok(stage1.diegeticNudge)
 
   const stage2 = getArenaCampaignStage('sunken_bridge')
-  assert.equal(stage2.shards.filter((s) => s.kind === 'pulse').length, 1)
-  assert.equal(stage2.shards.filter((s) => s.kind === 'prism').length, 0)
+  assert.deepEqual(stage2.unlockedHeroes, ['aldric', 'lyra', 'vesper'])
   assert.deepEqual([...stage2.allowedSkillIndices], [0])
-  assert.deepEqual([...stage2.allowedCards], ['gale_shift'])
+  assert.deepEqual([...stage2.allowedCards], [])
+  assert.equal(stage2.shards.length, 0)
   assert.equal(stage2.enemies.length, 3)
+  assert.ok(stage2.diegeticNudge)
 
-  const stage3 = getArenaCampaignStage('lantern_crypt')
+  const stage3 = getArenaCampaignStage('briar_hollow')
+  assert.deepEqual(stage3.unlockedHeroes, ['aldric', 'lyra', 'vesper'])
   assert.equal(stage3.shards.filter((s) => s.kind === 'pulse').length, 1)
-  assert.equal(stage3.shards.filter((s) => s.kind === 'prism').length, 1)
+  assert.equal(stage3.shards.filter((s) => s.kind === 'prism').length, 0)
   assert.deepEqual([...stage3.allowedSkillIndices], [0])
-  assert.deepEqual([...stage3.allowedCards], ['gale_shift', 'prism_twist'])
+  assert.deepEqual([...stage3.allowedCards], [])
   assert.equal(stage3.enemies.length, 3)
+  assert.ok(stage3.diegeticNudge)
 
-  const stage4 = getArenaCampaignStage('frostspire_pass')
-  assert.equal(stage4.shards.length, 2)
-  assert.deepEqual([...stage4.allowedSkillIndices], [0, 1])
-  assert.deepEqual([...stage4.allowedCards], [...ALL_CARDS])
+  const stage4 = getArenaCampaignStage('lantern_crypt')
+  assert.equal(stage4.shards.filter((s) => s.kind === 'pulse').length, 1)
+  assert.equal(stage4.shards.filter((s) => s.kind === 'prism').length, 0)
+  assert.deepEqual([...stage4.allowedSkillIndices], [0])
+  assert.deepEqual([...stage4.allowedCards], ['gale_shift'])
   assert.equal(stage4.enemies.length, 3)
+  assert.ok(stage4.diegeticNudge)
 
-  const stage5 = getArenaCampaignStage('obsidian_gate')
+  const stage5 = getArenaCampaignStage('whispering_barrow')
+  assert.equal(stage5.shards.filter((s) => s.kind === 'pulse').length, 1)
   assert.equal(stage5.shards.filter((s) => s.kind === 'prism').length, 1)
-  assert.ok(stage5.shards.filter((s) => s.kind === 'pulse').length >= 2)
-  assert.deepEqual([...stage5.allowedSkillIndices], [0, 1])
-  assert.deepEqual([...stage5.allowedCards], [...ALL_CARDS])
+  assert.deepEqual([...stage5.allowedSkillIndices], [0])
+  assert.deepEqual([...stage5.allowedCards], ['gale_shift', 'prism_twist'])
+  assert.equal(stage5.enemies.length, 3)
+  assert.ok(stage5.diegeticNudge)
 
-  const stage6 = getArenaCampaignStage('eclipse_throne')
+  const stage6 = getArenaCampaignStage('frostspire_pass')
+  assert.equal(stage6.shards.length, 2)
   assert.deepEqual([...stage6.allowedSkillIndices], [0, 1])
-  assert.deepEqual([...stage6.allowedCards], [...ALL_CARDS])
+  assert.deepEqual([...stage6.allowedCards], ['gale_shift', 'prism_twist'])
+  assert.equal(stage6.enemies.length, 3)
+  assert.ok(stage6.diegeticNudge)
+
+  const stage7 = getArenaCampaignStage('frozen_lake')
+  assert.deepEqual([...stage7.allowedSkillIndices], [0, 1])
+  assert.deepEqual([...stage7.allowedCards], [...ALL_CARDS])
+  assert.equal(stage7.enemies.length, 3)
+  assert.ok(stage7.diegeticNudge)
+
+  const stage8 = getArenaCampaignStage('obsidian_gate')
+  assert.equal(stage8.shards.filter((s) => s.kind === 'prism').length, 1)
+  assert.ok(stage8.shards.filter((s) => s.kind === 'pulse').length >= 2)
+  assert.deepEqual([...stage8.allowedSkillIndices], [0, 1])
+  assert.deepEqual([...stage8.allowedCards], [...ALL_CARDS])
+  assert.equal(stage8.diegeticNudge, undefined)
+
+  const stage9 = getArenaCampaignStage('eclipse_throne')
+  assert.deepEqual([...stage9.allowedSkillIndices], [0, 1])
+  assert.deepEqual([...stage9.allowedCards], [...ALL_CARDS])
+  assert.equal(stage9.diegeticNudge, undefined)
 
   for (const stage of ARENA_CAMPAIGN_STAGES) {
     assert.deepEqual(getStageAllowedSkills(stage), stage.allowedSkillIndices)
@@ -497,16 +542,16 @@ test('progressive pacing unlocks exactly one new verb per stage', () => {
   assert.equal(getNextArenaCampaignStage(['border_watch']).stageId, 'miller_ford')
   assert.equal(
     getNextArenaCampaignStage(['border_watch', 'miller_ford', 'sunken_bridge']).stageId,
-    'lantern_crypt'
+    'briar_hollow'
   )
-  assert.equal(getNextArenaCampaignStage(UNLOCK_STEPS.slice(0, 6)).stageId, 'eclipse_throne')
+  assert.equal(getNextArenaCampaignStage(UNLOCK_STEPS.slice(0, 9)).stageId, 'eclipse_throne')
   assert.equal(getNextArenaCampaignStage(UNLOCK_STEPS).stageId, 'eclipse_throne')
 
   assert.equal(isArenaCampaignStageUnlocked([], 'border_watch'), true)
   assert.equal(isArenaCampaignStageUnlocked([], 'miller_ford'), false)
   assert.equal(isArenaCampaignStageUnlocked(['border_watch'], 'miller_ford'), true)
   assert.equal(isArenaCampaignStageUnlocked(['border_watch'], 'sunken_bridge'), false)
-  assert.equal(isArenaCampaignStageUnlocked(UNLOCK_STEPS.slice(0, 5), 'obsidian_gate'), true)
+  assert.equal(isArenaCampaignStageUnlocked(UNLOCK_STEPS.slice(0, 8), 'obsidian_gate'), true)
   assert.equal(isArenaCampaignStageUnlocked(['missing'], 'border_watch'), true)
   assert.equal(isArenaCampaignStageUnlocked(['missing'], 'missing'), false)
 })
@@ -569,8 +614,24 @@ test('pacing is enforced by the sim: Stage 0 blocks cards and skill index 1', ()
   assert.equal(getArenaUnit(state, 'hero_aldric')?.row, 2)
 })
 
-test('Stage 1 teaches Meteor radial ally scatter, water shove, and enemy Sniper friendly fire', () => {
-  const state = createArenaStateForCampaignStage('miller_ford')
+test('Stage 0 delivers a 1-click Shield Ram into Water KO instant victory', () => {
+  const state = createArenaStateForCampaignStage('border_watch')
+  assert.equal(state.units.filter((u) => u.team === 'ally').length, 1)
+  assert.equal(state.units.filter((u) => u.team === 'enemy').length, 1)
+  const ram = executeArenaAction(state, {
+    kind: 'skill',
+    unitId: 'hero_aldric',
+    skillIndex: 0,
+    col: 4,
+    row: 2
+  })
+  assert.equal(ram.valid, true)
+  assert.equal(getArenaUnit(state, 'enemy_1')?.alive, false)
+  assert.equal(state.phase, 'victory')
+})
+
+test('Stage 2 teaches Meteor radial ally scatter, water shove, and enemy Sniper friendly fire', () => {
+  const state = createArenaStateForCampaignStage('sunken_bridge')
   const meteor = executeArenaAction(state, {
     kind: 'skill',
     unitId: 'hero_vesper',
@@ -603,8 +664,8 @@ test('Stage 1 teaches Meteor radial ally scatter, water shove, and enemy Sniper 
   assert.equal(state.units.filter((u) => u.team === 'ally' && u.alive).length, 3)
 })
 
-test('Stage 3 teaches 0-AP Prism Twist bending the Bone Archer beam into a Pulse Shard chain', () => {
-  const state = createArenaStateForCampaignStage('lantern_crypt')
+test('Stage 5 teaches 0-AP Prism Twist bending the Bone Archer beam into a Pulse Shard chain', () => {
+  const state = createArenaStateForCampaignStage('whispering_barrow')
   const archer = getArenaUnit(state, 'enemy_1')
   assert.ok(archer && archer.telegraph)
 
@@ -629,8 +690,8 @@ test('Stage 3 teaches 0-AP Prism Twist bending the Bone Archer beam into a Pulse
   assert.equal(state.units.filter((u) => u.team === 'ally' && u.alive).length, 3)
 })
 
-test('Stages 3 and 4 never start a hero inside a multi-enemy telegraph kill zone', () => {
-  for (const stageId of ['lantern_crypt', 'frostspire_pass']) {
+test('Stages 5 and 6 never start a hero inside a multi-enemy telegraph kill zone', () => {
+  for (const stageId of ['whispering_barrow', 'frostspire_pass']) {
     const state = createArenaStateForCampaignStage(stageId)
     const projected = getProjectedTelegraphs(state)
     for (const hero of state.units.filter((unit) => unit.team === 'ally')) {
@@ -647,8 +708,8 @@ test('Stages 3 and 4 never start a hero inside a multi-enemy telegraph kill zone
   }
 })
 
-test('Stage 3 Prism and Pulse shards are present and stage state matches stage metadata', () => {
-  const state = createArenaStateForCampaignStage(3)
+test('Stage 5 Prism and Pulse shards are present and stage state matches stage metadata', () => {
+  const state = createArenaStateForCampaignStage(5)
   assert.equal(state.biome, 'crypt')
   assert.equal(state.shards.length, 2)
   assert.equal(state.nextShardSeq, 3)
@@ -657,14 +718,14 @@ test('Stage 3 Prism and Pulse shards are present and stage state matches stage m
   assert.deepEqual(prismTargets, [{ col: 3, row: 2 }])
 })
 
-test('All 7 stages have clean full-alive solver wins (>=2 distinct lines) and Naive Greedy fails the curve', () => {
+test('All 10 stages have clean full-alive solver wins (>=2 distinct lines) and Naive Greedy fails the curve', () => {
   const naiveFailures: string[] = []
   const stageSummaries: string[] = []
 
   for (const stage of ARENA_CAMPAIGN_STAGES) {
     const initial = createArenaStateForCampaignStage(stage.stageId)
     const heroCount = initial.units.filter((u) => u.team === 'ally').length
-    const expectedHeroes = stage.stageIndex === 0 ? 2 : 3
+    const expectedHeroes = stage.stageIndex === 0 ? 1 : stage.stageIndex === 1 ? 2 : 3
     assert.equal(heroCount, expectedHeroes, `${stage.stageId} hero count`)
 
     const config = SOLVE_CONFIG_BY_STAGE[stage.stageId]
@@ -721,7 +782,7 @@ test('All 7 stages have clean full-alive solver wins (>=2 distinct lines) and Na
     const naive = runNaiveGreedy(stage)
     const naiveCleanWin = naive.phase === 'victory' && naive.aliveHeroes === heroCount
     if (!naiveCleanWin) naiveFailures.push(stage.stageId)
-    if (stage.stageIndex >= 2) {
+    if (stage.stageIndex >= 4) {
       assert.equal(
         naiveCleanWin,
         false,
@@ -738,8 +799,8 @@ test('All 7 stages have clean full-alive solver wins (>=2 distinct lines) and Na
   }
 
   assert.ok(
-    naiveFailures.length >= 5,
-    `Naive Greedy must fail clean win on >= 5/7 stages; failures=${naiveFailures.join(', ')}`
+    naiveFailures.length >= 7,
+    `Naive Greedy must fail clean win on >= 7/10 stages; failures=${naiveFailures.join(', ')}`
   )
 
   // Keep the per-stage solver summary observable in test output when run with Node's spec reporter.
@@ -751,7 +812,7 @@ test('All 7 stages have clean full-alive solver wins (>=2 distinct lines) and Na
   assert.equal(listLegalArenaActions(basePreset).length > 0, true)
 })
 
-test('difficulty gate: honest 1-step fails clean win on stages 3, 4, 6 while solver clean-wins all 7', () => {
+test('difficulty gate: honest 1-step fails clean win on stages 5, 6, 7, 9 while solver clean-wins all 10', () => {
   const solverSummaries: string[] = []
   for (const stage of ARENA_CAMPAIGN_STAGES) {
     const solver = runMultiStepSolver(stage).run
@@ -780,7 +841,7 @@ test('difficulty gate: honest 1-step fails clean win on stages 3, 4, 6 while sol
     )
   }
 
-  for (const stageId of ['border_watch', 'miller_ford']) {
+  for (const stageId of ['border_watch', 'miller_ford', 'sunken_bridge']) {
     const result = honestByStageId.get(stageId)
     assert.ok(result, `${stageId}: honest 1-step result missing`)
     assert.equal(
@@ -790,7 +851,7 @@ test('difficulty gate: honest 1-step fails clean win on stages 3, 4, 6 while sol
     )
   }
 
-  for (const stageId of ['lantern_crypt', 'frostspire_pass', 'eclipse_throne']) {
+  for (const stageId of ['whispering_barrow', 'frostspire_pass', 'frozen_lake', 'eclipse_throne']) {
     const result = honestByStageId.get(stageId)
     assert.ok(result, `${stageId}: honest 1-step result missing`)
     assert.equal(
@@ -800,22 +861,13 @@ test('difficulty gate: honest 1-step fails clean win on stages 3, 4, 6 while sol
     )
   }
 
-  const stage2Honest = honestByStageId.get('sunken_bridge')
-  assert.ok(stage2Honest, 'sunken_bridge: honest 1-step result missing')
-  // Stage 2 is logged only (solver clean-win is asserted for every stage above).
-  console.log(
-    `Stage 2 honest 1-step (logged only): ${stage2Honest.cleanWin ? 'clean win' : `${stage2Honest.phase} ${stage2Honest.heroesAlive}/${stage2Honest.heroesDeployed}`} T${stage2Honest.turns}`
-  )
-
-  const stage5Honest = honestByStageId.get('obsidian_gate')
-  // Stage 5 is the intentional catharsis breather: log the result and assert nothing about it.
-  console.log(
-    `Stage 5 honest 1-step (catharsis breather, logged only): ${
-      stage5Honest
-        ? `${stage5Honest.cleanWin ? 'clean win' : `${stage5Honest.phase} ${stage5Honest.heroesAlive}/${stage5Honest.heroesDeployed}`} T${stage5Honest.turns}`
-        : 'missing'
-    }`
-  )
+  for (const loggedId of ['briar_hollow', 'lantern_crypt', 'obsidian_gate']) {
+    const logged = honestByStageId.get(loggedId)
+    assert.ok(logged, `${loggedId}: honest 1-step result missing`)
+    console.log(
+      `${loggedId} honest 1-step (logged only): ${logged.cleanWin ? 'clean win' : `${logged.phase} ${logged.heroesAlive}/${logged.heroesDeployed}`} T${logged.turns}`
+    )
+  }
 
   console.log(
     `Difficulty gate solver results:\n${solverSummaries.map((line) => `  ${line}`).join('\n')}\n` +

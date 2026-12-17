@@ -1,19 +1,28 @@
 import { isTestingPaused } from 'ridgetop/testing'
-import { pollGamepadActions, syncGridCursorToBattle } from '../grid-cursor.ts'
+import { pollGamepadActions, stepGridCursorScreenDir, syncGridCursorToBattle } from '../grid-cursor.ts'
 import type { GamepadSnapshot } from '../grid-cursor.ts'
-import { panDioramaCamera, rotateDioramaCamera, zoomDioramaCamera } from '../world-map-3d.ts'
+import { focusDioramaOnStage, panDioramaCamera, rotateDioramaCamera, zoomDioramaCamera } from '../world-map-3d.ts'
 import { armSkill, armTacticCard, beginWaitFacingPicker, cancelAutoBattle, cancelWaitFacingPicker, computeCombatForecast, findGridPath, getUnitByUid, isStageUnlocked, previewPathOpportunityAttacks, previewWaitFacing, selectTile } from '../simulation.ts'
 import { FACING_DIRS } from '../types.ts'
 import type { TurnActionKind } from '../types.ts'
-import { wrapAngleDelta, isEditableEventTarget, advanceGuidedTutorial, retreatGuidedTutorial, getVisibleTutorialScreen, togglePauseScreen, setScreen, launchBattle, advanceAfterVictory, retryAfterDefeat, openStory, refreshBattleDiscoveryTips, clearBattleHoverFeedback, clearArmoryHover, openCodex, closeCodex, createArenaHost } from './session.ts'
+import { wrapAngleDelta, isEditableEventTarget, advanceGuidedTutorial, retreatGuidedTutorial, getVisibleTutorialScreen, togglePauseScreen, setScreen, launchBattle, advanceAfterVictory, retryAfterDefeat, openStory, refreshBattleDiscoveryTips, clearBattleHoverFeedback, clearArmoryHover, openCodex, closeCodex, createArenaHost, createArenaCampaignHost } from './session.ts'
 import type { CrownshardSession, PinchState } from './session.ts'
-import { ARENA_CARDS } from '../arena-sim.ts'
+import { ARENA_CAMPAIGN_STAGES } from '../arena-campaign.ts'
+import { ARENA_USABLE_CARDS, getArenaUnit } from '../arena-sim.ts'
 import { cancelArenaSelection, handleArenaBoardTap, handleArenaKeyDown, setArenaHoveredCell, showArenaLockedControlToast } from './arena-controller.ts'
+import { selectStage } from './arena-campaign-controller.ts'
+
+const ARENA_CAMPAIGN_STAGE_IDS: readonly string[] = ARENA_CAMPAIGN_STAGES.map((stage) => stage.stageId)
+
+function isArenaWorldMap(s: CrownshardSession): boolean {
+  return s.screen === 'arena_map' && s.arenaCampaign?.mapMode === 'campaign'
+}
 
 const ARENA_LOCK_CHECK_IDS: readonly string[] = [
+  'arena-move-btn',
   'arena-skill-0',
   'arena-skill-1',
-  ...ARENA_CARDS.map((card) => `arena-card-${card.id}`)
+  ...ARENA_USABLE_CARDS.map((card) => `arena-card-${card.id}`)
 ]
 import { moveBattleGridCursor, commitWaitFacing, confirmBoardTile, handleBattleCancelAction, rotateSelectedDeployUnit, cycleActiveHeroSkill, confirmDeployAndStart, endBattleTurn, cycleBattleGridCursor, resolveActiveForecast, deactivateGridCursor, confirmLockedForecast, handleToggleBattleSpeed, handleToggleAutoBattle, syncBattleGridCursor, performUndoMove, snapCursorBackToAnchor, toggleDangerZone, toggleCombatLog } from './battle-controller.ts'
 import { getSelectedStage, triggerWorldDeployFlyIn, readWorldMapPinch, finishWorldDeployFlyInNow, dismissWorldMapInspector, cancelWorldDeployFlyIn, resetWorldMapOverview } from './world-map-controller.ts'
@@ -214,7 +223,7 @@ export function installInputListeners(s: CrownshardSession): void {
         s.hoveredArmoryEquipUid = null
         s.uiDirty = true
       }
-      if (s.screen === 'world') {
+      if (s.screen === 'world' || isArenaWorldMap(s)) {
         if (event.pointerType === 'touch' && s.worldMapTouches.has(event.pointerId)) {
           s.worldMapTouches.set(event.pointerId, { x, y })
           if (s.worldMapTouches.size >= 2) {
@@ -320,6 +329,11 @@ export function installInputListeners(s: CrownshardSession): void {
       }
       if (event.pointerType === 'touch') return
       if (isArenaBoard && s.arenaCtrl) {
+        if (s.gridCursor.active) {
+          s.gridCursor.active = false
+          s.uiDirty = true
+          s.hudRev++
+        }
         if (s.ui.blocksPoint(x, y)) {
           if (setArenaHoveredCell(s.arenaCtrl, null)) {
             s.scene.setHoveredCell(null)
@@ -430,9 +444,9 @@ export function installInputListeners(s: CrownshardSession): void {
       if (isTestingPaused()) return
       s.lastPointerType = event.pointerType || 'mouse'
       const { x, y, w, h } = pointerToCss(s, event)
-      if (s.screen === 'world') {
+      if (s.screen === 'world' || isArenaWorldMap(s)) {
         if (s.ui.blocksPoint(x, y)) return
-        if (s.worldMap3DCam.flyIn?.active && s.pendingWorldFlyIn) {
+        if (s.screen === 'world' && s.worldMap3DCam.flyIn?.active && s.pendingWorldFlyIn) {
           finishWorldDeployFlyInNow(s)
           return
         }
@@ -460,7 +474,7 @@ export function installInputListeners(s: CrownshardSession): void {
       }
       const isArenaDown = s.screen === 'arena' && s.arenaCtrl !== null
       if (!isArenaDown && (s.screen !== 'battle' || !s.state.battle)) return
-      if (isArenaDown && s.arenaCtrl) {
+      if (isArenaDown && s.arenaCtrl && getVisibleTutorialScreen(s) === null) {
         for (const id of ARENA_LOCK_CHECK_IDS) {
           const rect = s.ui.rects.get(id)
           if (!rect) continue
@@ -517,6 +531,7 @@ export function installInputListeners(s: CrownshardSession): void {
       }
   
       if (isArenaDown && s.arenaCtrl) {
+        s.gridCursor.active = false
         const cell = s.scene.pickCellAt(s.arenaCtrl.arena, x, y, w, h)
         if (!cell) {
           cancelArenaSelection(s.arenaCtrl, createArenaHost(s))
@@ -560,8 +575,25 @@ export function installInputListeners(s: CrownshardSession): void {
       if (s.worldMapDrag && s.worldMapDrag.pointerId === event.pointerId) {
         const drag = s.worldMapDrag
         s.worldMapDrag = null
-        if (!drag.dragged && drag.mode === 'pan' && s.screen === 'world' && s.worldMapInspectorOpen) {
-          dismissWorldMapInspector(s)
+        if (!drag.dragged && drag.mode === 'pan') {
+          if (s.screen === 'world' && s.worldMapInspectorOpen) {
+            dismissWorldMapInspector(s)
+          } else if (isArenaWorldMap(s) && s.arenaCampaign) {
+            const { x, y, w, h } = pointerToCss(s, event)
+            if (!s.ui.blocksPoint(x, y)) {
+              const hitStageId = s.scene.pickWorldMapNodeAt(
+                ARENA_CAMPAIGN_STAGE_IDS,
+                s.worldMap3DCam,
+                x,
+                y,
+                w,
+                h
+              )
+              if (hitStageId) {
+                selectStage(s.arenaCampaign, hitStageId, createArenaCampaignHost(s))
+              }
+            }
+          }
         }
         return
       }
@@ -721,7 +753,7 @@ export function installInputListeners(s: CrownshardSession): void {
     }, s.sig)
 
     s.uiCanvas.addEventListener('contextmenu', event => {
-      if (s.screen === 'battle' || s.screen === 'world') event.preventDefault()
+      if (s.screen === 'battle' || s.screen === 'arena' || s.screen === 'world' || isArenaWorldMap(s)) event.preventDefault()
     }, s.sig)
 
     s.uiCanvas.addEventListener('pointercancel', event => {
@@ -744,7 +776,7 @@ export function installInputListeners(s: CrownshardSession): void {
     s.uiCanvas.addEventListener('wheel', event => {
       if (isTestingPaused()) return
       const box = s.uiCanvas.getBoundingClientRect()
-      if (s.screen === 'world') {
+      if (s.screen === 'world' || isArenaWorldMap(s)) {
         if (s.ui.blocksPoint(event.clientX - box.left, event.clientY - box.top)) return
         event.preventDefault()
         zoomDioramaCamera(s.worldMap3DCam, event.deltaY > 0 ? 1 / 1.12 : 1.12)
@@ -775,9 +807,98 @@ export function installInputListeners(s: CrownshardSession): void {
         s.hudRev++
         return
       }
-      if (s.screen === 'arena' && s.arenaCtrl && !event.repeat) {
-        if (handleArenaKeyDown(s.arenaCtrl, event.key, createArenaHost(s))) {
+      const tutScreen = getVisibleTutorialScreen(s)
+      if (tutScreen !== null) {
+        if ((event.code === 'Enter' || event.code === 'Space') && !event.repeat) {
           event.preventDefault()
+          event.stopImmediatePropagation()
+          s.audio.unlock()
+          advanceGuidedTutorial(s, tutScreen)
+          return
+        }
+        if ((event.code === 'ArrowLeft' || event.code === 'Backspace') && !event.repeat) {
+          event.preventDefault()
+          event.stopImmediatePropagation()
+          s.audio.unlock()
+          retreatGuidedTutorial(s)
+          return
+        }
+        if (event.code === 'Escape' && !event.repeat) {
+          event.preventDefault()
+          event.stopImmediatePropagation()
+          s.audio.unlock()
+          if (!retreatGuidedTutorial(s)) {
+            advanceGuidedTutorial(s, tutScreen)
+          }
+          return
+        }
+        // Block stray gameplay/menu hotkeys behind the dimmed tutorial overlay
+        event.preventDefault()
+        event.stopImmediatePropagation()
+        return
+      }
+      if (s.screen === 'arena' && s.arenaCtrl) {
+        if (!event.repeat && (event.key === '[' || event.key === ',')) {
+          event.preventDefault()
+          s.scene.snapCameraYaw(-1)
+          s.uiDirty = true
+          s.hudRev++
+          return
+        }
+        if (!event.repeat && (event.key === ']' || event.key === '.')) {
+          event.preventDefault()
+          s.scene.snapCameraYaw(1)
+          s.uiDirty = true
+          s.hudRev++
+          return
+        }
+        if (!event.repeat && event.code === 'Digit0') {
+          event.preventDefault()
+          s.scene.resetCamera()
+          s.uiDirty = true
+          s.hudRev++
+          return
+        }
+        if (
+          event.code === 'ArrowUp' ||
+          event.code === 'ArrowDown' ||
+          event.code === 'ArrowLeft' ||
+          event.code === 'ArrowRight'
+        ) {
+          event.preventDefault()
+          event.stopImmediatePropagation()
+          const dx = event.code === 'ArrowLeft' ? -1 : event.code === 'ArrowRight' ? 1 : 0
+          const dy = event.code === 'ArrowUp' ? -1 : event.code === 'ArrowDown' ? 1 : 0
+          const arena = s.arenaCtrl.arena
+          if (!s.gridCursor.active || s.gridCursor.col < 0 || s.gridCursor.row < 0) {
+            const anchor = s.arenaCtrl.hoveredCell
+              ?? (s.arenaCtrl.selectedHeroId ? getArenaUnit(arena, s.arenaCtrl.selectedHeroId) : undefined)
+            s.gridCursor.col = anchor ? anchor.col : 0
+            s.gridCursor.row = anchor ? anchor.row : 0
+          }
+          stepGridCursorScreenDir(s.gridCursor, dx, dy, arena.cols, arena.rows, s.scene.getCameraYawActual())
+          s.gridCursor.active = true
+          s.gridCursor.inputMode = 'keyboard'
+          const cell = { col: s.gridCursor.col, row: s.gridCursor.row }
+          setArenaHoveredCell(s.arenaCtrl, cell)
+          s.scene.setHoveredCell(cell)
+          s.uiDirty = true
+          s.hudRev++
+          return
+        }
+        if (event.code === 'Enter' && !event.repeat) {
+          const targetCell = s.arenaCtrl.hoveredCell ?? (s.gridCursor.active ? { col: s.gridCursor.col, row: s.gridCursor.row } : null)
+          if (targetCell) {
+            event.preventDefault()
+            event.stopImmediatePropagation()
+            s.audio.unlock()
+            handleArenaBoardTap(s.arenaCtrl, targetCell.col, targetCell.row, createArenaHost(s))
+            return
+          }
+        }
+        if (!event.repeat && handleArenaKeyDown(s.arenaCtrl, event.key, createArenaHost(s), event.shiftKey)) {
+          event.preventDefault()
+          event.stopImmediatePropagation()
           s.audio.unlock()
           return
         }
@@ -788,28 +909,27 @@ export function installInputListeners(s: CrownshardSession): void {
         s.uiDirty = true
         return
       }
-      const tutScreen = getVisibleTutorialScreen(s)
-      if (tutScreen !== null) {
-        if ((event.code === 'Enter' || event.code === 'Space') && !event.repeat) {
+      if (isArenaWorldMap(s)) {
+        if (event.code === 'KeyQ') {
           event.preventDefault()
-          s.audio.unlock()
-          advanceGuidedTutorial(s, tutScreen)
+          rotateDioramaCamera(s.worldMap3DCam, -0.14)
+          s.uiDirty = true
           return
         }
-        if ((event.code === 'ArrowLeft' || event.code === 'Backspace') && !event.repeat) {
+        if (event.code === 'KeyE') {
           event.preventDefault()
-          s.audio.unlock()
-          retreatGuidedTutorial(s)
+          rotateDioramaCamera(s.worldMap3DCam, 0.14)
+          s.uiDirty = true
           return
         }
-        if (event.code === 'Escape' && !event.repeat) {
+        if ((event.code === 'KeyR' || event.code === 'Digit0') && !event.repeat) {
           event.preventDefault()
-          retreatGuidedTutorial(s)
+          focusDioramaOnStage(s.worldMap3DCam, 0.40, 0.44, 1.08, false)
+          s.worldMap3DCam.goalYaw = 0
+          s.worldMap3DCam.goalPitch = 0.88
+          s.uiDirty = true
           return
         }
-        // Block stray gameplay/menu hotkeys behind the dimmed tutorial overlay
-        event.preventDefault()
-        return
       }
       if (s.screen === 'world') {
         if (event.code === 'KeyH' && !event.repeat) {
@@ -1125,7 +1245,7 @@ export function installInputListeners(s: CrownshardSession): void {
         event.preventDefault()
         closeCodex(s)
       }
-    }, s.sig)
+    }, { capture: true, signal: s.inputAbort.signal })
 
     window.addEventListener('ridgetop:testing-bar-change', () => {
       s.uiDirty = true

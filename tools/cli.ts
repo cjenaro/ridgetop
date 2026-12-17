@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { existsSync } from 'node:fs'
+import { existsSync, watch as watchFs } from 'node:fs'
+import type { FSWatcher } from 'node:fs'
 import { chmod, copyFile, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -356,9 +357,118 @@ async function runCheck(ui: CliUiOptions): Promise<number> {
   return runner.finish()
 }
 
+function startDevWatchers(
+  port: number,
+  ui: CliUiOptions
+): () => void {
+  const watchers: FSWatcher[] = []
+  const pendingTargets = new Set<string>()
+  let reloadOnly = false
+  let debounceTimer: ReturnType<typeof setTimeout> | null = null
+  let rebuilding = false
+
+  const notifyReload = async (): Promise<void> => {
+    try {
+      await fetch(`http://127.0.0.1:${port}/__rt_reload`, { method: 'POST' })
+    } catch {
+      // Server may still be starting or shutting down
+    }
+  }
+
+  const flush = async (): Promise<void> => {
+    if (rebuilding) return
+    const targets = [...pendingTargets]
+    const shouldReloadOnly = reloadOnly && targets.length === 0
+    pendingTargets.clear()
+    reloadOnly = false
+    if (targets.length === 0 && !shouldReloadOnly) return
+
+    if (targets.length > 0) {
+      rebuilding = true
+      try {
+        let allOk = true
+        for (const target of targets) {
+          const t0 = Date.now()
+          const code = await runBuild([target], ui)
+          if (code !== 0) {
+            allOk = false
+          } else {
+            console.log(`[dev] rebuilt ${target} in ${Date.now() - t0}ms — reloading browsers`)
+          }
+        }
+        if (allOk) await notifyReload()
+      } finally {
+        rebuilding = false
+      }
+      if (pendingTargets.size > 0 || reloadOnly) {
+        void flush()
+      }
+      return
+    }
+
+    console.log('[dev] static asset changed — reloading browsers')
+    await notifyReload()
+  }
+
+  const schedule = (target: string | null): void => {
+    if (target) pendingTargets.add(target)
+    else reloadOnly = true
+    if (debounceTimer) clearTimeout(debounceTimer)
+    debounceTimer = setTimeout(() => {
+      debounceTimer = null
+      void flush()
+    }, 120)
+  }
+
+  const watchDir = (relDir: string, resolveTarget: (filename: string) => string | null | undefined): void => {
+    const absDir = join(repoRoot, relDir)
+    if (!existsSync(absDir)) return
+    try {
+      const watcher = watchFs(absDir, { recursive: true }, (_event, rawName) => {
+        if (!rawName) return
+        const normalized = String(rawName).replace(/\\/g, '/')
+        if (
+          normalized.includes('/dist/') ||
+          normalized.startsWith('dist/') ||
+          normalized.includes('node_modules/') ||
+          normalized.endsWith('.tsbuildinfo')
+        ) {
+          return
+        }
+        const target = resolveTarget(normalized)
+        if (target !== undefined) schedule(target)
+      })
+      watchers.push(watcher)
+    } catch {
+      // Ignore platforms where recursive watch is unavailable on a subdir
+    }
+  }
+
+  watchDir('examples', (file) => {
+    const example = file.split('/')[0]
+    if (!example || !EXAMPLES.includes(example)) return undefined
+    if (file.endsWith('.ts')) return example
+    if (file.endsWith('.html') || file.endsWith('.css')) return null
+    return undefined
+  })
+
+  watchDir('packages/ridgetop/framework', (file) => {
+    if (file.endsWith('.ts')) return 'framework'
+    return undefined
+  })
+
+  console.log('[dev] watching examples/ & framework/ for live reload (pass --no-watch to disable)')
+
+  return () => {
+    if (debounceTimer) clearTimeout(debounceTimer)
+    for (const watcher of watchers) watcher.close()
+  }
+}
+
 async function runServe(args: readonly string[], ui: CliUiOptions): Promise<number> {
   let runtime = 'node'
   let testing = false
+  let watch = true
   const extra: string[] = []
 
   for (let i = 0; i < args.length; i++) {
@@ -366,10 +476,11 @@ async function runServe(args: readonly string[], ui: CliUiOptions): Promise<numb
     if (arg === '-h' || arg === '--help') {
       console.log(renderHelp({
         title: 'rt serve',
-        usage: 'pnpm rt serve [--testing] [--runtime node|bun|deno] [server-args...]',
+        usage: 'pnpm rt serve [--testing] [--no-watch] [--runtime node|bun|deno] [server-args...]',
         groups: [],
         options: [
           { name: '--testing', summary: 'Enable Testing Mode overlay & In-Game Asset Studio' },
+          { name: '--no-watch', summary: 'Disable automatic build and browser live reload' },
           { name: '--runtime <name>', summary: 'Server runtime: node (default), bun, or deno' }
         ]
       }, ui))
@@ -377,6 +488,10 @@ async function runServe(args: readonly string[], ui: CliUiOptions): Promise<numb
     }
     if (arg === '--testing') {
       testing = true
+      continue
+    }
+    if (arg === '--no-watch') {
+      watch = false
       continue
     }
     if (arg === '--runtime') {
@@ -396,25 +511,48 @@ async function runServe(args: readonly string[], ui: CliUiOptions): Promise<numb
     extra.push(arg)
   }
 
+  if (watch && runtime === 'node') {
+    const buildCode = await runBuild(['framework'], ui)
+    if (buildCode !== 0) return buildCode
+    const examplesCode = await runBuild(['examples'], ui)
+    if (examplesCode !== 0) return examplesCode
+    const rootCode = await runBuild(['root'], ui)
+    if (rootCode !== 0) return rootCode
+  }
+
   const serverArgs = [...(testing ? ['--testing'] : []), ...extra]
-  if (runtime === 'node') {
-    const res = await runChildProcess(process.execPath, ['dist/server.js', ...serverArgs], { cwd: repoRoot, stream: true })
-    return res.exitCode
+  const port = Number(process.env.PORT ?? 3000)
+  const devEnv = watch && runtime === 'node'
+    ? { ...process.env, RIDGETOP_DEV_RELOAD: '1' }
+    : process.env
+  const stopWatchers = watch && runtime === 'node' ? startDevWatchers(port, ui) : null
+
+  try {
+    if (runtime === 'node') {
+      const res = await runChildProcess(process.execPath, ['dist/server.js', ...serverArgs], {
+        cwd: repoRoot,
+        env: devEnv,
+        stream: true
+      })
+      return res.exitCode
+    }
+    if (runtime === 'bun') {
+      const res = await runChildProcess('bun', ['dist/server.js', ...serverArgs], { cwd: repoRoot, stream: true })
+      return res.exitCode
+    }
+    if (runtime === 'deno') {
+      const res = await runChildProcess(
+        'deno',
+        ['run', '--allow-read', '--allow-write', '--allow-net', '--allow-env', 'dist/server.js', ...serverArgs],
+        { cwd: repoRoot, stream: true }
+      )
+      return res.exitCode
+    }
+    console.error(renderError(`Unknown runtime "${runtime}".`, ui, 'Use node, bun, or deno.'))
+    return 1
+  } finally {
+    stopWatchers?.()
   }
-  if (runtime === 'bun') {
-    const res = await runChildProcess('bun', ['dist/server.js', ...serverArgs], { cwd: repoRoot, stream: true })
-    return res.exitCode
-  }
-  if (runtime === 'deno') {
-    const res = await runChildProcess(
-      'deno',
-      ['run', '--allow-read', '--allow-write', '--allow-net', '--allow-env', 'dist/server.js', ...serverArgs],
-      { cwd: repoRoot, stream: true }
-    )
-    return res.exitCode
-  }
-  console.error(renderError(`Unknown runtime "${runtime}".`, ui, 'Use node, bun, or deno.'))
-  return 1
 }
 
 async function runPlaytest(args: readonly string[], ui: CliUiOptions): Promise<number> {

@@ -10,6 +10,7 @@ import {
   cloneArenaState,
   createArenaState,
   executeArenaAction,
+  findArenaMovePath,
   getArenaCardTargetTiles,
   getArenaMoveTiles,
   getArenaShardAt,
@@ -32,6 +33,13 @@ import type {
   ArenaState
 } from '../examples/crownshard/crownshard/arena-sim.ts'
 import { buildStaticBoardBatches } from '../examples/crownshard/crownshard/art.ts'
+import {
+  ARENA_RELIC_BY_ID,
+  ARENA_THEMED_PACK_BY_ID,
+  canHeroEquipRelic
+} from '../examples/crownshard/crownshard/arena-perks.ts'
+import { createCrownshardAudio } from '../examples/crownshard/crownshard/audio.ts'
+import { createInitialState } from '../examples/crownshard/crownshard/simulation.ts'
 import { terrainElevation, terrainWalkable } from '../examples/crownshard/crownshard/types.ts'
 import type { GridCell, TileTerrain } from '../examples/crownshard/crownshard/types.ts'
 
@@ -1132,4 +1140,110 @@ test('Strategy Evaluator: Naive Greedy fails 3/3 cleanly while Tactical Solver f
       assert.ok(testedPairs > 0 && sensitivePairs / testedPairs >= 0.5, `prism_gambit expected >=50% order sensitivity, got ${sensitivePairs}/${testedPairs}`)
     }
   }
+})
+
+test('findArenaMovePath matches getArenaMoveTiles rules and routes around obstacles', () => {
+  // 1. Every reachable tile on all presets produces a valid shortest path from start to dest
+  for (let i = 0; i < ARENA_PRESETS.length; i++) {
+    const state = createArenaState(i)
+    for (const unit of state.units) {
+      if (unit.team !== 'ally' || !unit.alive) continue
+      const tiles = getArenaMoveTiles(state, unit.id)
+      assert.equal(findArenaMovePath(state, unit.id, unit.col, unit.row).length, 0)
+      for (const dest of tiles) {
+        const path = findArenaMovePath(state, unit.id, dest.col, dest.row)
+        assert.ok(path.length >= 2, `Expected path to (${dest.col},${dest.row})`)
+        assert.deepEqual(path[0], { col: unit.col, row: unit.row })
+        assert.deepEqual(path[path.length - 1], dest)
+        assert.ok(path.length - 1 <= unit.move)
+        for (let step = 1; step < path.length; step++) {
+          const prev = path[step - 1]
+          const cur = path[step]
+          const dist = Math.abs(cur.col - prev.col) + Math.abs(cur.row - prev.row)
+          assert.equal(dist, 1, 'Consecutive path steps must be orthogonally adjacent')
+          const cellPrev = state.cells[prev.row][prev.col]
+          const cellCur = state.cells[cur.row][cur.col]
+          assert.equal(cellCur.walkable, true)
+          assert.ok(Math.abs((cellCur.heightLevel ?? 0) - (cellPrev.heightLevel ?? 0)) <= 1)
+          const occUnit = getArenaUnitAt(state, cur.col, cur.row)
+          assert.ok(!occUnit || occUnit.team === unit.team)
+          assert.equal(getArenaShardAt(state, cur.col, cur.row), undefined)
+        }
+      }
+    }
+  }
+
+  // 2. Routes around a blocking pillar & respects height-delta > 1 cliff wall
+  const state = createArenaState(0)
+  flattenArena(state)
+  state.shards = []
+  const aldric = getArenaUnit(state, 'hero_aldric')
+  assert.ok(aldric)
+  aldric.col = 1
+  aldric.row = 2
+  aldric.move = 4
+  // Park all other units out of the way
+  for (const u of state.units) {
+    if (u.id === aldric.id) continue
+    u.alive = false
+  }
+  setCell(state, 2, 2, 'pillar', 0)
+  const detour = findArenaMovePath(state, aldric.id, 3, 2)
+  assert.equal(detour.length, 5, 'Should take 4-step detour around pillar at (2,2)')
+  assert.deepEqual(detour[0], { col: 1, row: 2 })
+  assert.deepEqual(detour[detour.length - 1], { col: 3, row: 2 })
+  assert.equal(detour.some((p) => p.col === 2 && p.row === 2), false)
+
+  // Height-2 tile adjacent to height-0 is unreachable
+  setCell(state, 1, 3, 'hill', 2)
+  assert.deepEqual(findArenaMovePath(state, aldric.id, 1, 3), [])
+  // Out of bounds is unreachable
+  assert.deepEqual(findArenaMovePath(state, aldric.id, -1, 2), [])
+  // Already moved hero returns []
+  aldric.moved = true
+  assert.deepEqual(findArenaMovePath(state, aldric.id, 0, 2), [])
+})
+
+test('prism_lens relic is restricted to Lyra and seismic pack copy uses chain-force tools', () => {
+  assert.equal(ARENA_RELIC_BY_ID.prism_lens.heroKey, 'lyra')
+  assert.equal(canHeroEquipRelic('prism_lens', 'lyra'), true)
+  assert.equal(canHeroEquipRelic('prism_lens', 'aldric'), false)
+  assert.equal(canHeroEquipRelic('prism_lens', 'vesper'), false)
+
+  for (const relicId of ['iron_greaves', 'chain_catalyst', 'pocket_prism', 'wind_charm', 'tactician_sigil'] as const) {
+    assert.equal(ARENA_RELIC_BY_ID[relicId].heroKey, undefined)
+    assert.equal(canHeroEquipRelic(relicId, 'aldric'), true)
+    assert.equal(canHeroEquipRelic(relicId, 'vesper'), true)
+    assert.equal(canHeroEquipRelic(relicId, 'lyra'), true)
+  }
+
+  assert.ok(ARENA_THEMED_PACK_BY_ID.seismic_pack.desc.includes('chain-force tools'))
+  assert.equal(ARENA_THEMED_PACK_BY_ID.seismic_pack.desc.includes('yes-and'), false)
+})
+
+test('audio.update preserves battle music mode when arenaBiome is supplied with null state.battle', () => {
+  const audio = createCrownshardAudio()
+  const state = createInitialState(1337)
+  assert.equal(state.battle, null)
+
+  audio.update(state, 0.25, true, 'frost')
+  assert.equal(audio.getMusicMode(), 'battle')
+  assert.equal(audio.getBattleBiome(), 'frost')
+
+  // Subsequent ticks with arenaBiome keep battle mode instead of resetting to camp
+  audio.update(state, 0.25, true, 'frost')
+  assert.equal(audio.getMusicMode(), 'battle')
+  assert.equal(audio.getBattleBiome(), 'frost')
+
+  // Switching arena biome updates battleBiome cleanly
+  audio.update(state, 0.25, true, 'volcano')
+  assert.equal(audio.getMusicMode(), 'battle')
+  assert.equal(audio.getBattleBiome(), 'volcano')
+
+  // Leaving arena (omitting/null arenaBiome while state.battle is null) returns to camp
+  audio.update(state, 0.25, false, null)
+  assert.equal(audio.getMusicMode(), 'camp')
+  assert.equal(audio.getBattleBiome(), null)
+
+  audio.close()
 })

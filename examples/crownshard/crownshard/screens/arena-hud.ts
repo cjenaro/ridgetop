@@ -1,14 +1,24 @@
 import { boxNode, column, overlay, row } from 'ridgetop/ui'
 import type { CanvasWidgetDrawState, LayoutNode, LayoutRect } from 'ridgetop/ui'
 import {
-  ARENA_CARDS,
   ARENA_MAX_PRISM_TWISTS_PER_TURN,
   ARENA_PRESETS,
+  ARENA_USABLE_CARD_BY_ID,
   getArenaCardTargetTiles,
   getArenaHeroSkills,
-  getArenaUnit
+  getArenaShardAt,
+  getArenaUnit,
+  getArenaUnitAt
 } from '../arena-sim.ts'
-import type { ArenaActionPreview, ArenaCardId, ArenaCardSpec, ArenaSkillSpec, ArenaUnit } from '../arena-sim.ts'
+import type {
+  ArenaActionPreview,
+  ArenaSkillSpec,
+  ArenaState,
+  ArenaUnit,
+  ArenaUsableCardId,
+  ArenaUsableCardSpec
+} from '../arena-sim.ts'
+import { getArenaCardEffectiveCost } from '../arena-state.ts'
 import {
   ARENA_CAMPAIGN_STAGES,
   ARENA_CAMPAIGN_STAGE_BY_ID,
@@ -21,19 +31,23 @@ import {
   armArenaSkill,
   cancelArenaSelection,
   commitLockedArenaPreview,
+  dismissArenaInspector,
+  getArenaDockCardIds,
   resolveArenaHoverPreview,
   restartArenaBattle,
   selectArenaHero,
+  setArenaPaused,
   showArenaLockedControlToast,
   switchArenaPreset,
+  toggleArenaCombatLog,
+  toggleArenaTools,
   triggerArenaEndTurn,
   triggerArenaResetTurn,
   triggerArenaUndo
 } from '../app/arena-controller.ts'
 import type { ArenaControllerHost, ArenaControllerState } from '../app/arena-controller.ts'
-import { checkDiscoveryTipForArenaCampaign, getActiveScreenDiscoveryTip } from '../discovery-tips.ts'
 import type { CrownshardSession } from '../app/session.ts'
-import { buildGuidedTutorialOverlay } from './overlays.ts'
+import { TERRAIN_LABEL } from '../app/session-state.ts'
 import {
   COLOR,
   RADIUS,
@@ -44,11 +58,13 @@ import {
   drawChip,
   drawHintPill,
   drawIcon,
+  drawIconButton,
   drawKeycap,
   drawLabel,
   drawModal,
   drawPanel,
   drawParagraph,
+  drawPortraitTile,
   drawSegmentTrack,
   drawSheet,
   drawSurface,
@@ -68,19 +84,29 @@ function getPresetShortLabel(index: number, fallbackTitle: string): string {
   return PRESET_SHORT_LABELS[index] ?? fallbackTitle
 }
 
-const CARD_SHORT_LABELS: Readonly<Record<ArenaCardId, string>> = {
+const CARD_SHORT_LABELS: Readonly<Record<ArenaUsableCardId, string>> = {
   deploy_prism: 'Prism',
   deploy_pulse: 'Pulse',
   gale_shift: 'Gale',
-  prism_twist: 'Twist'
+  prism_twist: 'Twist',
+  twin_twist: 'Twin',
+  phase_swap: 'Swap',
+  aftershock: 'Shock',
+  shatter_command: 'Shatter'
 }
 
-const CARD_KEYCAPS: Readonly<Record<ArenaCardId, string>> = {
-  deploy_prism: 'Q',
-  deploy_pulse: 'W',
-  gale_shift: 'E',
-  prism_twist: 'T'
+const CARD_SUBTITLES: Readonly<Record<ArenaUsableCardId, string>> = {
+  deploy_prism: 'Refract',
+  deploy_pulse: 'Blast 2',
+  gale_shift: 'Slide 2',
+  prism_twist: 'Rotate 90°',
+  twin_twist: 'All Prisms',
+  phase_swap: 'Swap 2',
+  aftershock: 'Push 1',
+  shatter_command: 'Detonate'
 }
+
+const CARD_SLOT_KEYCAPS: readonly string[] = ['Q', 'W', 'E', 'R']
 
 const CURVE_BAND_LABELS: Readonly<Record<ArenaCampaignCurveBand, string>> = {
   teaching: 'Teaching',
@@ -214,17 +240,33 @@ function drawTurnApPill(
   turn: number,
   ap: number,
   maxAp: number,
-  compact: boolean
+  compact: boolean,
+  enemyTurn = false
 ): void {
   drawSurface(ctx, rect, {
     r: RADIUS.md,
     lipH: 3,
-    fill: '#243154',
-    fillBot: '#18223d'
+    fill: enemyTurn ? '#3e1e2c' : '#243154',
+    fillBot: enemyTurn ? '#28121d' : '#18223d',
+    border: enemyTurn ? COLOR.danger : undefined
   })
   const faceH = rect.height - 3
   const cy = rect.y + faceH / 2
   const padX = compact ? 8 : 12
+
+  if (enemyTurn) {
+    drawText(ctx, compact ? 'Enemy' : 'Enemy Turn', rect.x + rect.width / 2, cy + 0.5, {
+      size: compact ? 11.5 : 13,
+      weight: 900,
+      color: COLOR.danger,
+      align: 'center',
+      maxW: Math.max(24, rect.width - padX * 2),
+      display: true,
+      stroke: true,
+      strokeWidth: 2.2
+    })
+    return
+  }
 
   if (compact && rect.width < 150) {
     // Crisp single-line "T1 · AP 2/2" centered pill so narrow landscape phones never crowd text & gems
@@ -302,7 +344,8 @@ function drawHeroPill(
   hero: ArenaUnit,
   selected: boolean,
   st: CanvasWidgetDrawState,
-  compact: boolean
+  compact: boolean,
+  portrait?: CanvasImageSource
 ): void {
   const { x, width: w, height: h } = rect
   const pressed = st.pressed && !st.disabled
@@ -329,9 +372,28 @@ function drawHeroPill(
     glow: selected ? COLOR.glow : undefined
   })
 
-  const padX = compact ? 7 : 10
+  const padX = compact ? 6 : 8
+  const showPortrait = Boolean(portrait && w >= 92)
+  const pSize = showPortrait ? Math.min(faceH - 8, compact ? 30 : 36) : 0
+  if (showPortrait && portrait) {
+    drawPortraitTile(
+      ctx,
+      x + padX,
+      y + Math.round((faceH - pSize) / 2),
+      pSize,
+      portrait,
+      {
+        ring: selected ? COLOR.accentHi : COLOR.outline,
+        ringW: selected ? 2.2 : 1.5,
+        dim: !hero.alive
+      }
+    )
+  }
+
+  const contentX = showPortrait ? x + padX + pSize + 7 : x + padX
+  const contentW = Math.max(24, x + w - padX - contentX)
   const topY = y + (compact ? 12 : 15)
-  const nameSize = compact ? 11 : 12.5
+  const nameSize = compact ? 10.5 : 12.5
 
   // Status indicator (check when both moved & acted, gold dot when ready, blue dot when moved only)
   const dotR = compact ? 4.5 : 5.5
@@ -358,11 +420,11 @@ function drawHeroPill(
     drawIcon(ctx, 'skull', dotX, dotY, dotR * 2, COLOR.danger)
   }
 
-  drawText(ctx, hero.name, x + padX, topY, {
+  drawText(ctx, hero.name, contentX, topY, {
     size: nameSize,
     weight: 900,
     color: selected ? '#ffffff' : COLOR.text,
-    maxW: Math.max(24, w - padX * 2 - dotR * 2 - 6),
+    maxW: Math.max(20, contentW - dotR * 2 - 6),
     display: true,
     stroke: true,
     strokeWidth: 2
@@ -372,12 +434,12 @@ function drawHeroPill(
   const barH = compact ? 7 : 9
   const barY = y + faceH - barH - (compact ? 6 : 8)
   const hpLabel = hero.alive ? `${hero.hp}/${hero.maxHp}` : 'KO'
-  const hpTextW = compact ? 28 : 34
-  const barW = Math.max(20, w - padX * 2 - hpTextW - 4)
+  const hpTextW = compact ? 26 : 32
+  const barW = Math.max(18, contentW - hpTextW - 4)
   const ratio = hero.maxHp > 0 ? hero.hp / hero.maxHp : 0
   const hpCol = ratio <= 0.35 ? COLOR.danger : ratio <= 0.65 ? COLOR.accent : COLOR.good
 
-  drawBar(ctx, x + padX, barY, barW, barH, ratio, hpCol, COLOR.wellDeep, hero.maxHp <= 8 ? hero.maxHp : 0)
+  drawBar(ctx, contentX, barY, barW, barH, ratio, hpCol, COLOR.wellDeep, hero.maxHp <= 8 ? hero.maxHp : 0)
   drawText(ctx, hpLabel, x + w - padX, barY + barH / 2 + 0.5, {
     size: compact ? 9.5 : 10.5,
     weight: 900,
@@ -504,18 +566,86 @@ function drawKeycappedButton(
   }
 }
 
-function isCardPlayable(ctrl: ArenaControllerState, card: ArenaCardSpec): boolean {
+function isCardPlayable(ctrl: ArenaControllerState, card: ArenaUsableCardSpec): boolean {
   const { arena } = ctrl
   if (arena.phase !== 'player') return false
   const usableIds: readonly string[] = arena.usableCardIds
   if (!usableIds.includes(card.id)) return false
-  if (arena.ap < card.cost) return false
+  if (arena.ap < getArenaCardEffectiveCost(arena, card.id)) return false
   if (card.id === 'prism_twist') {
     if (arena.prismTwistsUsed >= ARENA_MAX_PRISM_TWISTS_PER_TURN) return false
   } else if (arena.usedCardsThisTurn.includes(card.id)) {
     return false
   }
   return getArenaCardTargetTiles(arena, card.id).length > 0
+}
+
+function drawArenaToast(
+  ctx: CanvasRenderingContext2D,
+  rect: LayoutRect,
+  text: string,
+  kind: 'info' | 'warning'
+): void {
+  if (kind !== 'warning') {
+    drawToast(ctx, rect, text)
+    return
+  }
+  const textW = measureText(ctx, text, TYPE.label, 800, true)
+  const w = Math.min(rect.width, textW + 48)
+  const x = rect.x + (rect.width - w) / 2
+  const cy = rect.y + (rect.height - 3) / 2
+  drawSurface(ctx, { x, y: rect.y, width: w, height: rect.height }, {
+    r: rect.height / 2,
+    fill: '#3c2e1c',
+    fillBot: '#271d12',
+    border: COLOR.accent,
+    lipH: 3
+  })
+  ctx.beginPath()
+  ctx.arc(x + 17, cy, 8.5, 0, Math.PI * 2)
+  ctx.fillStyle = COLOR.accent
+  ctx.fill()
+  ctx.strokeStyle = COLOR.outline
+  ctx.lineWidth = 1.8
+  ctx.stroke()
+  const isLocked = text.startsWith('Unlocks') || text.toLowerCase().includes('locked')
+  if (isLocked) {
+    drawIcon(ctx, 'lock', x + 17, cy, 10, '#2a1a05')
+  } else {
+    drawText(ctx, '!', x + 17, cy + 0.5, {
+      size: 11.5,
+      weight: 900,
+      color: '#2a1a05',
+      align: 'center',
+      display: true
+    })
+  }
+  drawText(ctx, text, x + 31, cy + 0.5, {
+    size: TYPE.label,
+    weight: 800,
+    color: '#fff4d6',
+    maxW: w - 42,
+    display: true,
+    stroke: true,
+    strokeWidth: 2.2
+  })
+}
+
+function formatArenaPreviewSummary(arena: ArenaState, preview: ArenaActionPreview): string {
+  return preview.summary.replace(/\((\d+),(\d+)\)/g, (_match, rawCol: string, rawRow: string) => {
+    const col = Number(rawCol)
+    const row = Number(rawRow)
+    const unit = getArenaUnitAt(arena, col, row)
+    if (unit && unit.alive) return unit.name
+    const shard = getArenaShardAt(arena, col, row)
+    if (shard) return shard.kind === 'prism' ? 'Prism Shard' : 'Pulse Shard'
+    const cell = arena.cells[row]?.[col]
+    if (cell) {
+      const label = TERRAIN_LABEL[cell.terrain] ?? cell.terrain
+      return `${label} tile`
+    }
+    return `(${col},${row})`
+  })
 }
 
 function buildPresetTabs(
@@ -573,7 +703,7 @@ function buildTopBar(
 
   const backBtn = boxNode({
     id: 'arena-back',
-    style: { width: vp.isPortraitPhone ? 56 : vp.isLandscapePhone ? 80 : 82, height: rowH },
+    style: { width: vp.isPortraitPhone ? 46 : vp.isLandscapePhone ? 74 : 82, height: rowH },
     widget: {
       type: 'button',
       label: 'Back',
@@ -587,26 +717,27 @@ function buildTopBar(
     }
   })
 
+  const isEnemyTurn = ctrl.enemyPlayback !== null
   const turnApPill = boxNode({
     id: 'arena-turn-ap',
     style: vp.isLandscapePhone
-      ? { width: safeW < 700 ? 106 : 112, height: rowH }
-      : { grow: 1, height: rowH, minWidth: vp.isPortraitPhone ? 104 : 124 },
+      ? { width: safeW < 700 ? 102 : 110, height: rowH }
+      : { grow: 1, height: rowH, minWidth: vp.isPortraitPhone ? 92 : 124 },
     widget: {
       type: 'panel',
       blocksPointer: false,
       draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) =>
-        drawTurnApPill(ctx, rect, arena.turn, arena.ap, arena.maxAp, vp.isPhone)
+        drawTurnApPill(ctx, rect, arena.turn, arena.ap, arena.maxAp, vp.isPhone, isEnemyTurn)
     }
   })
 
   const undoBtn = boxNode({
     id: 'arena-undo',
-    style: { width: vp.isPortraitPhone ? 66 : vp.isLandscapePhone ? 78 : 88, height: rowH },
+    style: { width: vp.isPortraitPhone ? 58 : vp.isLandscapePhone ? 74 : 88, height: rowH },
     widget: {
       type: 'button',
       label: 'Undo',
-      disabled: !hasUndo || arena.phase !== 'player',
+      disabled: !hasUndo || arena.phase !== 'player' || isEnemyTurn,
       onPress: () => {
         triggerArenaUndo(ctrl, host)
       },
@@ -621,14 +752,17 @@ function buildTopBar(
     }
   })
 
+  const isResetTurn = arena.phase === 'player' && hasUndo
+  const resetLabel = isResetTurn ? (vp.isPhone ? 'Reset' : 'Reset Turn') : 'Restart'
   const resetBtn = boxNode({
     id: 'arena-reset',
-    style: { width: vp.isPortraitPhone ? 66 : vp.isLandscapePhone ? 82 : 88, height: rowH },
+    style: { width: vp.isPortraitPhone ? 62 : vp.isLandscapePhone ? 76 : (isResetTurn ? 102 : 96), height: rowH },
     widget: {
       type: 'button',
-      label: 'Reset',
+      label: resetLabel,
+      disabled: isEnemyTurn,
       onPress: () => {
-        if (arena.phase === 'player' && arena.undoStack.length > 0) {
+        if (isResetTurn) {
           triggerArenaResetTurn(ctrl, host)
         } else if (ctrl.providedState) {
           restartArenaBattle(ctrl, host)
@@ -637,13 +771,26 @@ function buildTopBar(
         }
       },
       draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) =>
-        drawKeycappedButton(ctx, rect, 'Reset', st, {
+        drawKeycappedButton(ctx, rect, resetLabel, st, {
           variant: 'secondary',
           icon: vp.isLandscapePhone ? 'auto' : undefined,
-          keycap: 'R',
-          showKeycaps: vp.showKeycaps,
-          size: vp.isPhone ? 11.5 : 12.5
+          keycap: isResetTurn ? undefined : '⇧R',
+          showKeycaps: vp.showKeycaps && !isResetTurn,
+          size: vp.isPhone ? 11.5 : 12
         })
+    }
+  })
+
+  const toolsBtn = boxNode({
+    id: 'arena-tools-btn',
+    style: { width: 44, height: rowH },
+    widget: {
+      type: 'button',
+      label: 'Tools',
+      selected: ctrl.toolsOpen || ctrl.combatLogOpen,
+      onPress: () => toggleArenaTools(ctrl, host),
+      draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) =>
+        drawIconButton(ctx, rect, 'gauge', st, { active: ctrl.toolsOpen || ctrl.combatLogOpen })
     }
   })
 
@@ -663,7 +810,8 @@ function buildTopBar(
         backBtn,
         turnApPill,
         undoBtn,
-        resetBtn
+        resetBtn,
+        toolsBtn
       ]),
       row({ id: 'arena-top-row-2', style: { height: presetRowH, gap: 4, align: 'center' } }, [
         campaignStage
@@ -725,9 +873,77 @@ function buildTopBar(
       gap: vp.isLandscapePhone ? (safeW < 700 ? 4 : 5) : 8,
       align: 'center'
     }
-  }, [backBtn, presetsNode, turnApPill, undoBtn, resetBtn])
+  }, [backBtn, presetsNode, turnApPill, undoBtn, resetBtn, toolsBtn])
 
   return { node, height: topRowH }
+}
+
+function resolveGuidedCoachHint(
+  ctrl: ArenaControllerState,
+  vp: ViewportProfile
+): { readonly text: string; readonly accent: string } | null {
+  const { arena } = ctrl
+  const verb = vp.isTouchPrimary ? 'Tap' : 'Click'
+  const aliveAllies = arena.units.filter((u) => u.team === 'ally' && u.alive)
+  const anyActed = aliveAllies.some((u) => u.acted)
+  const allActed = aliveAllies.length > 0 && aliveAllies.every((u) => u.acted)
+  const selectedHero = ctrl.selectedHeroId ? getArenaUnit(arena, ctrl.selectedHeroId) : aliveAllies[0]
+
+  if (ctrl.armed.kind === 'skill' && selectedHero) {
+    const spec = getArenaHeroSkills(selectedHero)?.[ctrl.armed.skillIndex]
+    const hint = spec
+      ? `${spec.name}: ${verb} a highlighted tile (hover to preview knockback & chasm KOs)`
+      : `${verb} a highlighted target tile to cast`
+    return { text: hint, accent: COLOR.danger }
+  }
+
+  if (ctrl.armed.kind === 'card') {
+    const cardCopy: Readonly<Record<ArenaUsableCardId, string>> = {
+      deploy_prism: `Deploy Prism (1 AP): ${verb} a tile to bend enemy/ally beams 90°`,
+      deploy_pulse: `Deploy Pulse (1 AP): ${verb} a tile — shoving or hitting it chains 2 DMG + push`,
+      gale_shift: `Gale Shift (1 AP): ${verb} any unit or shard to slide it 2 tiles`,
+      prism_twist: `Prism Twist (0 AP): ${verb} a Prism Shard to rotate its beam bend 90°`,
+      twin_twist: `Twin Twist (1 AP): ${verb} any Prism Shard to rotate ALL Prism Shards 90°`,
+      phase_swap: `Phase Swap (1 AP): ${verb} an ally or shard, then pick a swap partner`,
+      aftershock: `Aftershock (1 AP): ${verb} an enemy, then pick an open direction to push 1`,
+      shatter_command: `Shatter Command (1 AP): ${verb} a Pulse Shard to detonate it remotely`
+    }
+    return { text: cardCopy[ctrl.armed.cardId], accent: COLOR.ap }
+  }
+
+  if (allActed) {
+    return {
+      text: arena.stageId === 'border_watch'
+        ? `All heroes acted! Press End Turn to resolve red enemy telegraphs — Undo is always free.`
+        : `All heroes acted — play a Tactic Card, Undo, or press End Turn to resolve enemy beats.`,
+      accent: COLOR.good
+    }
+  }
+
+  if (arena.stageId === 'border_watch') {
+    if (!anyActed && arena.turn === 1) {
+      return {
+        text: `${verb} Shield Ram (1) or the Orc Brute to shove him into the water!`,
+        accent: COLOR.accentHi
+      }
+    }
+    return {
+      text: `Shove enemies into water or walls for bonus damage — Undo (Z) is always free.`,
+      accent: COLOR.accent
+    }
+  }
+
+  if (ctrl.armed.kind === 'move') {
+    return {
+      text: `Move: ${verb} any highlighted move tile — step clear of red enemy telegraph lines`,
+      accent: COLOR.good
+    }
+  }
+
+  return {
+    text: `${verb} a Hero, pick a Skill or Tactic Card, and hover any tile for an exact 0-RNG preview.`,
+    accent: COLOR.ally
+  }
 }
 
 function buildContextBanner(
@@ -737,14 +953,39 @@ function buildContextBanner(
   safeW: number,
   topOffset: number
 ): LayoutNode | null {
-  if (ctrl.arena.phase !== 'player') return null
-
   const pillH = vp.isTouchPrimary || vp.isPhone ? 44 : 36
   const maxBannerW = Math.min(safeW, vp.isPortraitPhone ? safeW : 620)
+
+  if (ctrl.enemyPlayback) {
+    const pb = ctrl.enemyPlayback
+    const beat = pb.phase === 'beat' ? pb.beats[pb.beatIndex] : undefined
+    const label = beat
+      ? `ENEMY TURN · Beat ${beat.beat}: ${beat.attackerName} attacks!`
+      : 'ENEMY TURN · Enemies advancing...'
+    return boxNode({
+      id: 'arena-enemy-turn-pill',
+      style: {
+        anchor: 'top',
+        inset: [0, topOffset],
+        width: maxBannerW,
+        height: pillH
+      },
+      widget: {
+        type: 'panel',
+        blocksPointer: false,
+        draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) =>
+          drawHintPill(ctx, rect, label, COLOR.danger)
+      }
+    })
+  }
+
+  if (ctrl.arena.phase !== 'player') return null
+
   const preview = resolveArenaHoverPreview(ctrl)
 
   if (preview && preview.valid) {
     const accent = getPreviewAccent(preview)
+    const previewSummary = formatArenaPreviewSummary(ctrl.arena, preview)
     const showConfirm = vp.isTouchPrimary && ctrl.lockedPreview !== null
 
     if (showConfirm) {
@@ -766,7 +1007,7 @@ function buildContextBanner(
             type: 'panel',
             blocksPointer: true,
             draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) =>
-              drawHintPill(ctx, rect, preview.summary, accent)
+              drawHintPill(ctx, rect, previewSummary, accent)
           }
         }),
         boxNode({
@@ -817,17 +1058,22 @@ function buildContextBanner(
         type: 'panel',
         blocksPointer: false,
         draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) =>
-          drawHintPill(ctx, rect, preview.summary, accent)
+          drawHintPill(ctx, rect, previewSummary, accent)
       }
     })
   }
 
-  if (ctrl.armed.kind === 'card' && ctrl.armed.cardId === 'gale_shift' && ctrl.armed.shiftTarget) {
-    const prompt = uiCopy(
-      vp.isTouchPrimary,
-      'Gale Shift: Click adjacent tile to slide 2',
-      'Gale Shift: Tap adjacent tile to slide 2'
-    )
+  const twoStepPrompt = ctrl.armed.kind === 'card'
+    ? ctrl.armed.cardId === 'gale_shift' && ctrl.armed.shiftTarget
+      ? uiCopy(vp.isTouchPrimary, 'Gale Shift: Click adjacent tile to slide 2', 'Gale Shift: Tap adjacent tile to slide 2')
+      : ctrl.armed.cardId === 'aftershock' && ctrl.armed.shiftTarget
+        ? uiCopy(vp.isTouchPrimary, 'Aftershock: Click adjacent tile to push 1', 'Aftershock: Tap adjacent tile to push 1')
+        : ctrl.armed.cardId === 'phase_swap' && ctrl.armed.swapFirst
+          ? uiCopy(vp.isTouchPrimary, 'Phase Swap: Click second ally or shard', 'Phase Swap: Tap second ally or shard')
+          : null
+    : null
+
+  if (twoStepPrompt) {
     return row({
       id: 'arena-gale-dir-bar',
       style: {
@@ -846,7 +1092,7 @@ function buildContextBanner(
           type: 'panel',
           blocksPointer: false,
           draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) =>
-            drawHintPill(ctx, rect, prompt, COLOR.ap)
+            drawHintPill(ctx, rect, twoStepPrompt, COLOR.ap)
         }
       }),
       boxNode({
@@ -879,7 +1125,27 @@ function buildContextBanner(
       widget: {
         type: 'panel',
         blocksPointer: false,
-        draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => drawToast(ctx, rect, ctrl.toastText)
+        draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) =>
+          drawArenaToast(ctx, rect, ctrl.toastText, ctrl.toastKind)
+      }
+    })
+  }
+
+  const coach = resolveGuidedCoachHint(ctrl, vp)
+  if (coach && !vp.isLandscapePhone) {
+    return boxNode({
+      id: 'arena-coach-pill',
+      style: {
+        anchor: 'top',
+        inset: [0, topOffset],
+        width: maxBannerW,
+        height: pillH
+      },
+      widget: {
+        type: 'panel',
+        blocksPointer: false,
+        draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) =>
+          drawHintPill(ctx, rect, coach.text, coach.accent)
       }
     })
   }
@@ -891,7 +1157,8 @@ function buildBottomDock(
   ctrl: ArenaControllerState,
   host: ArenaControllerHost,
   vp: ViewportProfile,
-  safeW: number
+  safeW: number,
+  portraits?: Readonly<Record<string, CanvasImageSource>>
 ): LayoutNode {
   const { arena } = ctrl
   const allies = arena.units.filter((u) => u.team === 'ally')
@@ -907,13 +1174,14 @@ function buildBottomDock(
 
   const heroNodes: LayoutNode[] = allies.map((hero, idx) => {
     const isSelected = ctrl.selectedHeroId === hero.id
+    const portrait = hero.heroId ? portraits?.[hero.heroId] : undefined
     return boxNode({
       id: `arena-hero-${idx}`,
       style: vp.isPortraitPhone
         ? { grow: 1, height: heroBtnH }
         : vp.isLandscapePhone
-          ? { width: 86, height: heroBtnH }
-          : { width: 118, height: heroBtnH },
+          ? { width: 100, height: heroBtnH }
+          : { width: 142, height: heroBtnH },
       widget: {
         type: 'button',
         label: hero.name,
@@ -921,7 +1189,7 @@ function buildBottomDock(
         disabled: !hero.alive || arena.phase !== 'player',
         onPress: () => selectArenaHero(ctrl, hero.id, host),
         draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) =>
-          drawHeroPill(ctx, rect, hero, isSelected, st, compact)
+          drawHeroPill(ctx, rect, hero, isSelected, st, compact, portrait)
       }
     })
   })
@@ -966,8 +1234,8 @@ function buildBottomDock(
       ? ''
       : spec
         ? spec.damage > 0
-          ? `${spec.damage} DMG • R${spec.range}`
-          : `Range ${spec.range}`
+          ? `${spec.damage} DMG • R${spec.range} • FREE`
+          : `Range ${spec.range} • FREE`
         : ''
     const armed = ctrl.armed.kind === 'skill' && ctrl.armed.skillIndex === skillIdx && canAct && !lockedSkill
     const skillDisabled = lockedSkill ? arena.phase !== 'player' : !canAct || !spec
@@ -1024,26 +1292,23 @@ function buildBottomDock(
     }
   })
 
-  const showCardRow = arena.usableCardIds.length > 0
-  const cardNodes: LayoutNode[] = showCardRow ? ARENA_CARDS.map((card) => {
+  const dockCardIds = getArenaDockCardIds(arena)
+  const showCardRow = dockCardIds.length > 0
+  const cardNodes: LayoutNode[] = showCardRow ? dockCardIds.map((cardId, slotIdx) => {
+    const card = ARENA_USABLE_CARD_BY_ID[cardId]
     const usableIds: readonly string[] = arena.usableCardIds
     const lockedCard = !usableIds.includes(card.id)
     const playable = isCardPlayable(ctrl, card)
     const armed = ctrl.armed.kind === 'card' && ctrl.armed.cardId === card.id && !lockedCard
     const used = card.id !== 'prism_twist' && arena.usedCardsThisTurn.includes(card.id)
+    const effectiveCost = getArenaCardEffectiveCost(arena, card.id)
     const label = lockedCard ? '???' : vp.isPhone ? CARD_SHORT_LABELS[card.id] : card.name
-    const costLabel = lockedCard ? '' : used ? 'USED' : `${card.cost}AP`
+    const costLabel = lockedCard ? '' : used ? 'USED' : `${effectiveCost}AP`
     const sub = lockedCard
       ? ''
       : vp.isPortraitPhone
         ? costLabel
-        : card.id === 'prism_twist'
-          ? 'Rotate 90°'
-          : card.id === 'gale_shift'
-            ? 'Slide 2'
-            : card.id === 'deploy_prism'
-              ? 'Refract'
-              : 'Blast 2'
+        : CARD_SUBTITLES[card.id]
     const cardDisabled = lockedCard ? arena.phase !== 'player' : !playable
 
     return boxNode({
@@ -1066,10 +1331,10 @@ function buildBottomDock(
               title: label,
               subtitle: sub,
               badge: vp.isPortraitPhone || lockedCard ? undefined : costLabel,
-              badgeColor: used ? COLOR.faint : card.cost === 0 ? COLOR.good : COLOR.ap,
-              keycap: CARD_KEYCAPS[card.id],
+              badgeColor: used ? COLOR.faint : effectiveCost === 0 ? COLOR.good : COLOR.ap,
+              keycap: CARD_SLOT_KEYCAPS[slotIdx],
               showKeycaps: vp.showKeycaps,
-              accent: lockedCard ? COLOR.muted : card.cost === 0 ? COLOR.good : COLOR.ap
+              accent: lockedCard ? COLOR.muted : effectiveCost === 0 ? COLOR.good : COLOR.ap
             },
             { ...st, selected: armed, disabled: cardDisabled || lockedCard }
           )
@@ -1190,9 +1455,9 @@ function buildCampaignOutcomeModal(
   const isVictory = arena.phase === 'victory'
   const accent = isVictory ? COLOR.good : COLOR.danger
   const compact = vp.isLandscapePhone
-  const modalW = Math.min(safeW - 16, 440)
+  const modalW = Math.min(safeW - 16, 456)
   const btnH = vp.isPhone || vp.isTouchPrimary ? 44 : 44
-  const modalH = compact ? Math.min(safeH - 12, 232) : Math.min(safeH - 24, 292)
+  const modalH = compact ? Math.min(safeH - 12, 260) : Math.min(safeH - 24, 306)
   const okBanner = isVictory ? COLOR.accentHi : COLOR.danger
   const summary = ctrl.battleEndSummary.length > 0
     ? ctrl.battleEndSummary
@@ -1205,6 +1470,9 @@ function buildCampaignOutcomeModal(
   const nextUnlocked = Boolean(
     nextStage && progress && isArenaCampaignStageUnlocked(progress.clearedStageIds, nextStage.stageId)
   )
+  const totalEnemies = arena.units.filter((u) => u.team === 'enemy').length
+  const koCount = arena.units.filter((u) => u.team === 'enemy' && !u.alive).length
+  const totalGold = progress?.gold
 
   const scrim = boxNode({
     id: 'arena-outcome-scrim',
@@ -1234,23 +1502,24 @@ function buildCampaignOutcomeModal(
       primary: variant === 'primary',
       onPress,
       draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) =>
-        drawButton(ctx, rect, label, st, { variant, icon, size: 12.5 })
+        drawButton(ctx, rect, label, st, { variant, icon, size: 12 })
     }
   })
 
+  const hasNextPrimary = Boolean(isVictory && nextUnlocked && nextStage)
   const actionButtons: LayoutNode[] = isVictory
     ? [
-        makeButton('arena-outcome-continue', 'Continue', 'primary', () => {
+        ...(hasNextPrimary && nextStage
+          ? [makeButton('arena-outcome-next', 'Next Stage', 'primary', () => {
+              host.onCampaignNext?.(nextStage.stageId)
+            }, 'play')]
+          : []),
+        makeButton('arena-outcome-continue', 'Campaign Map', hasNextPrimary ? 'secondary' : 'primary', () => {
           host.onCampaignContinue?.()
         }, 'map'),
         makeButton('arena-outcome-replay', 'Replay', 'secondary', () => {
           host.onCampaignReplay?.()
-        }, 'rotate-left'),
-        ...(nextUnlocked && nextStage
-          ? [makeButton('arena-outcome-next', 'Next Stage', 'success', () => {
-              host.onCampaignNext?.(nextStage.stageId)
-            }, 'play')]
-          : [])
+        }, 'rotate-left')
       ]
     : [
         makeButton('arena-outcome-retry', 'Retry', 'primary', () => {
@@ -1275,16 +1544,16 @@ function buildCampaignOutcomeModal(
   }, [
     column({
       id: 'arena-outcome-col',
-      style: { padding: compact ? [12, 16] : [18, 22], gap: compact ? 7 : 10, align: 'stretch' }
+      style: { padding: compact ? [10, 14] : [16, 20], gap: compact ? 6 : 8, align: 'stretch' }
     }, [
       boxNode({
         id: 'arena-outcome-title',
-        style: { height: compact ? 30 : 36 },
+        style: { height: compact ? 28 : 34 },
         widget: {
           type: 'panel',
           draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) =>
             drawLabel(ctx, rect, isVictory ? 'VICTORY' : 'DEFEAT', {
-              size: compact ? 22 : TYPE.h2,
+              size: compact ? 21 : TYPE.h2,
               weight: 900,
               color: okBanner,
               align: 'center',
@@ -1296,7 +1565,7 @@ function buildCampaignOutcomeModal(
       }),
       boxNode({
         id: 'arena-outcome-subtitle',
-        style: { height: 18 },
+        style: { height: 16 },
         widget: {
           type: 'panel',
           draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) =>
@@ -1310,13 +1579,49 @@ function buildCampaignOutcomeModal(
         }
       }),
       boxNode({
+        id: 'arena-outcome-stats-row',
+        style: { height: compact ? 38 : 44 },
+        widget: {
+          type: 'panel',
+          draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => {
+            drawWell(ctx, rect, RADIUS.sm)
+            const cols = totalGold !== undefined ? 3 : 2
+            const topY = rect.y + rect.height * 0.32
+            const botY = rect.y + rect.height * 0.72
+            const drawStat = (idx: number, label: string, val: string, color: string) => {
+              const cx = rect.x + (rect.width * (idx + 0.5)) / cols
+              drawText(ctx, label, cx, topY, {
+                size: 9,
+                weight: 900,
+                color: COLOR.faint,
+                align: 'center',
+                display: true
+              })
+              drawText(ctx, val, cx, botY, {
+                size: 13.5,
+                weight: 900,
+                color,
+                align: 'center',
+                display: true,
+                stroke: true
+              })
+            }
+            drawStat(0, 'TURNS', `${arena.turn}`, COLOR.accentHi)
+            drawStat(1, 'KOs', `${koCount}/${totalEnemies}`, isVictory ? COLOR.good : COLOR.text)
+            if (totalGold !== undefined) {
+              drawStat(2, 'TOTAL GOLD', `${totalGold}g`, COLOR.accent)
+            }
+          }
+        }
+      }),
+      boxNode({
         id: 'arena-outcome-reward',
-        style: { height: compact ? 52 : 64 },
+        style: { height: compact ? 44 : 52 },
         widget: {
           type: 'panel',
           draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => {
             drawWell(ctx, rect, RADIUS.md)
-            drawParagraph(ctx, summary, rect.x + 10, rect.y + 6, Math.max(30, rect.width - 20), Math.max(18, rect.height - 12), {
+            drawParagraph(ctx, summary, rect.x + 10, rect.y + 5, Math.max(30, rect.width - 20), Math.max(18, rect.height - 10), {
               size: 11,
               weight: 800,
               color: okBanner,
@@ -1538,6 +1843,463 @@ function buildOutcomeModal(
   return [scrim, modal]
 }
 
+function computeArenaDockHeight(ctrl: ArenaControllerState, vp: ViewportProfile): number {
+  const showCardRow = getArenaDockCardIds(ctrl.arena).length > 0
+  const heroBtnH = vp.isPhone ? 44 : 52
+  const actionBtnH = vp.isPhone ? 44 : 52
+  const cardBtnH = 44
+  if (vp.isPortraitPhone) {
+    return heroBtnH + actionBtnH + 5 + 14 + (showCardRow ? cardBtnH + 5 : 0)
+  }
+  if (vp.isLandscapePhone) {
+    return actionBtnH + 6 + (showCardRow ? cardBtnH + 3 : 0)
+  }
+  return actionBtnH + 20 + (showCardRow ? cardBtnH + 8 : 0)
+}
+
+function buildArenaInspectorCard(
+  ctrl: ArenaControllerState,
+  host: ArenaControllerHost,
+  vp: ViewportProfile,
+  safeW: number,
+  bottomOffset: number
+): LayoutNode | null {
+  if (!ctrl.inspectedCell || ctrl.enemyPlayback !== null || ctrl.arena.phase !== 'player') return null
+  const { col, row: r } = ctrl.inspectedCell
+  const { arena } = ctrl
+  const unit = getArenaUnitAt(arena, col, r)
+  const shard = getArenaShardAt(arena, col, r)
+  const cell = arena.cells[r]?.[col]
+
+  let title = ''
+  let subtitle = ''
+  let body = ''
+  let accent: string = COLOR.ally
+
+  if (unit && unit.alive) {
+    title = `${unit.name} · HP ${unit.hp}/${unit.maxHp}`
+    if (unit.team === 'enemy') {
+      accent = COLOR.danger
+      const beatStr = unit.beat ? `Beat ${unit.beat}` : 'Enemy'
+      const tg = unit.telegraph
+      const kindLabel = tg
+        ? tg.kind === 'line'
+          ? 'Line Beam'
+          : tg.kind === 'aoe'
+            ? 'Area Blast'
+            : 'Melee Strike'
+        : 'Telegraph'
+      const dmg = tg?.damage ?? unit.telegraphDamage ?? 4
+      subtitle = `${beatStr} · ${kindLabel} · ${dmg} DMG`
+      body = 'Shove off-line, into walls/cliffs, or into water/lava/chasm to cancel its attack.'
+    } else {
+      subtitle = `Ally · Move ${unit.move}`
+      body = unit.acted ? 'Already acted this turn.' : 'Ready to act this turn.'
+    }
+  } else if (shard) {
+    accent = COLOR.ap
+    if (shard.kind === 'prism') {
+      title = 'Prism Shard'
+      subtitle = `Refracts Beams 90° (Facing ${shard.facing.toUpperCase()})`
+      body = 'Any ally or enemy beam hitting this Prism bends 90° clockwise. Use Prism Twist to rotate.'
+    } else {
+      title = 'Pulse Shard'
+      subtitle = 'Volatile Detonator · 2 DMG + Push'
+      body = 'When hit or pushed, explodes in all 4 cardinal directions for 2 DMG and knockback — chains with other Pulses.'
+    }
+  } else if (cell) {
+    const tLabel = TERRAIN_LABEL[cell.terrain] ?? cell.terrain
+    title = `${tLabel} Tile`
+    subtitle = cell.elevation > 0 ? `Elevation +${cell.elevation}` : cell.walkable ? 'Walkable' : 'Impassable'
+    if (cell.terrain === 'water' || cell.terrain === 'lava' || cell.terrain === 'void') {
+      accent = COLOR.danger
+      body = cell.terrain === 'water'
+        ? 'Water hazard — knocking any unit in causes an instant WATER KO!'
+        : cell.terrain === 'lava'
+          ? 'Lava hazard — knocking any unit in causes an instant LAVA KO!'
+          : 'Chasm — knocking any unit off causes an instant CHASM KO!'
+    } else if (cell.terrain === 'pillar') {
+      accent = COLOR.accent
+      body = 'Solid obstacle — blocks movement and beams. Slamming a unit into it deals +2 Wall Slam DMG.'
+    } else if (cell.elevation > 0) {
+      accent = COLOR.accent
+      body = 'High ground — knocking a unit off a ledge onto lower ground deals +2 Cliff Drop DMG.'
+    } else {
+      body = 'Open ground — safe for movement and shard deployment.'
+    }
+  } else {
+    return null
+  }
+
+  const cardW = Math.min(safeW - 12, vp.isPortraitPhone ? safeW - 8 : 440)
+  const cardH = vp.isLandscapePhone ? 74 : 84
+
+  return boxNode({
+    id: 'arena-inspector-card',
+    style: {
+      anchor: 'bottom',
+      inset: [0, bottomOffset],
+      width: cardW,
+      height: cardH
+    },
+    widget: {
+      type: 'panel',
+      blocksPointer: true,
+      draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => {
+        drawSurface(ctx, rect, {
+          r: RADIUS.md,
+          lipH: 3,
+          fill: '#1f2b4a',
+          fillBot: '#141d35',
+          border: accent
+        })
+        rr(ctx, rect.x + 3, rect.y + 4, 4, Math.max(8, rect.height - 11), 2)
+        ctx.fillStyle = accent
+        ctx.fill()
+        const textX = rect.x + 14
+        const textW = Math.max(40, rect.width - 58)
+        drawText(ctx, title, textX, rect.y + 15, {
+          size: 12,
+          weight: 900,
+          color: COLOR.text,
+          maxW: textW,
+          display: true,
+          stroke: true,
+          strokeWidth: 2
+        })
+        drawText(ctx, subtitle, textX, rect.y + 31, {
+          size: 10,
+          weight: 800,
+          color: accent,
+          maxW: textW,
+          display: true
+        })
+        drawParagraph(ctx, body, textX, rect.y + 40, textW, Math.max(20, rect.height - 46), {
+          size: 10,
+          weight: 700,
+          color: COLOR.muted,
+          lineHeight: 12.5,
+          display: false
+        })
+      }
+    }
+  }, [
+    boxNode({
+      id: 'arena-inspector-close',
+      style: {
+        anchor: 'top-right',
+        inset: [6, 6],
+        width: 36,
+        height: 36
+      },
+      widget: {
+        type: 'button',
+        label: 'Close inspector',
+        onPress: () => dismissArenaInspector(ctrl, host),
+        draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) =>
+          drawIconButton(ctx, rect, 'close', st, { active: false })
+      }
+    })
+  ])
+}
+
+function buildArenaToolsPopover(
+  ctrl: ArenaControllerState,
+  host: ArenaControllerHost,
+  vp: ViewportProfile,
+  topOffset: number,
+  session?: CrownshardSession
+): LayoutNode | null {
+  if (!ctrl.toolsOpen) return null
+  const popW = 224
+  const btnH = vp.isTouchPrimary ? 44 : 36
+  const popH = btnH * 4 + 34
+  const musicOn = session ? session.audio.isMusicEnabled() : true
+
+  return boxNode({
+    id: 'arena-tools-popover',
+    style: {
+      anchor: 'top-right',
+      inset: [4, topOffset],
+      width: popW,
+      height: popH
+    },
+    widget: {
+      type: 'panel',
+      blocksPointer: true,
+      draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) =>
+        drawPanel(ctx, rect, { r: RADIUS.md, lipH: 3 })
+    }
+  }, [
+    column({
+      id: 'arena-tools-col',
+      style: { padding: 8, gap: 6, align: 'stretch' }
+    }, [
+      boxNode({
+        id: 'arena-tool-log',
+        style: { height: btnH },
+        widget: {
+          type: 'button',
+          label: 'Combat Log',
+          onPress: () => toggleArenaCombatLog(ctrl, host),
+          draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) =>
+            drawButton(ctx, rect, `Combat Log (${ctrl.combatLog.length})`, st, {
+              variant: 'secondary',
+              icon: 'scroll',
+              size: 11.5
+            })
+        }
+      }),
+      boxNode({
+        id: 'arena-tool-music',
+        style: { height: btnH },
+        widget: {
+          type: 'button',
+          label: musicOn ? 'Music: On' : 'Music: Off',
+          onPress: () => {
+            if (session) {
+              session.audio.unlock()
+              session.audio.setMusic(!session.audio.isMusicEnabled())
+              host.onChanged()
+            }
+          },
+          draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) =>
+            drawButton(ctx, rect, musicOn ? 'Music: On' : 'Music: Off', st, {
+              variant: 'secondary',
+              icon: musicOn ? 'music' : 'mute',
+              size: 11.5
+            })
+        }
+      }),
+      row({ id: 'arena-tool-cam-row', style: { height: btnH, gap: 4 } }, [
+        boxNode({
+          id: 'arena-tool-cam-left',
+          style: { grow: 1, height: btnH },
+          widget: {
+            type: 'button',
+            label: 'Camera Left',
+            onPress: () => {
+              session?.scene.snapCameraYaw(-1)
+              host.onChanged()
+            },
+            draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) =>
+              drawButton(ctx, rect, 'Left', st, { variant: 'secondary', icon: 'rotate-left', size: 10.5 })
+          }
+        }),
+        boxNode({
+          id: 'arena-tool-cam-reset',
+          style: { grow: 1, height: btnH },
+          widget: {
+            type: 'button',
+            label: 'Reset Camera',
+            onPress: () => {
+              session?.scene.resetCamera()
+              host.onChanged()
+            },
+            draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) =>
+              drawButton(ctx, rect, 'Reset', st, { variant: 'secondary', size: 10.5 })
+          }
+        }),
+        boxNode({
+          id: 'arena-tool-cam-right',
+          style: { grow: 1, height: btnH },
+          widget: {
+            type: 'button',
+            label: 'Camera Right',
+            onPress: () => {
+              session?.scene.snapCameraYaw(1)
+              host.onChanged()
+            },
+            draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) =>
+              drawButton(ctx, rect, 'Right', st, { variant: 'secondary', icon: 'rotate-right', size: 10.5 })
+          }
+        })
+      ]),
+      boxNode({
+        id: 'arena-tool-pause',
+        style: { height: btnH },
+        widget: {
+          type: 'button',
+          label: 'Pause',
+          onPress: () => setArenaPaused(ctrl, true, host),
+          draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) =>
+            drawButton(ctx, rect, 'Pause', st, { variant: 'ghost', icon: 'pause', size: 11.5 })
+        }
+      })
+    ])
+  ])
+}
+
+function buildArenaCombatLogPanel(
+  ctrl: ArenaControllerState,
+  host: ArenaControllerHost,
+  vp: ViewportProfile,
+  safeW: number,
+  safeH: number,
+  topOffset: number
+): LayoutNode | null {
+  if (!ctrl.combatLogOpen) return null
+  const panelW = Math.min(safeW - 12, 340)
+  const panelH = Math.min(safeH - topOffset - 90, vp.isLandscapePhone ? 180 : 250)
+  const lines = ctrl.combatLog.length > 0
+    ? ctrl.combatLog.slice(-10).reverse()
+    : ['No actions recorded yet this battle.']
+
+  return boxNode({
+    id: 'arena-combat-log-panel',
+    style: {
+      anchor: 'top-right',
+      inset: [4, topOffset],
+      width: panelW,
+      height: Math.max(120, panelH)
+    },
+    widget: {
+      type: 'panel',
+      blocksPointer: true,
+      draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => {
+        drawPanel(ctx, rect, { r: RADIUS.md, lipH: 3 })
+        drawText(ctx, 'COMBAT LOG', rect.x + 12, rect.y + 18, {
+          size: 11,
+          weight: 900,
+          color: COLOR.accentHi,
+          display: true
+        })
+        const lineH = 17
+        let y = rect.y + 38
+        for (const entry of lines) {
+          if (y > rect.y + rect.height - 14) break
+          drawText(ctx, entry, rect.x + 12, y, {
+            size: 10.5,
+            weight: 700,
+            color: entry.startsWith('Enemy') ? '#ff9aa8' : COLOR.text,
+            maxW: rect.width - 24
+          })
+          y += lineH
+        }
+      }
+    }
+  }, [
+    boxNode({
+      id: 'arena-combat-log-close',
+      style: {
+        anchor: 'top-right',
+        inset: [4, 4],
+        width: 34,
+        height: 34
+      },
+      widget: {
+        type: 'button',
+        label: 'Close combat log',
+        onPress: () => toggleArenaCombatLog(ctrl, host),
+        draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) =>
+          drawIconButton(ctx, rect, 'close', st, { active: false })
+      }
+    })
+  ])
+}
+
+function buildArenaPauseModal(
+  ctrl: ArenaControllerState,
+  host: ArenaControllerHost,
+  vp: ViewportProfile,
+  safeW: number
+): LayoutNode[] {
+  if (!ctrl.paused) return []
+  const modalW = Math.min(safeW - 24, 320)
+  const btnH = vp.isTouchPrimary ? 44 : 40
+  const modalH = btnH * 3 + 96
+  const scrim = boxNode({
+    id: 'arena-pause-scrim',
+    style: { anchor: 'fill' },
+    widget: {
+      type: 'panel',
+      blocksPointer: true,
+      draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => {
+        ctx.fillStyle = COLOR.scrim
+        ctx.fillRect(rect.x, rect.y, rect.width, rect.height)
+      }
+    }
+  })
+  const modal = boxNode({
+    id: 'arena-pause-modal',
+    style: { anchor: 'center', width: modalW, height: modalH },
+    widget: {
+      type: 'panel',
+      blocksPointer: true,
+      draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => drawModal(ctx, rect, COLOR.accent)
+    }
+  }, [
+    column({
+      id: 'arena-pause-col',
+      style: { padding: [16, 18], gap: 8, align: 'stretch' }
+    }, [
+      boxNode({
+        id: 'arena-pause-title',
+        style: { height: 32 },
+        widget: {
+          type: 'panel',
+          draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) =>
+            drawLabel(ctx, rect, 'PAUSED', {
+              size: 20,
+              weight: 900,
+              color: COLOR.accentHi,
+              align: 'center',
+              display: true,
+              stroke: true,
+              strokeWidth: 2.8
+            })
+        }
+      }),
+      boxNode({
+        id: 'arena-pause-resume',
+        style: { height: btnH },
+        widget: {
+          type: 'button',
+          label: 'Resume',
+          primary: true,
+          onPress: () => setArenaPaused(ctrl, false, host),
+          draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) =>
+            drawButton(ctx, rect, 'Resume', st, { variant: 'primary', icon: 'play', size: 12.5 })
+        }
+      }),
+      boxNode({
+        id: 'arena-pause-restart',
+        style: { height: btnH },
+        widget: {
+          type: 'button',
+          label: 'Restart Stage',
+          onPress: () => {
+            setArenaPaused(ctrl, false, host)
+            if (ctrl.providedState) restartArenaBattle(ctrl, host)
+            else switchArenaPreset(ctrl, ctrl.arena.presetIndex, host)
+          },
+          draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) =>
+            drawButton(ctx, rect, 'Restart Stage', st, { variant: 'secondary', icon: 'rotate-left', size: 12 })
+        }
+      }),
+      boxNode({
+        id: 'arena-pause-exit',
+        style: { height: btnH },
+        widget: {
+          type: 'button',
+          label: ctrl.source === 'campaign' ? 'Campaign Map' : 'Exit Arena',
+          onPress: () => {
+            setArenaPaused(ctrl, false, host)
+            host.onExitToTitle()
+          },
+          draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) =>
+            drawButton(ctx, rect, ctrl.source === 'campaign' ? 'Campaign Map' : 'Exit Arena', st, {
+              variant: 'ghost',
+              icon: 'chevron-left',
+              size: 12
+            })
+        }
+      })
+    ])
+  ])
+  return [scrim, modal]
+}
+
 export function buildArenaTree(
   ctrl: ArenaControllerState,
   host: ArenaControllerHost,
@@ -1550,12 +2312,20 @@ export function buildArenaTree(
   const safeH = Math.max(240, h - vp.safeArea.top - vp.safeArea.bottom)
 
   const topBar = buildTopBar(ctrl, host, vp, safeW)
-  const banner = buildContextBanner(ctrl, host, vp, safeW, topBar.height + (vp.isLandscapePhone ? 4 : 6))
-  const bottomDock = buildBottomDock(ctrl, host, vp, safeW)
+  const topOffset = topBar.height + (vp.isLandscapePhone ? 4 : 6)
+  const banner = buildContextBanner(ctrl, host, vp, safeW, topOffset)
+  const bottomDock = buildBottomDock(ctrl, host, vp, safeW, session?.portraits)
+  const dockH = computeArenaDockHeight(ctrl, vp)
+  const inspectorCard = buildArenaInspectorCard(ctrl, host, vp, safeW, dockH + 6)
+  const toolsPopover = buildArenaToolsPopover(ctrl, host, vp, topOffset, session)
+  const combatLogPanel = buildArenaCombatLogPanel(ctrl, host, vp, safeW, safeH, topOffset)
 
   const hudChildren: LayoutNode[] = [topBar.node]
   if (banner) hudChildren.push(banner)
+  if (inspectorCard) hudChildren.push(inspectorCard)
   hudChildren.push(bottomDock)
+  if (toolsPopover) hudChildren.push(toolsPopover)
+  if (combatLogPanel) hudChildren.push(combatLogPanel)
 
   const safeLayer = overlay({
     id: 'arena-safe-layer',
@@ -1565,13 +2335,12 @@ export function buildArenaTree(
     }
   }, hudChildren)
 
-  const outcomeNodes = buildOutcomeModal(ctrl, host, vp, safeW, safeH)
-  const rootNodes: LayoutNode[] = [safeLayer, ...outcomeNodes]
-  if (session && ctrl.arena.phase === 'player' && ctrl.arena.stageId) {
-    const campaignTip = checkDiscoveryTipForArenaCampaign(session.state.campaign, ctrl.arena.stageId)
-      ?? getActiveScreenDiscoveryTip(session.state.campaign, 'battle')
-    if (campaignTip) rootNodes.push(buildGuidedTutorialOverlay(session, 'battle', campaignTip, vp, w, h))
-  }
+  const outcomeNodes =
+    ctrl.enemyPlayback !== null || ctrl.outcomeDelayTimer > 0
+      ? []
+      : buildOutcomeModal(ctrl, host, vp, safeW, safeH)
+  const pauseNodes = buildArenaPauseModal(ctrl, host, vp, safeW)
+  const rootNodes: LayoutNode[] = [safeLayer, ...outcomeNodes, ...pauseNodes]
 
   return overlay({ id: 'arena-root', style: { anchor: 'fill' } }, rootNodes)
 }

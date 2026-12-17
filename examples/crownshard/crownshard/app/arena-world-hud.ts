@@ -1,4 +1,5 @@
 import type { HudPainter } from 'ridgetop'
+import { ARENA_CAMPAIGN_STAGE_BY_ID } from '../arena-campaign.ts'
 import { getArenaUnit, getProjectedTelegraphs } from '../arena-sim.ts'
 import type {
   ArenaActionPreview,
@@ -10,17 +11,22 @@ import type {
   ArenaUnitDelta
 } from '../arena-sim.ts'
 import { gridToWorld } from '../types.ts'
-import type { FacingDir, GridCoord } from '../types.ts'
+import type { FacingDir, GridCoord, TileTerrain } from '../types.ts'
 import { COLOR, FONT_DISPLAY } from '../ui-art.ts'
 
 export interface ArenaWorldHudProjector {
   project(x: number, y: number, z: number, width: number, height: number): { x: number; y: number } | null
 }
 
+import type { ArenaEnemyPlayback, ArenaFloatingCallout } from './arena-controller.ts'
+import { getArenaPlaybackUnitPos } from './arena-controller.ts'
+
 export interface ArenaWorldHudOptions {
   readonly hoveredCell: GridCoord | null
   readonly selectedHeroId: string | null
   readonly preview: ArenaActionPreview | null
+  readonly floatingCallouts?: readonly ArenaFloatingCallout[]
+  readonly enemyPlayback?: ArenaEnemyPlayback | null
 }
 
 interface ScreenPt {
@@ -272,10 +278,13 @@ function drawTelegraphLines(
     // Unmistakable tag pills on refraction / friendly-fire / pulse detonation!
     if (!ghost) {
       const compact = height <= 430
+      const narrow = compact || width < 640
       const pillOffsetY = compact ? 10 : 12
       const bendOffsetY = compact ? 13 : 16
       if (isFriendlyFire) {
-        const tag = isFriendlyFireKo ? 'FF KO!' : `FF -${pt.telegraph.damage}!`
+        const tag = isFriendlyFireKo
+          ? (narrow ? 'FF KO!' : 'FRIENDLY FIRE KO!')
+          : (narrow ? `FF -${pt.telegraph.damage} DMG` : `FRIENDLY FIRE -${pt.telegraph.damage}`)
         const midX = (prevPt.x + tipPt.x) * 0.5
         const midY = (prevPt.y + tipPt.y) * 0.5 - pillOffsetY
         drawRoundedPill(ctx, midX, midY, tag, '#0b3d2cf0', '#4dffb5', '#d6ffed', compact ? 8.5 : 9.5, compact ? 14 : 17)
@@ -457,11 +466,51 @@ function rectsOverlap(a: PlateRect, b: PlateRect): boolean {
   return a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y
 }
 
+function rectsOverlapArea(a: PlateRect, b: PlateRect): number {
+  const ox = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)
+  const oy = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y)
+  return ox > 0 && oy > 0 ? ox * oy : 0
+}
+
+function drawActedCheckBadge(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  compact: boolean
+): void {
+  const r = compact ? 4.2 : 5
+  ctx.save()
+  ctx.beginPath()
+  ctx.arc(cx, cy, r + 1, 0, Math.PI * 2)
+  ctx.fillStyle = COLOR.outline
+  ctx.fill()
+
+  ctx.beginPath()
+  ctx.arc(cx, cy, r, 0, Math.PI * 2)
+  ctx.fillStyle = '#1b4738'
+  ctx.fill()
+  ctx.lineWidth = 1.2
+  ctx.strokeStyle = COLOR.good
+  ctx.stroke()
+
+  ctx.beginPath()
+  ctx.moveTo(cx - r * 0.45, cy + 0.2)
+  ctx.lineTo(cx - r * 0.1, cy + r * 0.38)
+  ctx.lineTo(cx + r * 0.48, cy - r * 0.35)
+  ctx.lineWidth = compact ? 1.4 : 1.6
+  ctx.lineCap = 'round'
+  ctx.lineJoin = 'round'
+  ctx.strokeStyle = '#d8ffe9'
+  ctx.stroke()
+  ctx.restore()
+}
+
 function measureUnitPlateRect(
   unit: ArenaUnit,
   pt: ScreenPt,
   ctx: CanvasRenderingContext2D,
   compact: boolean,
+  offsetX: number,
   liftY: number
 ): PlateRect {
   const maxHp = Math.max(1, unit.maxHp)
@@ -473,7 +522,8 @@ function measureUnitPlateRect(
   const pipH = compact ? 5.5 : 8
   const frameW = innerW + padX * 2
   const frameH = pipH + padY * 2
-  const frameX = Math.round(pt.x - frameW / 2)
+  const plateX = pt.x + offsetX
+  const frameX = Math.round(plateX - frameW / 2)
   const frameY = Math.round(pt.y - frameH / 2) - liftY
   const shortName = getShortUnitName(unit)
   const fontSize = compact ? 9 : 10
@@ -482,11 +532,12 @@ function measureUnitPlateRect(
   ctx.font = `900 ${fontSize}px ${FONT_DISPLAY}`
   const nameW = ctx.measureText(shortName).width
   ctx.restore()
+  const actedExtraRight = unit.team === 'ally' && unit.acted ? (compact ? 11 : 13) : 0
   const badgeLeft = unit.team === 'enemy' && unit.beat !== undefined
     ? frameX - (compact ? 16 : 20)
     : frameX
-  const left = Math.min(badgeLeft, pt.x - nameW / 2) - 1
-  const right = Math.max(frameX + frameW, pt.x + nameW / 2) + 1
+  const left = Math.min(badgeLeft, plateX - nameW / 2) - 1
+  const right = Math.max(frameX + frameW, plateX + nameW / 2 + actedExtraRight) + 1
   const top = nameY - fontSize * 0.65 - 1
   const bottom = frameY + frameH + 1
   return { x: left, y: top, width: right - left, height: bottom - top }
@@ -500,6 +551,7 @@ function drawUnitPlate(
   isSelected: boolean,
   unitDelta: ArenaUnitDelta | undefined,
   compact: boolean,
+  offsetX: number,
   liftY: number
 ): number {
   const maxHp = Math.max(1, unit.maxHp)
@@ -511,13 +563,42 @@ function drawUnitPlate(
   const padY = compact ? 2 : 3
   const frameW = innerW + padX * 2
   const frameH = pipH + padY * 2
-  const frameX = Math.round(pt.x - frameW / 2)
+  const plateX = pt.x + offsetX
+  const frameX = Math.round(plateX - frameW / 2)
   const frameY = Math.round(pt.y - frameH / 2) - liftY
+
+  // Thin leader tick from any displaced plate down to its unit head anchor
+  if (offsetX !== 0 || liftY > 0) {
+    const startX = plateX
+    const startY = frameY + frameH
+    const endX = pt.x
+    const endY = pt.y + 3
+    ctx.save()
+    ctx.lineCap = 'round'
+    ctx.beginPath()
+    ctx.moveTo(startX, startY)
+    ctx.lineTo(endX, endY)
+    ctx.strokeStyle = '#0b1020cc'
+    ctx.lineWidth = 2.6
+    ctx.stroke()
+    ctx.strokeStyle = isSelected
+      ? COLOR.accent
+      : unit.team === 'ally'
+        ? '#7fd6ffcc'
+        : '#ff8a99cc'
+    ctx.lineWidth = 1.2
+    ctx.stroke()
+    ctx.beginPath()
+    ctx.arc(endX, endY, 1.8, 0, Math.PI * 2)
+    ctx.fillStyle = isSelected ? COLOR.accentHi : unit.team === 'ally' ? COLOR.ally : COLOR.enemy
+    ctx.fill()
+    ctx.restore()
+  }
 
   const frameStroke = isSelected
     ? COLOR.accent
     : unit.team === 'ally'
-      ? (unit.acted ? '#5b6885' : COLOR.ally)
+      ? (unit.acted ? '#6f86b0' : COLOR.ally)
       : COLOR.enemy
 
   // Chunky recessed pip bar container
@@ -527,7 +608,8 @@ function drawUnitPlate(
     radius: compact ? 3 : 4
   })
 
-  // Crisp segmented HP pips
+  // Crisp segmented HP pips (keep ally HP pips green/yellow/red even when acted)
+  const hpRatio = unit.hp / maxHp
   for (let i = 0; i < maxHp; i++) {
     const px = frameX + padX + i * (pipW + pipGap)
     const py = frameY + padY
@@ -540,9 +622,9 @@ function drawUnitPlate(
     } else if (isFilled) {
       if (unit.team === 'enemy') {
         pipFill = '#ff5266'
-      } else if (unit.acted) {
-        pipFill = '#6b83a8'
-      } else if (unit.hp <= 2) {
+      } else if (hpRatio <= 0.25) {
+        pipFill = COLOR.danger
+      } else if (hpRatio <= 0.5) {
         pipFill = '#ffba42'
       } else {
         pipFill = COLOR.good
@@ -568,19 +650,25 @@ function drawUnitPlate(
   const nameY = frameY - (compact ? 7.5 : 11)
   ctx.save()
   ctx.font = `900 ${compact ? 9 : 10}px ${FONT_DISPLAY}`
+  const nameW = ctx.measureText(shortName).width
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
   ctx.lineWidth = compact ? 2.6 : 3.2
   ctx.lineJoin = 'round'
   ctx.strokeStyle = COLOR.outline
-  ctx.strokeText(shortName, pt.x, nameY)
+  ctx.strokeText(shortName, plateX, nameY)
   ctx.fillStyle = isSelected
     ? COLOR.accentHi
     : unit.team === 'ally'
-      ? (unit.acted ? '#9fb0cc' : '#f0f7ff')
+      ? (unit.acted ? '#c4d4ee' : '#f0f7ff')
       : '#ffd4da'
-  ctx.fillText(shortName, pt.x, nameY)
+  ctx.fillText(shortName, plateX, nameY)
   ctx.restore()
+
+  // Small crisp check indicator next to acted ally names
+  if (unit.team === 'ally' && unit.acted) {
+    drawActedCheckBadge(ctx, plateX + nameW / 2 + (compact ? 6.5 : 8), nameY, compact)
+  }
 
   // Numbered Beat badge (①, ②, ③) in crimson/gold next to each enemy
   if (unit.team === 'enemy' && unit.beat !== undefined) {
@@ -593,22 +681,32 @@ function drawUnitPlate(
 
 function buildUnitPreviewCallouts(unitDelta: ArenaUnitDelta, preview: ArenaActionPreview): CalloutTag[] {
   const tags: CalloutTag[] = []
-  let hasChasmKo = false
+  let chasmKoTerrain: TileTerrain | null = null
   let hasSwap = false
   let hasMove = false
   let hasWallSlam = false
   let hasCliffDrop = false
 
   for (const ev of preview.events) {
-    if (ev.kind === 'chasm_ko' && ev.unitId === unitDelta.unitId) hasChasmKo = true
+    if (ev.kind === 'chasm_ko' && ev.unitId === unitDelta.unitId) chasmKoTerrain = ev.terrain
     if (ev.kind === 'swap' && (ev.unitId === unitDelta.unitId || ev.targetId === unitDelta.unitId)) hasSwap = true
     if (ev.kind === 'move' && ev.unitId === unitDelta.unitId) hasMove = true
     if (ev.kind === 'wall_slam' && ev.subjectKind === 'unit' && ev.subjectId === unitDelta.unitId) hasWallSlam = true
     if (ev.kind === 'cliff_drop' && ev.subjectKind === 'unit' && ev.subjectId === unitDelta.unitId) hasCliffDrop = true
   }
 
-  if (hasChasmKo) {
-    tags.push({ text: 'CHASM KO!', fill: '#6b1224f2', stroke: '#ffd24d', textColor: '#fff2b2' })
+  if (chasmKoTerrain !== null) {
+    const label = chasmKoTerrain === 'water'
+      ? 'WATER KO!'
+      : chasmKoTerrain === 'lava' || chasmKoTerrain === 'lava_geyser'
+        ? 'LAVA KO!'
+        : 'CHASM KO!'
+    const fill = chasmKoTerrain === 'water'
+      ? '#0e3554f2'
+      : chasmKoTerrain === 'lava' || chasmKoTerrain === 'lava_geyser'
+        ? '#6e200ef2'
+        : '#6b1224f2'
+    tags.push({ text: label, fill, stroke: '#ffd24d', textColor: '#fff2b2' })
     return tags
   }
 
@@ -648,12 +746,11 @@ function buildShardPreviewCallouts(shardDelta: ArenaShardDelta, preview: ArenaAc
 
   if (detonated) {
     tags.push({ text: 'PULSE!', fill: '#6b220cf2', stroke: '#ffba42', textColor: '#fff0b8' })
-  } else if (rotated) {
-    const arrow = shardDelta.facingAfter ? ` ${FACING_ARROW[shardDelta.facingAfter]}` : ''
-    tags.push({ text: `ROTATE${arrow}`, fill: '#103a52f0', stroke: '#ffe266', textColor: '#fff4bd' })
   } else if (shardDelta.status === 'removed') {
     tags.push({ text: 'CHASM!', fill: '#592014ee', stroke: '#ff7a4a', textColor: '#ffe0c8' })
   }
+  // Note: prism_rotate is merged directly into the gold-accented PRISM → badge below (no duplicate ROTATE stack)
+  void rotated
 
   if (
     shardDelta.status === 'changed' &&
@@ -693,6 +790,94 @@ function isShardInvolvedInPreview(shard: ArenaShard, preview: ArenaActionPreview
   return false
 }
 
+function drawDiegeticNudgePill(
+  ctx: CanvasRenderingContext2D,
+  targetX: number,
+  targetY: number,
+  label: string,
+  accent: string,
+  width: number,
+  compact: boolean
+): void {
+  ctx.save()
+  const fontSize = compact ? 10 : 11.5
+  const ph = compact ? 20 : 24
+  ctx.font = `900 ${fontSize}px ${FONT_DISPLAY}`
+  const textW = ctx.measureText(label).width
+  const pw = Math.max(48, Math.round(textW + (compact ? 16 : 20)))
+  const minY = compact ? 72 : 108
+  const bob = Math.sin(performance.now() * 0.005) * 4
+  const cx = Math.max(pw / 2 + 8, Math.min(width - pw / 2 - 8, targetX))
+  const cy = Math.max(minY, Math.round(targetY + bob))
+  const x = Math.round(cx - pw / 2)
+  const y = Math.round(cy - ph / 2)
+  const r = Math.round(ph / 2)
+  const triH = compact ? 6 : 7
+  const triHalfW = compact ? 5 : 6
+  const triX = Math.max(x + r, Math.min(x + pw - r, Math.round(targetX)))
+
+  // Soft drop shadow behind pill
+  ctx.save()
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.55)'
+  ctx.shadowBlur = 10
+  ctx.shadowOffsetY = 2
+  ctx.beginPath()
+  if (typeof ctx.roundRect === 'function') ctx.roundRect(x, y, pw, ph, r)
+  else ctx.rect(x, y, pw, ph)
+  ctx.fillStyle = '#0e1529f2'
+  ctx.fill()
+  ctx.restore()
+
+  // Dark outer casing
+  ctx.beginPath()
+  if (typeof ctx.roundRect === 'function') ctx.roundRect(x, y, pw, ph, r)
+  else ctx.rect(x, y, pw, ph)
+  ctx.lineWidth = 2.4
+  ctx.strokeStyle = COLOR.outline
+  ctx.stroke()
+
+  // Accent inner border
+  ctx.beginPath()
+  if (typeof ctx.roundRect === 'function') ctx.roundRect(x + 0.5, y + 0.5, pw - 1, ph - 1, Math.max(1, r - 0.5))
+  else ctx.rect(x + 0.5, y + 0.5, pw - 1, ph - 1)
+  ctx.lineWidth = 1.7
+  ctx.strokeStyle = accent
+  ctx.stroke()
+
+  // Downward pointer triangle aimed straight at the target unit/tile/shard
+  ctx.beginPath()
+  ctx.moveTo(triX - triHalfW, y + ph - 1)
+  ctx.lineTo(triX, y + ph + triH)
+  ctx.lineTo(triX + triHalfW, y + ph - 1)
+  ctx.closePath()
+  ctx.fillStyle = '#0e1529f2'
+  ctx.fill()
+
+  ctx.beginPath()
+  ctx.moveTo(triX - triHalfW, y + ph - 0.5)
+  ctx.lineTo(triX, y + ph + triH)
+  ctx.lineTo(triX + triHalfW, y + ph - 0.5)
+  ctx.lineWidth = 1.7
+  ctx.lineJoin = 'round'
+  ctx.strokeStyle = accent
+  ctx.stroke()
+
+  // Mask seam where triangle meets pill bottom edge
+  ctx.fillStyle = '#0e1529f2'
+  ctx.fillRect(triX - triHalfW + 1, y + ph - 2.5, Math.max(2, (triHalfW - 1) * 2), 3)
+
+  // Crisp centered label
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.lineWidth = 2.4
+  ctx.lineJoin = 'round'
+  ctx.strokeStyle = COLOR.outline
+  ctx.strokeText(label, cx, cy + 0.5)
+  ctx.fillStyle = '#f8fbff'
+  ctx.fillText(label, cx, cy + 0.5)
+  ctx.restore()
+}
+
 export function paintArenaWorldHud(
   arena: ArenaState,
   projector: ArenaWorldHudProjector,
@@ -703,17 +888,20 @@ export function paintArenaWorldHud(
   const width = g.width
   const height = g.height
   const compact = height <= 430
-  const preview = opts.preview && opts.preview.valid ? opts.preview : null
+  const enemyPlayback = opts.enemyPlayback ?? null
+  const preview = !enemyPlayback && opts.preview && opts.preview.valid ? opts.preview : null
 
-  // 1. Projected 2D Telegraph Arrow Lines (drawn first so plates & callouts stay crisp on top)
-  const liveTelegraphs = getProjectedTelegraphs(arena)
-  if (preview) {
-    drawTelegraphLines(arena, liveTelegraphs, projector, width, height, ctx, true, false)
-    drawTelegraphLines(preview.afterState, preview.projectedTelegraphs, projector, width, height, ctx, false, true)
-    drawHeroPreviewBeams(arena, preview, projector, width, height, ctx)
-    drawPreviewSlideArrows(arena, preview, projector, width, height, ctx)
-  } else {
-    drawTelegraphLines(arena, liveTelegraphs, projector, width, height, ctx, false, false)
+  // 1. Projected 2D Telegraph Arrow Lines (suppressed during enemy-turn playback)
+  if (!enemyPlayback) {
+    const liveTelegraphs = getProjectedTelegraphs(arena)
+    if (preview) {
+      drawTelegraphLines(arena, liveTelegraphs, projector, width, height, ctx, true, false)
+      drawTelegraphLines(preview.afterState, preview.projectedTelegraphs, projector, width, height, ctx, false, true)
+      drawHeroPreviewBeams(arena, preview, projector, width, height, ctx)
+      drawPreviewSlideArrows(arena, preview, projector, width, height, ctx)
+    } else {
+      drawTelegraphLines(arena, liveTelegraphs, projector, width, height, ctx, false, false)
+    }
   }
 
   // Index unit & shard preview deltas for fast lookup
@@ -739,15 +927,20 @@ export function paintArenaWorldHud(
 
     const sd = shardDeltaMap.get(shard.id)
     const shownFacing = sd?.facingAfter ?? shard.facing
+    const isPrismRotated = Boolean(
+      preview &&
+      shard.kind === 'prism' &&
+      preview.events.some((ev) => ev.kind === 'prism_rotate' && ev.shardId === shard.id)
+    )
     if (shard.kind === 'prism') {
       drawRoundedPill(
         ctx,
         sp.x,
         sp.y,
         `PRISM ${FACING_ARROW[shownFacing]}`,
-        '#0f2f46dc',
-        '#5ceeff',
-        '#c2f8ff',
+        isPrismRotated ? '#103a52f0' : '#0f2f46dc',
+        isPrismRotated ? '#ffe266' : '#5ceeff',
+        isPrismRotated ? '#fff4bd' : '#c2f8ff',
         shardPillFont,
         shardPillH
       )
@@ -805,29 +998,63 @@ export function paintArenaWorldHud(
   const calloutStep = compact ? 15 : 19
   const calloutFont = compact ? 8.5 : 9.5
   const calloutH = compact ? 14 : 17
-  const liftStep = compact ? 13 : 16
+  const midLift = compact ? 14 : 16
+  const maxLift = 28
+  const nudgeX = 24
+  const candidates: readonly (readonly [number, number])[] = [
+    [0, 0],
+    [nudgeX, 0],
+    [-nudgeX, 0],
+    [0, midLift],
+    [nudgeX, midLift],
+    [-nudgeX, midLift],
+    [0, maxLift],
+    [nudgeX, maxLift],
+    [-nudgeX, maxLift]
+  ]
   const occupied: PlateRect[] = []
-  const placements: { readonly unit: ArenaUnit; readonly pt: ScreenPt; readonly liftY: number }[] = []
+  const placements: { readonly unit: ArenaUnit; readonly pt: ScreenPt; readonly offsetX: number; readonly liftY: number }[] = []
   for (const unit of arena.units) {
     if (!unit.alive) continue
-    const pt = projector.project(unit.x, unit.y + unitWorldYOffset, unit.z, width, height)
+    const [ux, uy, uz] = enemyPlayback
+      ? getArenaPlaybackUnitPos(enemyPlayback, unit.id, [unit.x, unit.y, unit.z])
+      : [unit.x, unit.y, unit.z]
+    const pt = projector.project(ux, uy + unitWorldYOffset, uz, width, height)
     if (!pt) continue
-    let liftY = 0
-    let bounds = measureUnitPlateRect(unit, pt, ctx, compact, liftY)
-    let attempts = 0
-    while (occupied.some((placed) => rectsOverlap(placed, bounds)) && attempts < 24) {
-      liftY += liftStep
-      bounds = measureUnitPlateRect(unit, pt, ctx, compact, liftY)
-      attempts += 1
+    let bestOffsetX = 0
+    let bestLiftY = 0
+    let bestBounds = measureUnitPlateRect(unit, pt, ctx, compact, 0, 0)
+    let bestOverlap = Number.POSITIVE_INFINITY
+    for (const [cx, cy] of candidates) {
+      const bounds = measureUnitPlateRect(unit, pt, ctx, compact, cx, cy)
+      let overlap = 0
+      for (const placed of occupied) {
+        if (rectsOverlap(placed, bounds)) {
+          overlap += rectsOverlapArea(placed, bounds)
+        }
+      }
+      if (overlap === 0) {
+        bestOffsetX = cx
+        bestLiftY = cy
+        bestBounds = bounds
+        bestOverlap = 0
+        break
+      }
+      if (overlap < bestOverlap) {
+        bestOverlap = overlap
+        bestOffsetX = cx
+        bestLiftY = cy
+        bestBounds = bounds
+      }
     }
-    occupied.push(bounds)
-    placements.push({ unit, pt, liftY })
+    occupied.push(bestBounds)
+    placements.push({ unit, pt, offsetX: bestOffsetX, liftY: bestLiftY })
   }
   for (const placement of placements) {
-    const { unit, pt, liftY } = placement
+    const { unit, pt, offsetX, liftY } = placement
     const isSelected = unit.id === opts.selectedHeroId
     const ud = unitDeltaMap.get(unit.id)
-    const calloutBaseY = drawUnitPlate(unit, pt, g, ctx, isSelected, ud, compact, liftY)
+    const calloutBaseY = drawUnitPlate(unit, pt, g, ctx, isSelected, ud, compact, offsetX, liftY)
 
     if (preview && ud) {
       const tags = buildUnitPreviewCallouts(ud, preview)
@@ -835,7 +1062,7 @@ export function paintArenaWorldHud(
         const tag = tags[i]
         drawRoundedPill(
           ctx,
-          pt.x,
+          pt.x + offsetX,
           calloutBaseY - calloutOffset - i * calloutStep,
           tag.text,
           tag.fill,
@@ -844,6 +1071,55 @@ export function paintArenaWorldHud(
           calloutFont,
           calloutH
         )
+      }
+    }
+  }
+
+  // 4. Animated Floating Combat Callouts (DMG, CHASM KO!, SLAM!, PULSE BLAST!, PRISM BEND!)
+  const floating = opts.floatingCallouts
+  if (floating && floating.length > 0) {
+    const floatFont = compact ? 10.5 : 12
+    const floatH = compact ? 18 : 22
+    const minCalloutY = compact ? 74 : 108
+    for (const c of floating) {
+      const t = Math.min(1, Math.max(0, c.age / Math.max(0.1, c.duration)))
+      const sp = projectCell(arena, projector, c.col, c.row, 1.85, width, height)
+      if (!sp) continue
+      const risePx = (compact ? 26 : 36) * (1 - (1 - t) * (1 - t))
+      const alpha = t < 0.7 ? 1 : Math.max(0, 1 - (t - 0.7) / 0.3)
+      const calloutY = Math.max(minCalloutY, sp.y - risePx - c.stackIndex * (floatH + 3))
+      ctx.save()
+      ctx.globalAlpha *= alpha
+      drawRoundedPill(
+        ctx,
+        sp.x,
+        calloutY,
+        c.text,
+        c.fill,
+        c.stroke,
+        c.textColor,
+        floatFont,
+        floatH
+      )
+      ctx.restore()
+    }
+  }
+
+  // 5. Diegetic Turn-1 World-Space Nudge Pill (vanishes immediately on hover preview or first action)
+  if (
+    arena.phase === 'player' &&
+    arena.turn === 1 &&
+    arena.undoStack.length === 0 &&
+    !opts.enemyPlayback &&
+    !preview &&
+    arena.stageId
+  ) {
+    const stage = ARENA_CAMPAIGN_STAGE_BY_ID[arena.stageId]
+    const nudge = stage?.diegeticNudge
+    if (nudge) {
+      const sp = projectCell(arena, projector, nudge.col, nudge.row, compact ? 2.55 : 2.95, width, height)
+      if (sp) {
+        drawDiegeticNudgePill(ctx, sp.x, sp.y - (compact ? 10 : 14), nudge.label, nudge.accent, width, compact)
       }
     }
   }

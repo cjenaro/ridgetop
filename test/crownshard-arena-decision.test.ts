@@ -179,22 +179,22 @@ test('Arena Decision Agent: options respect stage gating on campaign stages', ()
     }
   }
 
-  const stage2 = createArenaStateForCampaignStage('sunken_bridge')
-  const agent2 = createArenaDecisionAgent({
-    getArena: () => stage2,
+  const stage4 = createArenaStateForCampaignStage('lantern_crypt')
+  const agent4 = createArenaDecisionAgent({
+    getArena: () => stage4,
     getScreen: () => 'arena',
     enterArena: () => {},
     onActed: () => {}
   })
-  const obs2 = agent2.observe()
-  assert.ok(obs2 && obs2.ready && obs2.options.length > 0)
-  const cardOptions = obs2.options.filter((option) => option.id.startsWith('card:'))
-  assert.ok(cardOptions.length > 0, 'Stage 2 should expose Gale Shift card options')
+  const obs4 = agent4.observe()
+  assert.ok(obs4 && obs4.ready && obs4.options.length > 0)
+  const cardOptions = obs4.options.filter((option) => option.id.startsWith('card:'))
+  assert.ok(cardOptions.length > 0, 'Stage 4 (lantern_crypt) should expose Gale Shift card options')
   for (const option of cardOptions) {
     assert.equal(
       option.id.startsWith('card:gale_shift:'),
       true,
-      `Stage 2 must only expose gale_shift card options, got ${option.id}`
+      `Stage 4 must only expose gale_shift card options, got ${option.id}`
     )
   }
 })

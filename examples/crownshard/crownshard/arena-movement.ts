@@ -77,6 +77,82 @@ export function getArenaMoveTiles(state: ArenaState, unitId: string): GridCoord[
   return tiles
 }
 
+export function findArenaMovePath(
+  state: ArenaState,
+  unitId: string,
+  toCol: number,
+  toRow: number
+): GridCoord[] {
+  const unit = getArenaUnit(state, unitId)
+  if (!unit || !unit.alive || unit.moved || state.phase !== 'player') return []
+  if (!isInBounds(state, toCol, toRow)) return []
+  if (toCol === unit.col && toRow === unit.row) return []
+
+  const destCell = getCell(state, toCol, toRow)
+  if (!destCell || !destCell.walkable) return []
+  if (getArenaUnitAt(state, toCol, toRow) || getArenaShardAt(state, toCol, toRow)) return []
+
+  const startKey = `${unit.col},${unit.row}`
+  const targetKey = `${toCol},${toRow}`
+  const visited = new Map<string, number>()
+  const parent = new Map<string, GridCoord>()
+  const queue: Array<{ readonly col: number; readonly row: number; readonly dist: number }> = [
+    { col: unit.col, row: unit.row, dist: 0 }
+  ]
+  visited.set(startKey, 0)
+
+  while (queue.length > 0) {
+    const cur = queue.shift()
+    if (!cur) break
+    if (cur.col === toCol && cur.row === toRow) break
+    if (cur.dist >= unit.move) continue
+
+    const hCur = getCellHeight(state, cur.col, cur.row)
+    for (const dir of CARDINAL_DIRS) {
+      const [dc, dr] = facingVector(dir)
+      const nc = cur.col + dc
+      const nr = cur.row + dr
+      if (!isInBounds(state, nc, nr)) continue
+      const cell = getCell(state, nc, nr)
+      if (!cell || !cell.walkable) continue
+      const hNext = cellHeightLevel(cell)
+      if (Math.abs(hNext - hCur) > 1) continue
+
+      // Cannot pass through opposing units or Shards
+      const occUnit = getArenaUnitAt(state, nc, nr)
+      if (occUnit && occUnit.team !== unit.team) continue
+      const occShard = getArenaShardAt(state, nc, nr)
+      if (occShard) continue
+
+      const key = `${nc},${nr}`
+      const nextDist = cur.dist + 1
+      const prevDist = visited.get(key)
+      if (prevDist !== undefined && prevDist <= nextDist) continue
+      visited.set(key, nextDist)
+      parent.set(key, { col: cur.col, row: cur.row })
+      queue.push({ col: nc, row: nr, dist: nextDist })
+    }
+  }
+
+  if (!visited.has(targetKey)) return []
+
+  const reversed: GridCoord[] = []
+  let curCol = toCol
+  let curRow = toRow
+  let guard = state.cols * state.rows + 1
+  while (guard > 0) {
+    guard -= 1
+    reversed.push({ col: curCol, row: curRow })
+    if (curCol === unit.col && curRow === unit.row) break
+    const prev = parent.get(`${curCol},${curRow}`)
+    if (!prev) return []
+    curCol = prev.col
+    curRow = prev.row
+  }
+  reversed.reverse()
+  return reversed
+}
+
 export function getArenaSkillTargetTiles(
   state: ArenaState,
   unitId: string,

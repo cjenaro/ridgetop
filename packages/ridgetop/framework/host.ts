@@ -40,6 +40,22 @@ const contentSecurityPolicy =
   `default-src 'self'; script-src 'self' 'sha256-${importMapHash}'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`
 
 const testingStudioTag = '\n<script type="module" src="/framework/testing-studio.js"></script>\n'
+const devReloadTag = '\n<script src="/__rt_reload.js"></script>\n'
+const devReloadClientJs = Buffer.from(
+  "(() => {\n" +
+  "  if (typeof EventSource === 'undefined') return;\n" +
+  "  let hadOpen = false;\n" +
+  "  const es = new EventSource('/__rt_reload');\n" +
+  "  es.addEventListener('open', () => {\n" +
+  "    if (hadOpen) location.reload();\n" +
+  "    hadOpen = true;\n" +
+  "  });\n" +
+  "  es.addEventListener('message', (ev) => {\n" +
+  "    if (ev.data === 'reload') location.reload();\n" +
+  "  });\n" +
+  "})();\n",
+  'utf8'
+)
 
 function injectImportMap(text: string): string {
   if (/<script\b[^>]*\btype\s*=\s*["']importmap["']/i.test(text)) return text
@@ -56,7 +72,7 @@ function injectImportMap(text: string): string {
   return importMapTag + text
 }
 
-function prepareHtml(html: Buffer, testingEnabled: boolean, hosted: boolean): Buffer {
+function prepareHtml(html: Buffer, testingEnabled: boolean, hosted: boolean, devReloadEnabled: boolean): Buffer {
   let text = html.toString('utf8')
   if (!hosted) {
     text = text.replace(/\s+data-hosted="1"/g, '')
@@ -70,6 +86,12 @@ function prepareHtml(html: Buffer, testingEnabled: boolean, hosted: boolean): Bu
     text = closeBody >= 0
       ? text.slice(0, closeBody) + testingStudioTag + text.slice(closeBody)
       : text + testingStudioTag
+  }
+  if (devReloadEnabled && !text.includes('/__rt_reload.js')) {
+    const closeBody = text.lastIndexOf('</body>')
+    text = closeBody >= 0
+      ? text.slice(0, closeBody) + devReloadTag + text.slice(closeBody)
+      : text + devReloadTag
   }
   return Buffer.from(text, 'utf8')
 }
@@ -342,6 +364,46 @@ export function createGameHost({
     return true
   }
 
+  const devReloadEnabled = process.env.RIDGETOP_DEV_RELOAD === '1'
+  const reloadClients = new Set<ServerResponse>()
+
+  function handleDevReload(req: IncomingMessage, res: ServerResponse, pathname: string): boolean {
+    if (!devReloadEnabled) return false
+    if (pathname === '/__rt_reload.js' && (req.method === 'GET' || req.method === 'HEAD')) {
+      res.writeHead(200, {
+        'Content-Type': 'application/javascript; charset=utf-8',
+        'Content-Length': String(devReloadClientJs.byteLength),
+        'Cache-Control': 'no-cache'
+      }).end(req.method === 'HEAD' ? undefined : devReloadClientJs)
+      return true
+    }
+    if (pathname === '/__rt_reload') {
+      if (req.method === 'GET') {
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache',
+          Connection: 'keep-alive'
+        })
+        res.write(': connected\n\n')
+        reloadClients.add(res)
+        req.on('close', () => { reloadClients.delete(res) })
+        return true
+      }
+      if (req.method === 'POST') {
+        for (const client of reloadClients) {
+          if (!client.writableEnded) {
+            client.write('data: reload\n\n')
+          }
+        }
+        res.writeHead(204).end()
+        return true
+      }
+      sendText(res, 405)
+      return true
+    }
+    return false
+  }
+
   const server = createServer({ requestTimeout: 10_000, headersTimeout: 8_000 }, async (req, res) => {
     res.setHeader('X-Content-Type-Options', 'nosniff')
     res.setHeader('Referrer-Policy', 'same-origin')
@@ -354,6 +416,7 @@ export function createGameHost({
         return sendText(res, 400, 'Bad request')
       }
       if (await handle?.(req, res, pathname)) return
+      if (handleDevReload(req, res, pathname)) return
       if (await handlePerfLog(req, res, pathname)) return
       if (await handleTesting(req, res, pathname)) return
       if (req.method !== 'GET' && req.method !== 'HEAD') return sendText(res, 405)
@@ -364,7 +427,7 @@ export function createGameHost({
       const extension = extname(asset.pathname).toLowerCase()
       const contentType = lookupAssetMime(extension)
       if (extension === '.html') {
-        const body = prepareHtml(await readFile(asset), testingEnabled, hosted)
+        const body = prepareHtml(await readFile(asset), testingEnabled, hosted, devReloadEnabled)
         res.writeHead(200, {
           'Content-Type': contentType,
           'Content-Length': String(body.byteLength),
@@ -428,6 +491,10 @@ export function createGameHost({
   function stopServices() {
     if (stopped) return
     stopped = true
+    for (const client of reloadClients) {
+      if (!client.writableEnded) client.end()
+    }
+    reloadClients.clear()
     stop?.()
   }
   server.on('close', stopServices)

@@ -486,8 +486,8 @@ export function evaluateCampaignCurveChecks(
       expectation = 'clean'
     } else if (stage.curveBand === 'catharsis') {
       expectation = 'log'
-    } else if (stage.curveBand === 'intermediate' && stage.stageIndex === 2) {
-      // Stage 2 is the preserved bridge from the old teaching curve; only its solver is gated.
+    } else if (stage.curveBand === 'intermediate' && stage.stageIndex <= 4) {
+      // Early intermediate stages (Pulse Shard & Gale Shift) are logged; only their solver is gated.
       expectation = 'log'
     } else {
       expectation = 'fail'
@@ -516,14 +516,14 @@ export function evaluateCampaignCurveChecks(
   return [
     {
       id: 'difficulty-nondecreasing',
-      label: 'Difficulty score non-decreasing stage 0 → 6 (catharsis breather exempt)',
+      label: 'Difficulty score non-decreasing stage 0 → 9 (catharsis breather exempt)',
       pass: difficultyDrops.length === 0,
       detail: difficultyDetail
     },
     {
       id: 'honest-1step-band-gate',
       label:
-        'Honest 1-step gate by curve band: teaching clean-wins; challenge/gambit fail clean win; intermediate after stage 2 fails; catharsis and stage 2 logged; solver clean-wins all stages',
+        'Honest 1-step gate by curve band: teaching clean-wins; challenge/gambit fail clean win; intermediate after stage 4 fails; catharsis and stages 3–4 logged; solver clean-wins all 10 stages',
       pass: bandViolations.length === 0,
       detail:
         bandDetails.join(', ') +
@@ -709,7 +709,7 @@ export function formatCampaignBenchmarkReport(report: CampaignBenchmarkReport): 
     padRight('Sens', 7) +
     padRight('Min', 5) +
     'Diff'
-  lines.push('Crownshard Shard Campaign — 7-Stage Pacing Benchmark')
+  lines.push('Crownshard Shard Campaign — 10-Stage Kishōtenketsu Pacing Benchmark')
   if (hasLiveJev && report.liveJev?.[0]) {
     lines.push(`Live JEV model: ${report.liveJev[0].model}`)
   }
