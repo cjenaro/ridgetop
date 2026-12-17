@@ -247,6 +247,7 @@ export interface CrownshardSession {
   tutorialStepIndex: number
   tutorialPulseTick: number
   tutorialLayoutRetryKey: string
+  arenaTutorialChoiceOpen: boolean
   resultAnimTime: number
   worldMapTime: number
   worldMap3DCam: ReturnType<typeof createWorldMap3DCamera>

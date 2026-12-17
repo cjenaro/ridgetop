@@ -1,13 +1,13 @@
 import { boxNode, column, overlay, row, spacerNode } from 'ridgetop/ui'
 import type { CanvasWidgetDrawState, LayoutNode, LayoutRect } from 'ridgetop/ui'
-import { drawButton, drawDiscoveryTipCard, drawIconButton, drawOtaUpdateBanner, drawPanel, drawTutorialSpotlightBackdrop, measureText, COLOR, RADIUS } from '../ui-art.ts'
+import { drawButton, drawDiscoveryTipCard, drawIconButton, drawLabel, drawModal, drawOtaUpdateBanner, drawPanel, drawParagraph, drawTutorialSpotlightBackdrop, measureText, COLOR, RADIUS } from '../ui-art.ts'
 import { uiCopy } from '../viewport-profile.ts'
 import type { ViewportProfile } from '../viewport-profile.ts'
 import { TILE_SIZE, gridToWorld } from '../types.ts'
 import { getGuidedStepActionPrompt, getGuidedStepBody, getGuidedStepHotkey, getTutorialSteps } from '../discovery-tips.ts'
 import type { DiscoveryTipScreen, DiscoveryTipSpec, GuidedTutorialStep } from '../discovery-tips.ts'
 import { dismissOtaBanner, formatShortOtaVersion, getVisibleOtaUpdate } from '../ota-ui.ts'
-import { advanceGuidedTutorial, getViewportProfile, prefersReducedMotion, retreatGuidedTutorial, skipAllTipsNow, syncGuidedTutorialStep, triggerOtaRestart } from '../app/session.ts'
+import { advanceGuidedTutorial, chooseArenaTutorialPlay, chooseArenaTutorialSkip, getViewportProfile, prefersReducedMotion, retreatGuidedTutorial, skipAllTipsNow, syncGuidedTutorialStep, triggerOtaRestart } from '../app/session.ts'
 import type { CrownshardSession } from '../app/session.ts'
 
 export type ScreenSession = CrownshardSession
@@ -320,6 +320,166 @@ function fitActionPromptToWidth(
   }
   return text
 }
+
+  /**
+   * Onboarding choice modal shown before Stage 1 of the Shard Campaign.
+   * Gives players a clear, respectful choice to play the progressive step-by-step
+   * tutorial or skip straight into battle without being dumped cold into combat.
+   */
+  export function buildArenaTutorialChoiceModal(
+    s: ScreenSession,
+    vp: ViewportProfile,
+    w: number,
+    h: number
+  ): LayoutNode {
+    const safeW = Math.max(260, w - vp.safeArea.left - vp.safeArea.right)
+    const safeH = Math.max(220, h - vp.safeArea.top - vp.safeArea.bottom)
+    const compact = vp.isPhone
+    const modalW = Math.min(safeW - 24, compact ? 344 : 420)
+    const btnH = vp.isTouchPrimary ? Math.max(44, vp.minTouchTarget) : compact ? 38 : 42
+    const stackButtons = vp.isPortraitPhone || modalW < 340
+    const titleH = compact ? 28 : 34
+    const bodyH = compact ? 66 : 74
+    const noteH = 18
+    const actionsH = stackButtons ? btnH * 2 + 8 : btnH
+    const padY = compact ? 14 : 18
+    const padX = compact ? 16 : 20
+    const gap = compact ? 8 : 10
+    const modalH = Math.min(safeH - 16, padY * 2 + titleH + bodyH + noteH + actionsH + gap * 3 + 4)
+
+    const playLabel = uiCopy(vp.isTouchPrimary, 'Play Tutorial (↵)', 'Play Tutorial')
+    const skipLabel = uiCopy(vp.isTouchPrimary, 'Skip Tutorial', 'Skip Tutorial')
+
+    const playBtn = boxNode({
+      id: 'cs-tut-choice-play',
+      style: stackButtons ? { height: btnH } : { grow: 1.25, height: btnH },
+      widget: {
+        type: 'button',
+        label: 'Play Tutorial',
+        primary: true,
+        onPress: () => chooseArenaTutorialPlay(s),
+        draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawButton(
+          ctx,
+          rect,
+          playLabel,
+          st,
+          { variant: 'primary', icon: 'sparkle', size: compact ? 12 : 13 }
+        )
+      }
+    })
+
+    const skipBtn = boxNode({
+      id: 'cs-tut-choice-skip',
+      style: stackButtons ? { height: btnH } : { grow: 1, height: btnH },
+      widget: {
+        type: 'button',
+        label: 'Skip Tutorial',
+        onPress: () => chooseArenaTutorialSkip(s),
+        draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect, st: CanvasWidgetDrawState) => drawButton(
+          ctx,
+          rect,
+          skipLabel,
+          st,
+          { variant: 'secondary', icon: 'play', size: compact ? 11.5 : 12.5 }
+        )
+      }
+    })
+
+    const actionsNode = stackButtons
+      ? column({ id: 'arena-tutorial-choice-actions', style: { height: actionsH, gap: 8, align: 'stretch' } }, [playBtn, skipBtn])
+      : row({ id: 'arena-tutorial-choice-actions', style: { height: actionsH, gap: 10, align: 'center' } }, [skipBtn, playBtn])
+
+    return overlay({ id: 'arena-tutorial-choice-overlay', style: { anchor: 'fill' } }, [
+      boxNode({
+        id: 'arena-tutorial-choice-scrim',
+        transition: { preset: 'fade', spring: 'gentle' },
+        style: { anchor: 'fill' },
+        widget: {
+          type: 'panel',
+          blocksPointer: true,
+          draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => {
+            ctx.fillStyle = COLOR.scrim
+            ctx.fillRect(rect.x, rect.y, rect.width, rect.height)
+          }
+        }
+      }),
+      boxNode({
+        id: 'arena-tutorial-choice-modal',
+        transition: { preset: 'pop', spring: 'snappy', scale: 0.94 },
+        style: { anchor: 'center', width: modalW, height: modalH },
+        widget: {
+          type: 'panel',
+          blocksPointer: true,
+          draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => drawModal(ctx, rect, COLOR.ally)
+        }
+      }, [
+        column({
+          id: 'arena-tutorial-choice-col',
+          style: { padding: [padY, padX], gap, align: 'stretch' }
+        }, [
+          boxNode({
+            id: 'arena-tutorial-choice-title',
+            style: { height: titleH },
+            widget: {
+              type: 'panel',
+              draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => drawLabel(ctx, rect, 'TACTICAL BRIEFING', {
+                size: compact ? 17 : 20,
+                weight: 900,
+                color: COLOR.accentHi,
+                align: 'center',
+                display: true,
+                stroke: true,
+                strokeWidth: 2.6
+              })
+            }
+          }),
+          boxNode({
+            id: 'arena-tutorial-choice-body',
+            style: { height: bodyH },
+            widget: {
+              type: 'panel',
+              draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => {
+                drawParagraph(
+                  ctx,
+                  'Learn Crownshard in short step-by-step spotlights as new heroes, Shards, and Tactic Cards appear — or skip straight into battle.',
+                  rect.x + 2,
+                  rect.y + 4,
+                  Math.max(40, rect.width - 4),
+                  Math.max(24, rect.height - 8),
+                  {
+                    size: compact ? 11.5 : 12.5,
+                    weight: 700,
+                    color: COLOR.text,
+                    lineHeight: compact ? 15.5 : 17.5,
+                    align: 'center'
+                  }
+                )
+              }
+            }
+          }),
+          boxNode({
+            id: 'arena-tutorial-choice-note',
+            style: { height: noteH },
+            widget: {
+              type: 'panel',
+              draw: (ctx: CanvasRenderingContext2D, rect: LayoutRect) => drawLabel(
+                ctx,
+                rect,
+                'Toggle or replay tutorials anytime from the Title Screen.',
+                {
+                  size: compact ? 10 : 10.5,
+                  weight: 700,
+                  color: COLOR.muted,
+                  align: 'center'
+                }
+              )
+            }
+          }),
+          actionsNode
+        ])
+      ])
+    ])
+  }
 
   /**
    * Unified full-screen dimmed spotlight tutorial overlay for Battle, World Map, Camp, and Codex.

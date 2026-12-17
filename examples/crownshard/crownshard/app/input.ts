@@ -5,7 +5,7 @@ import { focusDioramaOnStage, panDioramaCamera, rotateDioramaCamera, zoomDiorama
 import { armSkill, armTacticCard, beginWaitFacingPicker, cancelAutoBattle, cancelWaitFacingPicker, computeCombatForecast, findGridPath, getUnitByUid, isStageUnlocked, previewPathOpportunityAttacks, previewWaitFacing, selectTile } from '../simulation.ts'
 import { FACING_DIRS } from '../types.ts'
 import type { TurnActionKind } from '../types.ts'
-import { wrapAngleDelta, isEditableEventTarget, advanceGuidedTutorial, retreatGuidedTutorial, getVisibleTutorialScreen, togglePauseScreen, setScreen, launchBattle, advanceAfterVictory, retryAfterDefeat, openStory, refreshBattleDiscoveryTips, clearBattleHoverFeedback, clearArmoryHover, openCodex, closeCodex, createArenaHost, createArenaCampaignHost } from './session.ts'
+import { wrapAngleDelta, isEditableEventTarget, advanceGuidedTutorial, retreatGuidedTutorial, getVisibleTutorialScreen, chooseArenaTutorialPlay, chooseArenaTutorialSkip, togglePauseScreen, setScreen, launchBattle, advanceAfterVictory, retryAfterDefeat, openStory, refreshBattleDiscoveryTips, clearBattleHoverFeedback, clearArmoryHover, openCodex, closeCodex, createArenaHost, createArenaCampaignHost } from './session.ts'
 import type { CrownshardSession, PinchState } from './session.ts'
 import { ARENA_CAMPAIGN_STAGES } from '../arena-campaign.ts'
 import { ARENA_USABLE_CARDS, getArenaUnit } from '../arena-sim.ts'
@@ -62,6 +62,14 @@ import { getSelectedStage, triggerWorldDeployFlyIn, readWorldMapPinch, finishWor
 
     for (let i = 0; i < actions.length; i++) {
       const act = actions[i]
+      if (s.screen === 'arena' && s.arenaTutorialChoiceOpen) {
+        if (act.kind === 'confirm') {
+          chooseArenaTutorialPlay(s)
+        } else if (act.kind === 'cancel') {
+          chooseArenaTutorialSkip(s)
+        }
+        continue
+      }
       const tutScreen = getVisibleTutorialScreen(s)
       if (tutScreen !== null) {
         if (act.kind === 'confirm') {
@@ -474,7 +482,7 @@ export function installInputListeners(s: CrownshardSession): void {
       }
       const isArenaDown = s.screen === 'arena' && s.arenaCtrl !== null
       if (!isArenaDown && (s.screen !== 'battle' || !s.state.battle)) return
-      if (isArenaDown && s.arenaCtrl && getVisibleTutorialScreen(s) === null) {
+      if (isArenaDown && s.arenaCtrl && !s.arenaTutorialChoiceOpen && getVisibleTutorialScreen(s) === null) {
         for (const id of ARENA_LOCK_CHECK_IDS) {
           const rect = s.ui.rects.get(id)
           if (!rect) continue
@@ -805,6 +813,23 @@ export function installInputListeners(s: CrownshardSession): void {
         s.showPerfPanel = !s.showPerfPanel
         s.uiDirty = true
         s.hudRev++
+        return
+      }
+      if (s.screen === 'arena' && s.arenaTutorialChoiceOpen) {
+        if ((event.code === 'Enter' || event.code === 'Space') && !event.repeat) {
+          event.preventDefault()
+          event.stopImmediatePropagation()
+          chooseArenaTutorialPlay(s)
+          return
+        }
+        if (event.code === 'Escape' && !event.repeat) {
+          event.preventDefault()
+          event.stopImmediatePropagation()
+          chooseArenaTutorialSkip(s)
+          return
+        }
+        event.preventDefault()
+        event.stopImmediatePropagation()
         return
       }
       const tutScreen = getVisibleTutorialScreen(s)

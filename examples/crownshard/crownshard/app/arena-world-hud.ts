@@ -18,6 +18,7 @@ import { COLOR, FONT_DISPLAY } from '../ui-art.ts'
 
 export interface ArenaWorldHudProjector {
   project(x: number, y: number, z: number, width: number, height: number): { x: number; y: number } | null
+  getArenaUnitVisualPos?(unitId: string): readonly [number, number, number] | null
 }
 
 import type { ArenaEnemyPlayback, ArenaFloatingCallout } from './arena-controller.ts'
@@ -1287,7 +1288,7 @@ export function paintArenaWorldHud(
     if (!unit.alive) continue
     const [ux, uy, uz] = enemyPlayback
       ? getArenaPlaybackUnitPos(enemyPlayback, unit.id, [unit.x, unit.y, unit.z])
-      : [unit.x, unit.y, unit.z]
+      : (projector.getArenaUnitVisualPos?.(unit.id) ?? [unit.x, unit.y, unit.z])
     const pt = projector.project(ux, uy + unitWorldYOffset, uz, width, height)
     if (!pt) continue
     let bestOffsetX = 0

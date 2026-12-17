@@ -392,8 +392,11 @@ const ARENA_CAMPAIGN_TIP_BY_STAGE_ID: Readonly<Record<string, DiscoveryTipId>> =
   border_watch: 'arena_border_watch',
   miller_ford: 'arena_miller_ford',
   sunken_bridge: 'arena_sunken_bridge',
+  briar_hollow: 'arena_briar_hollow',
   lantern_crypt: 'arena_lantern_crypt',
+  whispering_barrow: 'arena_whispering_barrow',
   frostspire_pass: 'arena_frostspire_pass',
+  frozen_lake: 'arena_frozen_lake',
   obsidian_gate: 'arena_obsidian_gate',
   eclipse_throne: 'arena_eclipse_throne'
 }

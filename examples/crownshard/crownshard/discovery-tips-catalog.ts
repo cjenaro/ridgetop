@@ -770,68 +770,276 @@ export const DISCOVERY_TIPS: readonly DiscoveryTipSpec[] = [
     spotlightIds: ['camp-squad-bonds', 'camp-squad-body']
   },
 
-  // ── Shard Campaign Arena tips (7) ─────────────────────────────────────────
+  // ── Shard Campaign Arena tips (10 — progressive, spotlighted as each mechanic appears) ──
   {
     id: 'arena_border_watch',
     screen: 'battle',
-    title: 'Beats ① → ② → ③ & GO!',
-    body: 'Move heroes and play Cards to set up, then queue each hero skill and press Space (GO!). Hero skills and enemy telegraphs interleave on Beats ① → ② → ③ — same-Beat ties go to Frontline Rows 2–3 first, then Flanks (Rows 1 & 4), then Backline (Rows 0 & 5), with Allies winning ties in the same band!',
-    touchBody: 'Move heroes and play Cards to set up, then queue each hero skill and tap GO!. Hero skills and enemy telegraphs interleave on Beats ① → ② → ③ — same-Beat ties go to Frontline Rows 2–3 first, then Flanks Rows 1 & 4, then Backline Rows 0 & 5, with Allies winning ties in the same band!',
-    category: 'tactics',
+    title: 'Core Tactics: Plan → GO!',
+    body: 'Read red enemy telegraphs, move or queue Aldric’s Shield Ram, watch the Beat Timeline, then hit GO! to shove the Brute into water.',
+    touchBody: 'Read red enemy telegraphs, move or queue Aldric’s Shield Ram, watch the Beat Timeline, then tap GO! to shove the Brute into water.',
+    category: 'basics',
     icon: 'target',
     accentHex: '#5eeeff',
-    spotlightKind: 'board'
+    hotkeyHint: '1 Skill · Space GO! · Z Undo',
+    spotlightKind: 'board',
+    steps: [
+      {
+        title: 'The Board & Red Telegraphs',
+        body: 'Glowing red tiles show where enemies will strike this turn. Shoving any foe into deep water is an instant KO!',
+        touchBody: 'Glowing red tiles show where enemies will strike this turn. Shoving any foe into deep water is an instant KO!',
+        actionPrompt: 'Aldric is right beside the Orc Brute and the water edge.',
+        touchActionPrompt: 'Aldric is right beside the Orc Brute and the water edge.',
+        spotlightKind: 'board',
+        icon: 'target',
+        accentHex: '#5eeeff'
+      },
+      {
+        title: 'Move & Queue Skills',
+        body: 'Moving happens immediately, while Skills (like Shield Ram) queue up to fire later. Hover any target tile for an exact preview.',
+        touchBody: 'Moving happens immediately, while Skills (like Shield Ram) queue up to fire later. Tap a target tile for an exact preview.',
+        actionPrompt: 'Click Shield Ram (1), then click the Orc Brute to queue a shove.',
+        touchActionPrompt: 'Tap Shield Ram, then tap the Orc Brute to preview and confirm.',
+        spotlightIds: ['arena-skill-0', 'arena-move-btn', 'arena-bottom-dock'],
+        icon: 'sword',
+        accentHex: '#ffd24d',
+        hotkeyHint: '1 Shield Ram · M Move'
+      },
+      {
+        title: 'The Beat Timeline',
+        body: 'Actions fire in Beat order (① → ② → ③). When a hero and enemy share Beat ②, your hero acts first—shoving the Brute before it swings!',
+        touchBody: 'Actions fire in Beat order (① → ② → ③). When a hero and enemy share Beat ②, your hero acts first—shoving the Brute before it swings!',
+        actionPrompt: 'Check the top bar anytime to see who acts first.',
+        touchActionPrompt: 'Check the top bar anytime to see who acts first.',
+        spotlightIds: ['arena-timeline-strip'],
+        icon: 'sparkle',
+        accentHex: '#5eeeff'
+      },
+      {
+        title: 'Hit GO! & Free Undo',
+        body: 'Press GO! (Space) to execute all queued skills and enemy beats. Want to try another line? Undo (Z) is always free!',
+        touchBody: 'Tap GO! to execute all queued skills and enemy beats. Want to try another line? Undo is always free!',
+        actionPrompt: 'Queue Shield Ram on the Brute, then press GO! to win.',
+        touchActionPrompt: 'Queue Shield Ram on the Brute, then tap GO! to win.',
+        spotlightIds: ['arena-end-turn', 'arena-undo'],
+        icon: 'flag',
+        accentHex: '#66e6a3',
+        hotkeyHint: 'Space GO! · Z Undo'
+      }
+    ]
   },
   {
     id: 'arena_miller_ford',
     screen: 'battle',
-    title: 'Meteor & Friendly Fire',
-    body: 'Meteor scatters all four adjacent tiles — allies included! Shove a Brute into an Archer beam lane and let the beat ① shot strike its own ally.',
-    touchBody: 'Meteor scatters all four adjacent tiles — allies included! Shove a Brute into an Archer beam lane and let the beat ① shot strike its own ally.',
+    title: 'Second Hero & Red Lanes',
+    body: 'Lyra joins your squad! Switch heroes on the dock, step clear of the Archer’s red beam line, and shove foes off ledges into water.',
+    touchBody: 'Lyra joins your squad! Tap heroes on the dock to switch, step clear of the Archer’s red beam line, and shove foes into water.',
     category: 'tactics',
-    icon: 'sparkle',
-    accentHex: '#ffb347',
-    spotlightKind: 'board'
+    icon: 'target',
+    accentHex: '#ff7d6b',
+    spotlightIds: ['arena-hero-1', 'arena-dock-heroes', 'arena-bottom-dock'],
+    steps: [
+      {
+        title: 'New Hero: Lyra',
+        body: 'Switch between Aldric and Lyra on the bottom dock. Lyra’s Kinetic Shot pushes enemies from range—queue both heroes before hitting GO!',
+        touchBody: 'Tap Aldric or Lyra on the bottom dock to switch. Lyra’s Kinetic Shot pushes foes from range—queue both heroes before tapping GO!',
+        actionPrompt: 'Each hero can move once and queue one skill per turn.',
+        touchActionPrompt: 'Each hero can move once and queue one skill per turn.',
+        spotlightIds: ['arena-hero-1', 'arena-dock-heroes', 'arena-bottom-dock'],
+        icon: 'sword',
+        accentHex: '#5eeeff'
+      },
+      {
+        title: 'Dodge Beam Lanes',
+        body: 'Bone Archers fire down a straight beam lane (red for danger, green when hitting another foe). Step clear or shove a foe into the lane!',
+        touchBody: 'Bone Archers fire down a straight beam lane (red for danger, green when hitting another foe). Step clear or shove a foe into the lane!',
+        actionPrompt: 'Watch Beat numbers (① ② ③) to time your shoves.',
+        touchActionPrompt: 'Watch Beat numbers (① ② ③) to time your shoves.',
+        spotlightKind: 'board',
+        icon: 'target',
+        accentHex: '#ff7d6b'
+      }
+    ]
   },
   {
     id: 'arena_sunken_bridge',
     screen: 'battle',
-    title: 'Pulse Shards & Gale Shift',
-    body: 'Gale Shift slides any unit or Shard two tiles. Detonating a Pulse Shard blasts all four neighbors — line up the target before setting it off.',
-    touchBody: 'Gale Shift slides any unit or Shard two tiles. Detonating a Pulse Shard blasts all four neighbors — line up the target before setting it off.',
+    title: 'Meteor & Friendly Fire',
+    body: 'Vesper’s Meteor scatters all four adjacent tiles—allies included. Shove enemies into another enemy’s red telegraph for friendly fire!',
+    touchBody: 'Vesper’s Meteor scatters all four adjacent tiles—allies included. Shove enemies into another enemy’s red telegraph for friendly fire!',
     category: 'tactics',
+    icon: 'sparkle',
+    accentHex: '#ffb347',
+    spotlightIds: ['arena-hero-2', 'arena-dock-heroes', 'arena-bottom-dock'],
+    steps: [
+      {
+        title: 'New Hero: Vesper',
+        body: 'Vesper’s Meteor blasts a tile and pushes all four orthogonal neighbors outward—including your own heroes, so watch your spacing!',
+        touchBody: 'Vesper’s Meteor blasts a tile and pushes all four orthogonal neighbors outward—including your own heroes, so watch your spacing!',
+        actionPrompt: 'Hover any tile with Meteor to preview all four push arrows.',
+        touchActionPrompt: 'Tap a tile with Meteor to preview all four push arrows.',
+        spotlightIds: ['arena-hero-2', 'arena-dock-heroes', 'arena-bottom-dock'],
+        icon: 'sparkle',
+        accentHex: '#ffb347'
+      },
+      {
+        title: 'Friendly Fire',
+        body: 'Enemy attacks hit anyone standing in their red zone—even other enemies! Shove the Brute into the Archer’s lane to make them hit each other.',
+        touchBody: 'Enemy attacks hit anyone standing in their red zone—even other enemies! Shove the Brute into the Archer’s lane to make them hit each other.',
+        actionPrompt: 'Use enemies’ own telegraphs as your strongest weapon.',
+        touchActionPrompt: 'Use enemies’ own telegraphs as your strongest weapon.',
+        spotlightKind: 'board',
+        icon: 'crit',
+        accentHex: '#ff7d6b'
+      }
+    ]
+  },
+  {
+    id: 'arena_briar_hollow',
+    screen: 'battle',
+    title: 'Pulse Shards',
+    body: 'Hitting or shoving a glowing Pulse Shard detonates it in a 4-way shockwave, blasting every adjacent foe into water or walls.',
+    touchBody: 'Hitting or shoving a glowing Pulse Shard detonates it in a 4-way shockwave, blasting every adjacent foe into water or walls.',
+    category: 'terrain',
     icon: 'bolt',
-    accentHex: '#66e6a3',
-    spotlightKind: 'board'
+    accentHex: '#ff8a3d',
+    spotlightKind: 'board',
+    steps: [
+      {
+        title: 'Detonate Pulse Shards',
+        body: 'That glowing crystal on the bridge is a Pulse Shard. Hit or shove it to trigger a 4-way shockwave that blasts every adjacent unit!',
+        touchBody: 'That glowing crystal on the bridge is a Pulse Shard. Hit or shove it to trigger a 4-way shockwave that blasts every adjacent unit!',
+        actionPrompt: 'Line up enemies around a Pulse Shard, then set it off.',
+        touchActionPrompt: 'Line up enemies around a Pulse Shard, then set it off.',
+        spotlightKind: 'board',
+        icon: 'bolt',
+        accentHex: '#ff8a3d'
+      }
+    ]
   },
   {
     id: 'arena_lantern_crypt',
     screen: 'battle',
-    title: 'Prism Bend & Twist',
-    body: 'Prism Twist rotates any Prism Shard 90° for 0 AP. Bend a Bone Archer beam into a foe or a Pulse Shard so the enemy fires the first shot.',
-    touchBody: 'Prism Twist rotates any Prism Shard 90° for 0 AP. Bend a Bone Archer beam into a foe or a Pulse Shard so the enemy fires the first shot.',
+    title: 'Tactic Cards & AP',
+    body: 'Blue AP crystals refill each turn and power instant Tactic Cards. Gale Shift slides any unit or Shard two tiles without using a hero skill!',
+    touchBody: 'Blue AP crystals refill each turn and power instant Tactic Cards. Gale Shift slides any unit or Shard two tiles without using a hero skill!',
+    category: 'basics',
+    icon: 'cards',
+    accentHex: '#66e6a3',
+    hotkeyHint: 'Q Card',
+    spotlightIds: ['arena-turn-ap'],
+    steps: [
+      {
+        title: 'AP Crystals',
+        body: 'Blue AP crystals refill every turn and pay for Tactic Cards. Playing a Tactic Card resolves immediately and never uses a hero’s skill!',
+        touchBody: 'Blue AP crystals refill every turn and pay for Tactic Cards. Playing a Tactic Card resolves immediately and never uses a hero’s skill!',
+        actionPrompt: 'Check your AP crystals in the top bar each turn.',
+        touchActionPrompt: 'Check your AP crystals in the top bar each turn.',
+        spotlightIds: ['arena-turn-ap'],
+        icon: 'sparkle',
+        accentHex: '#63d2ff'
+      },
+      {
+        title: 'New Card: Gale Shift',
+        body: 'Gale Shift (1 AP) slides any unit or Shard two tiles in any cardinal direction. Slide foes into water or align a Pulse Shard before firing!',
+        touchBody: 'Gale Shift (1 AP) slides any unit or Shard two tiles in any direction. Slide foes into water or align a Pulse Shard before firing!',
+        actionPrompt: 'Pick Gale Shift (Q), click a unit or Shard, then pick a direction.',
+        touchActionPrompt: 'Tap Gale Shift, tap a unit or Shard, then tap a direction.',
+        spotlightIds: ['arena-card-gale_shift', 'arena-dock-row-2', 'arena-dock-ls-row-2', 'arena-dock-cards'],
+        icon: 'cards',
+        accentHex: '#66e6a3',
+        hotkeyHint: 'Q Gale Shift'
+      }
+    ]
+  },
+  {
+    id: 'arena_whispering_barrow',
+    screen: 'battle',
+    title: 'Prism Shards & Prism Twist',
+    body: 'Prism Shards bend any beam 90°. Use 0-AP Prism Twist to rotate a Prism and redirect a Bone Archer’s shot into its own allies or a Pulse Shard!',
+    touchBody: 'Prism Shards bend any beam 90°. Tap 0-AP Prism Twist to rotate a Prism and redirect a Bone Archer’s shot into its own allies or a Pulse Shard!',
     category: 'tactics',
     icon: 'sparkle',
     accentHex: '#7ce8ff',
-    spotlightKind: 'board'
+    hotkeyHint: 'W Prism Twist',
+    spotlightKind: 'board',
+    steps: [
+      {
+        title: 'Beam-Bending Prism Shards',
+        body: 'Prism Shards bend any beam—ally or enemy—90° along their glowing arrow. Aim a Bone Archer’s red beam into a Pulse Shard or another foe!',
+        touchBody: 'Prism Shards bend any beam—ally or enemy—90° along their glowing arrow. Aim a Bone Archer’s red beam into a Pulse Shard or another foe!',
+        actionPrompt: 'Watch how the red laser preview snaps when aimed at a Prism.',
+        touchActionPrompt: 'Watch how the red laser preview snaps when aimed at a Prism.',
+        spotlightKind: 'board',
+        icon: 'sparkle',
+        accentHex: '#7ce8ff'
+      },
+      {
+        title: 'Free Card: Prism Twist',
+        body: 'Prism Twist costs 0 AP and rotates any Prism Shard 90°. Twist a Prism during your plan to turn an enemy’s Beat ① beam against them!',
+        touchBody: 'Prism Twist costs 0 AP and rotates any Prism Shard 90°. Twist a Prism during your plan to turn an enemy’s Beat ① beam against them!',
+        actionPrompt: 'Click Prism Twist (W) and click the Prism to redirect the beam.',
+        touchActionPrompt: 'Tap Prism Twist and tap the Prism to redirect the beam.',
+        spotlightIds: ['arena-card-prism_twist', 'arena-dock-row-2', 'arena-dock-ls-row-2', 'arena-dock-cards'],
+        icon: 'cards',
+        accentHex: '#66e6a3',
+        hotkeyHint: 'W Prism Twist'
+      }
+    ]
   },
   {
     id: 'arena_frostspire_pass',
     screen: 'battle',
-    title: 'Strike, Gravity Well & Beacon Swap',
-    body: 'All Skill 2 abilities and four Tactic Cards are now open. Pull foes together with Gravity Well, swap with a Shard via Beacon Swap, and Deploy your own Prisms and Pulses.',
-    touchBody: 'All second hero skills and four Tactic Cards are now open. Pull foes together with Gravity Well, swap with a Shard via Beacon Swap, and deploy your own Prisms and Pulses.',
-    category: 'tactics',
+    title: 'Skill 2 Unlocked',
+    body: 'Every hero’s second skill is now open! Pull foes together with Gravity Well, swap with a Shard via Beacon Swap, or finish tough foes with Strike.',
+    touchBody: 'Every hero’s second skill is now open! Pull foes together with Gravity Well, swap with a Shard via Beacon Swap, or finish tough foes with Strike.',
+    category: 'combat',
     icon: 'sword',
     accentHex: '#9fd3ff',
-    spotlightKind: 'board'
+    hotkeyHint: '2 Skill 2',
+    spotlightIds: ['arena-skill-1', 'arena-bottom-dock'],
+    steps: [
+      {
+        title: 'Second Hero Skills',
+        body: 'Each hero now has a second skill on slot 2: Aldric’s heavy Strike, Vesper’s Gravity Well (pulls 4 neighbors in), and Lyra’s Beacon Swap!',
+        touchBody: 'Each hero now has a second skill on slot 2: Aldric’s heavy Strike, Vesper’s Gravity Well (pulls 4 neighbors in), and Lyra’s Beacon Swap!',
+        actionPrompt: 'Press 2 (or click Skill 2) on each hero to see their new tool.',
+        touchActionPrompt: 'Tap Skill 2 on each hero to see their new tactical tool.',
+        spotlightIds: ['arena-skill-1', 'arena-bottom-dock'],
+        icon: 'sword',
+        accentHex: '#9fd3ff',
+        hotkeyHint: '2 Skill 2'
+      }
+    ]
+  },
+  {
+    id: 'arena_frozen_lake',
+    screen: 'battle',
+    title: 'Deploy Your Own Shards',
+    body: 'Deploy Prism and Deploy Pulse let you place fresh Shards anywhere in range. Build your own beam-bending traps across the frozen tarn!',
+    touchBody: 'Deploy Prism and Deploy Pulse let you place fresh Shards anywhere in range. Build your own beam-bending traps across the frozen tarn!',
+    category: 'tactics',
+    icon: 'cards',
+    accentHex: '#c084fc',
+    spotlightIds: ['arena-card-deploy_prism', 'arena-card-deploy_pulse', 'arena-dock-row-2', 'arena-dock-ls-row-2', 'arena-dock-cards'],
+    steps: [
+      {
+        title: 'Build Your Own Traps',
+        body: 'Deploy Prism and Deploy Pulse (1 AP each) place brand-new Shards on open tiles—combine them with Prism Twist to craft lethal chains!',
+        touchBody: 'Deploy Prism and Deploy Pulse (1 AP each) place brand-new Shards on open tiles—combine them with Prism Twist to craft lethal chains!',
+        actionPrompt: 'Drop a Prism in an Archer’s lane to bend its beam into a Pulse.',
+        touchActionPrompt: 'Drop a Prism in an Archer’s lane to bend its beam into a Pulse.',
+        spotlightIds: ['arena-card-deploy_prism', 'arena-card-deploy_pulse', 'arena-dock-row-2', 'arena-dock-ls-row-2', 'arena-dock-cards'],
+        icon: 'cards',
+        accentHex: '#c084fc'
+      }
+    ]
   },
   {
     id: 'arena_obsidian_gate',
     screen: 'battle',
     title: 'Caldera Catharsis',
-    body: 'Chain downhill cliff drops for bonus momentum, then set off Pulse Shards for a multi-tier domino wipe. Every hero skill and Tactic Card is in play — enjoy the fireworks.',
-    touchBody: 'Chain downhill cliff drops for bonus momentum, then set off Pulse Shards for a multi-tier domino wipe. Every hero skill and Tactic Card is in play — enjoy the fireworks.',
+    body: 'Chain downhill cliff drops for bonus impact damage, then detonate Pulse Shards for a multi-tier domino wipe across the lava terraces.',
+    touchBody: 'Chain downhill cliff drops for bonus impact damage, then detonate Pulse Shards for a multi-tier domino wipe across the lava terraces.',
     category: 'tactics',
     icon: 'bolt',
     accentHex: '#ff9d3b',
@@ -841,8 +1049,8 @@ export const DISCOVERY_TIPS: readonly DiscoveryTipSpec[] = [
     id: 'arena_eclipse_throne',
     screen: 'battle',
     title: 'The Prism Gambit',
-    body: 'Greed kills here. Open with a quiet 0-damage setup turn using Prism Twist and Deployed Shards, then spring a Gravity-Well beam-refraction chain that leaves all heroes standing.',
-    touchBody: 'Greed kills here. Open with a quiet 0-damage setup turn using Prism Twist and Deployed Shards, then spring a Gravity-Well beam-refraction chain that leaves all heroes standing.',
+    body: 'Greed kills here. Try a quiet 0-damage setup turn with Prism Twist and Deployed Shards, then spring a beam-refraction chain next turn!',
+    touchBody: 'Greed kills here. Try a quiet 0-damage setup turn with Prism Twist and Deployed Shards, then spring a beam-refraction chain next turn!',
     category: 'tactics',
     icon: 'star',
     accentHex: '#ffd24d',
@@ -932,8 +1140,11 @@ export const DISCOVERY_TIP_BY_ID: Readonly<Record<DiscoveryTipId, DiscoveryTipSp
   arena_border_watch: requireDiscoveryTip('arena_border_watch'),
   arena_miller_ford: requireDiscoveryTip('arena_miller_ford'),
   arena_sunken_bridge: requireDiscoveryTip('arena_sunken_bridge'),
+  arena_briar_hollow: requireDiscoveryTip('arena_briar_hollow'),
   arena_lantern_crypt: requireDiscoveryTip('arena_lantern_crypt'),
+  arena_whispering_barrow: requireDiscoveryTip('arena_whispering_barrow'),
   arena_frostspire_pass: requireDiscoveryTip('arena_frostspire_pass'),
+  arena_frozen_lake: requireDiscoveryTip('arena_frozen_lake'),
   arena_obsidian_gate: requireDiscoveryTip('arena_obsidian_gate'),
   arena_eclipse_throne: requireDiscoveryTip('arena_eclipse_throne'),
   map_overview: requireDiscoveryTip('map_overview'),

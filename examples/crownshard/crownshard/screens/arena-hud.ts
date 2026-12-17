@@ -49,6 +49,8 @@ import {
 } from '../app/arena-controller.ts'
 import type { ArenaControllerHost, ArenaControllerState } from '../app/arena-controller.ts'
 import type { CrownshardSession } from '../app/session.ts'
+import { getActiveScreenDiscoveryTip } from '../discovery-tips.ts'
+import { buildArenaTutorialChoiceModal, buildGuidedTutorialOverlay } from './overlays.ts'
 import { TERRAIN_LABEL } from '../app/session-state.ts'
 import {
   COLOR,
@@ -633,8 +635,12 @@ function drawArenaToast(
   })
 }
 
-function formatArenaPreviewSummary(arena: ArenaState, preview: ArenaActionPreview): string {
-  return preview.summary.replace(/\((\d+),(\d+)\)/g, (_match, rawCol: string, rawRow: string) => {
+function formatArenaPreviewSummary(
+  arena: ArenaState,
+  preview: ArenaActionPreview,
+  isTouch = false
+): string {
+  const formatted = preview.summary.replace(/\((\d+),(\d+)\)/g, (_match, rawCol: string, rawRow: string) => {
     const col = Number(rawCol)
     const row = Number(rawRow)
     const unit = getArenaUnitAt(arena, col, row)
@@ -648,6 +654,11 @@ function formatArenaPreviewSummary(arena: ArenaState, preview: ArenaActionPrevie
     }
     return `(${col},${row})`
   })
+  if (formatted.startsWith('Queued ')) {
+    const body = formatted.slice('Queued '.length)
+    return isTouch ? `Preview: ${body}` : `Preview: ${body} — Click to queue`
+  }
+  return formatted
 }
 
 function buildPresetTabs(
@@ -957,9 +968,9 @@ const TIMELINE_BEAT_GLYPH: Readonly<Record<1 | 2 | 3, string>> = {
 function formatTimelineChipLabel(entry: ArenaTimelineEntry, portraitPhone: boolean): string {
   const lastWord = entry.name.split(' ').pop() ?? entry.name
   const short = portraitPhone
-    ? lastWord.slice(0, 3)
-    : lastWord.length > 7
-      ? lastWord.slice(0, 7)
+    ? lastWord.slice(0, 4)
+    : lastWord.length > 10
+      ? lastWord.slice(0, 10)
       : lastWord
   return `${TIMELINE_BEAT_GLYPH[entry.beat]} ${short}`
 }
@@ -975,6 +986,7 @@ function buildTimelineStrip(
   const sourceState = preview && preview.valid ? preview.afterState : ctrl.arena
   const entries = getResolvedTurnOrder(sourceState)
   if (entries.length === 0) return null
+  const committedIds = new Set(getResolvedTurnOrder(ctrl.arena).map((e) => e.unitId))
 
   const stripH = vp.isLandscapePhone ? 24 : vp.isPortraitPhone ? 26 : 28
   const maxStripW = Math.min(safeW, vp.isPortraitPhone ? safeW : 620)
@@ -1044,17 +1056,20 @@ function buildTimelineStrip(
           const entry = entries[i]
           const cw = chipWidths[i]
           const isAlly = entry.team === 'ally'
+          const isPreviewOnly = isAlly && !committedIds.has(entry.unitId)
           rr(ctx, cursorX, chipY, cw, chipH, chipR)
-          ctx.fillStyle = isAlly ? '#0e3652' : '#471522'
+          ctx.fillStyle = isPreviewOnly ? '#0e365288' : isAlly ? '#0e3652' : '#471522'
           ctx.fill()
           ctx.lineWidth = 1.2
-          ctx.strokeStyle = isAlly ? '#5ceeff' : '#ff5266'
+          ctx.strokeStyle = isPreviewOnly ? '#5ceeffaa' : isAlly ? '#5ceeff' : '#ff5266'
+          if (isPreviewOnly) ctx.setLineDash([3, 2])
           ctx.stroke()
+          if (isPreviewOnly) ctx.setLineDash([])
 
           drawText(ctx, labels[i], cursorX + cw / 2, chipY + chipH / 2 + 0.5, {
             size: fontSize,
             weight: 900,
-            color: isAlly ? '#d9f8ff' : '#ffd9de',
+            color: isPreviewOnly ? '#b8efffcc' : isAlly ? '#d9f8ff' : '#ffd9de',
             align: 'center',
             maxW: Math.max(12, cw - 4),
             display: true
@@ -1074,7 +1089,8 @@ function buildContextBanner(
   host: ArenaControllerHost,
   vp: ViewportProfile,
   safeW: number,
-  topOffset: number
+  topOffset: number,
+  tutorialOpen = false
 ): LayoutNode | null {
   const pillH = vp.isTouchPrimary || vp.isPhone ? 44 : 36
   const maxBannerW = Math.min(safeW, vp.isPortraitPhone ? safeW : 620)
@@ -1112,7 +1128,7 @@ function buildContextBanner(
 
   if (preview && preview.valid) {
     const accent = getPreviewAccent(preview)
-    const previewSummary = formatArenaPreviewSummary(ctrl.arena, preview)
+    const previewSummary = formatArenaPreviewSummary(ctrl.arena, preview, vp.isTouchPrimary)
     const showConfirm = vp.isTouchPrimary && ctrl.lockedPreview !== null
 
     if (showConfirm) {
@@ -1257,6 +1273,8 @@ function buildContextBanner(
       }
     })
   }
+
+  if (tutorialOpen) return null
 
   const coach = resolveGuidedCoachHint(ctrl, vp)
   if (coach && !vp.isLandscapePhone) {
@@ -2079,7 +2097,7 @@ function buildArenaInspectorCard(
   const cardW = Math.min(safeW - 12, vp.isPortraitPhone ? safeW - 8 : 440)
   const cardH = vp.isLandscapePhone ? 74 : 84
 
-  return boxNode({
+  return overlay({
     id: 'arena-inspector-card',
     style: {
       anchor: 'bottom',
@@ -2456,13 +2474,32 @@ export function buildArenaTree(
   const safeW = Math.max(240, w - vp.safeArea.left - vp.safeArea.right)
   const safeH = Math.max(240, h - vp.safeArea.top - vp.safeArea.bottom)
 
+  const tutorialNodes: LayoutNode[] = []
+  if (
+    session &&
+    !ctrl.paused &&
+    ctrl.enemyPlayback === null &&
+    ctrl.outcomeDelayTimer <= 0 &&
+    ctrl.arena.phase === 'player'
+  ) {
+    if (session.arenaTutorialChoiceOpen) {
+      tutorialNodes.push(buildArenaTutorialChoiceModal(session, vp, w, h))
+    } else {
+      const arenaTip = getActiveScreenDiscoveryTip(session.state.campaign, 'battle')
+      if (arenaTip) {
+        tutorialNodes.push(buildGuidedTutorialOverlay(session, 'battle', arenaTip, vp, w, h))
+      }
+    }
+  }
+  const tutorialOpen = tutorialNodes.length > 0
+
   const topBar = buildTopBar(ctrl, host, vp, safeW)
   const topOffset = topBar.height + (vp.isLandscapePhone ? 4 : 6)
   const timelineStrip = buildTimelineStrip(ctrl, vp, safeW, topOffset)
   const bannerTopOffset = timelineStrip
     ? topOffset + timelineStrip.height + (vp.isLandscapePhone ? 3 : 4)
     : topOffset
-  const banner = buildContextBanner(ctrl, host, vp, safeW, bannerTopOffset)
+  const banner = buildContextBanner(ctrl, host, vp, safeW, bannerTopOffset, tutorialOpen)
   const bottomDock = buildBottomDock(ctrl, host, vp, safeW, session?.portraits)
   const dockH = computeArenaDockHeight(ctrl, vp)
   const inspectorCard = buildArenaInspectorCard(ctrl, host, vp, safeW, dockH + 6)
@@ -2490,7 +2527,7 @@ export function buildArenaTree(
       ? []
       : buildOutcomeModal(ctrl, host, vp, safeW, safeH)
   const pauseNodes = buildArenaPauseModal(ctrl, host, vp, safeW)
-  const rootNodes: LayoutNode[] = [safeLayer, ...outcomeNodes, ...pauseNodes]
+  const rootNodes: LayoutNode[] = [safeLayer, ...tutorialNodes, ...outcomeNodes, ...pauseNodes]
 
   return overlay({ id: 'arena-root', style: { anchor: 'fill' } }, rootNodes)
 }

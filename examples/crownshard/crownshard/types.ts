@@ -600,12 +600,15 @@ export type DiscoveryTipId =
   | 'stage_mechanic'
   | 'bond_assist'
   | 'bond_tactic'
-  // Shard Campaign Arena tips (7)
+  // Shard Campaign Arena tips (10 — one per stage as mechanics appear)
   | 'arena_border_watch'
   | 'arena_miller_ford'
   | 'arena_sunken_bridge'
+  | 'arena_briar_hollow'
   | 'arena_lantern_crypt'
+  | 'arena_whispering_barrow'
   | 'arena_frostspire_pass'
+  | 'arena_frozen_lake'
   | 'arena_obsidian_gate'
   | 'arena_eclipse_throne'
   // World Map tips (8)

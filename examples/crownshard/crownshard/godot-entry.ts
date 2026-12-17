@@ -850,6 +850,7 @@ export function init_game(rt: GodotRuntimeBridge, gameData: GodotGameData): void
     tutorialStepIndex: 0,
     tutorialPulseTick: 0,
     tutorialLayoutRetryKey: '',
+    arenaTutorialChoiceOpen: false,
     resultAnimTime: 0,
     worldMapTime: 0,
     worldMap3DCam: wmCam,

@@ -4,7 +4,7 @@ import { isTestingActive } from 'ridgetop/testing'
 import { CHAPTERS, CHAPTER_BY_ID, EQUIPMENT_BY_ID, HERO_SPECS, RARITY_ORDER } from '../data.ts'
 import { CROWNLESS_DEEP_MAX_FLOOR, abandonBattle, areDiscoveryTipsEnabled, autoEquipBestFit, cancelAutoBattle, checkDiscoveryTipForBattle, clearSave, createInitialState, dismissDiscoveryTip, draftEndlessBlessing, formatEndlessBiomeLabel, getActiveDiscoveryTip, getHeroByUid, getNextRecommendedStage, getSelectedCrownlessDeepFloor, getStageMasteryRecord, getTutorialSteps, getWorldMapEventById, getWorldMapStageVisibility, isCrownlessDeepStage, isEndlessUnlocked, isStageUnlocked, resetDiscoveryTips, restoreBattleState, selectEndlessWaveStage, setActionCameraEnabled, setDiscoveryTipsEnabled, setSelectedCrownlessDeepFloor, skipAllDiscoveryTips, startChapterBattle, startEndlessRun, startWorldEventBattle, syncTurnBoundaryTracker, isActionCameraEnabled } from '../simulation.ts'
 import type { CodexTab, DiscoveryTipSpec } from '../simulation.ts'
-import { dismissScreenDiscoveryTip, getActiveScreenDiscoveryTip } from '../discovery-tips.ts'
+import { dismissScreenDiscoveryTip, getActiveScreenDiscoveryTip, hasSeenDiscoveryTip, triggerArenaCampaignTip } from '../discovery-tips.ts'
 import type { DiscoveryTipScreen } from '../discovery-tips.ts'
 import type { BattleSaveSnapshot, EndlessBlessingId, OwnedEquipCard } from '../types.ts'
 import { getUnlockedCampTabs, isCampTabUnlocked, shouldLaunchDirectlyIntoBattle1 } from '../progression-unlocks.ts'
@@ -363,6 +363,7 @@ export function decideWebLaunch(_input: WebLaunchInput): WebLaunchRoute {
     } else {
       resetArenaControllerState(s.arenaCtrl, presetIndex, 'preset')
     }
+    s.arenaTutorialChoiceOpen = false
     if (s.state.campaign.activeScreenTipId?.startsWith('arena_')) {
       s.state.campaign.activeScreenTipId = null
     }
@@ -392,8 +393,19 @@ export function decideWebLaunch(_input: WebLaunchInput): WebLaunchRoute {
     } else {
       resetArenaControllerStateFromArena(s.arenaCtrl, arena, resolvedSource)
     }
+    s.arenaTutorialChoiceOpen = false
+    s.tutorialTipId = null
+    s.tutorialStepIndex = 0
+    s.tutorialLayoutRetryKey = ''
     if (s.state.campaign.activeScreenTipId?.startsWith('arena_')) {
       s.state.campaign.activeScreenTipId = null
+    }
+    if (resolvedSource === 'campaign' && arena.stageId && areDiscoveryTipsEnabled(s.state.campaign)) {
+      if (arena.stageId === 'border_watch' && !hasSeenDiscoveryTip(s.state.campaign, 'arena_border_watch')) {
+        s.arenaTutorialChoiceOpen = true
+      } else {
+        triggerArenaCampaignTip(s.state.campaign, arena.stageId)
+      }
     }
     s.scene.resetCamera()
     s.scene.setCameraYaw(0, true)
@@ -463,6 +475,10 @@ export function decideWebLaunch(_input: WebLaunchInput): WebLaunchRoute {
     const fresh = createInitialArenaProgress()
     s.arenaCampaign = createArenaCampaignControllerState(fresh)
     saveArenaProgress(s.page.storage, fresh)
+    if (areDiscoveryTipsEnabled(s.state.campaign) && Array.isArray(s.state.campaign.seenTips)) {
+      s.state.campaign.seenTips = s.state.campaign.seenTips.filter(id => !id.startsWith('arena_'))
+      saveNow(s)
+    }
     s.uiDirty = true
     s.hudRev++
     openArenaCampaignStage(s, 'border_watch', instant)
@@ -994,7 +1010,17 @@ export function decideWebLaunch(_input: WebLaunchInput): WebLaunchRoute {
   export function getVisibleTutorialScreen(s: CrownshardSession): DiscoveryTipScreen | null {
     if (!areDiscoveryTipsEnabled(s.state.campaign)) return null
     if (s.screen === 'arena') {
-      return null
+      if (
+        !s.arenaCtrl ||
+        s.arenaTutorialChoiceOpen ||
+        s.arenaCtrl.paused ||
+        s.arenaCtrl.enemyPlayback !== null ||
+        s.arenaCtrl.outcomeDelayTimer > 0 ||
+        s.arenaCtrl.arena.phase !== 'player'
+      ) {
+        return null
+      }
+      return getActiveScreenDiscoveryTip(s.state.campaign, 'battle') ? 'battle' : null
     }
     if (s.screen === 'battle') {
       if (s.focusMode || s.combatLogOpen) return null
@@ -1088,8 +1114,28 @@ export function decideWebLaunch(_input: WebLaunchInput): WebLaunchRoute {
     return true
   }
 
+  export function chooseArenaTutorialPlay(s: CrownshardSession) {
+    s.audio.unlock()
+    s.arenaTutorialChoiceOpen = false
+    s.tutorialTipId = null
+    s.tutorialStepIndex = 0
+    s.tutorialLayoutRetryKey = ''
+    const stageId = s.arenaCtrl?.arena.stageId ?? 'border_watch'
+    triggerArenaCampaignTip(s.state.campaign, stageId)
+    s.state.sounds.push({ kind: 'card', pitch: 1.08 })
+    s.uiDirty = true
+    s.hudRev++
+  }
+
+  export function chooseArenaTutorialSkip(s: CrownshardSession) {
+    s.audio.unlock()
+    s.arenaTutorialChoiceOpen = false
+    skipAllTipsNow(s)
+  }
+
   export function skipAllTipsNow(s: CrownshardSession) {
     skipAllDiscoveryTips(s.state)
+    s.arenaTutorialChoiceOpen = false
     s.tutorialTipId = null
     s.tutorialStepIndex = 0
     s.state.sounds.push({ kind: 'card', pitch: 0.9 })
@@ -1127,11 +1173,18 @@ export function decideWebLaunch(_input: WebLaunchInput): WebLaunchRoute {
   export function resetDiscoveryTipsNow(s: CrownshardSession) {
     s.audio.unlock()
     resetDiscoveryTips(s.state)
+    s.arenaTutorialChoiceOpen = false
     s.tutorialTipId = null
     s.tutorialStepIndex = 0
     s.tutorialLayoutRetryKey = ''
     if (s.state.battle) {
       checkDiscoveryTipForBattle(s.state)
+    } else if (s.screen === 'arena' && s.arenaCtrl?.source === 'campaign' && s.arenaCtrl.arena.stageId) {
+      if (s.arenaCtrl.arena.stageId === 'border_watch') {
+        s.arenaTutorialChoiceOpen = true
+      } else {
+        triggerArenaCampaignTip(s.state.campaign, s.arenaCtrl.arena.stageId)
+      }
     }
     s.state.sounds.push({ kind: 'card', pitch: 1.18 })
     saveNow(s)

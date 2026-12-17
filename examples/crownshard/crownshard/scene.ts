@@ -281,11 +281,27 @@ export function createCrownshardScene(renderer: LowPolyRenderer) {
       width: number,
       height: number
     ) => { col: number; row: number } | null
+    getArenaUnitVisualPos?: (unitId: string) => readonly [number, number, number] | null
+    isArenaUnitMoving?: (arena: ArenaState) => boolean
   } = {
     triggerArenaEvents(arena: ArenaState, events: readonly ArenaSimEvent[]): void {
       consumeArenaEvents(ctx, arena, events)
     },
-    pickArenaCellAt
+    pickArenaCellAt,
+    getArenaUnitVisualPos(unitId: string): readonly [number, number, number] | null {
+      const fx = ctx.unitFx.get(`arena_${unitId}`)
+      if (!fx) return null
+      return [fx.pos[0], fx.pos[1], fx.pos[2]]
+    },
+    isArenaUnitMoving(arena: ArenaState): boolean {
+      for (const unit of arena.units) {
+        if (!unit.alive) continue
+        const fx = ctx.unitFx.get(`arena_${unit.id}`)
+        if (!fx) continue
+        if (Math.hypot(unit.x - fx.pos[0], unit.z - fx.pos[2]) > 0.03) return true
+      }
+      return false
+    }
   }
 
   return {

@@ -1,11 +1,21 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { resolveLayout } from 'ridgetop/ui'
+import type { LayoutNode } from 'ridgetop/ui'
 import { CHAPTER_BY_ID } from '../examples/crownshard/crownshard/data.ts'
+import { ARENA_CAMPAIGN_STAGES, createArenaStateForCampaignStage } from '../examples/crownshard/crownshard/arena-campaign.ts'
+import { createArenaControllerStateFromArena } from '../examples/crownshard/crownshard/app/arena-controller.ts'
+import type { ArenaControllerHost } from '../examples/crownshard/crownshard/app/arena-controller.ts'
+import { buildArenaTree } from '../examples/crownshard/crownshard/screens/arena-hud.ts'
+import { computeViewportProfile } from '../examples/crownshard/crownshard/viewport-profile.ts'
+import { chooseArenaTutorialPlay, chooseArenaTutorialSkip, getVisibleTutorialScreen } from '../examples/crownshard/crownshard/app/session.ts'
+import type { CrownshardSession } from '../examples/crownshard/crownshard/app/session.ts'
 import {
   DISCOVERY_TIPS,
   DISCOVERY_TIP_BY_ID,
   DISCOVERY_TIP_IDS,
   areDiscoveryTipsEnabled,
+  checkDiscoveryTipForArenaCampaign,
   checkDiscoveryTipForBattle,
   checkDiscoveryTipForCamp,
   checkDiscoveryTipForCodex,
@@ -16,6 +26,7 @@ import {
   enqueueDiscoveryTip,
   getActiveDiscoveryTip,
   getActiveScreenDiscoveryTip,
+  getArenaCampaignTipId,
   getDiscoveryTipBody,
   getDiscoveryTipHotkey,
   getDiscoveryTipSpec,
@@ -146,7 +157,7 @@ function fakeCanvas2dContext() {
   return { ctx, texts, get ops() { return ops } }
 }
 
-test('catalog covers all 44 cross-screen mechanics/terrains and simulation re-exports helpers', () => {
+test('catalog covers all 47 cross-screen mechanics/terrains and simulation re-exports helpers', () => {
   const expected: DiscoveryTipId[] = [
     // Original 11 battle tips
     'deploy',
@@ -189,12 +200,15 @@ test('catalog covers all 44 cross-screen mechanics/terrains and simulation re-ex
     'camp_tactic_deck',
     'camp_packs_pity',
     'camp_bonds',
-    // 7 Shard Campaign Arena tips
+    // 10 Shard Campaign Arena tips (one per stage)
     'arena_border_watch',
     'arena_miller_ford',
     'arena_sunken_bridge',
+    'arena_briar_hollow',
     'arena_lantern_crypt',
+    'arena_whispering_barrow',
     'arena_frostspire_pass',
+    'arena_frozen_lake',
     'arena_obsidian_gate',
     'arena_eclipse_throne',
     // 1 Codex tip
@@ -950,4 +964,134 @@ test('drawTutorialSpotlightBackdrop and multi-step drawDiscoveryTipCard render c
     texts.some(t => t.includes('Tap Rotate on any selected hero.')),
     'Expected action prompt text in rendered texts'
   )
+})
+
+function collectNodeIds(node: LayoutNode, out: Set<string> = new Set()): Set<string> {
+  if (node.id) out.add(node.id)
+  for (const child of node.children ?? []) collectNodeIds(child, out)
+  return out
+}
+
+test('Shard Campaign progressive tutorials cover all 10 stages with touch-clean step-by-step spotlights', () => {
+  for (const stage of ARENA_CAMPAIGN_STAGES) {
+    const tipId = getArenaCampaignTipId(stage.stageId)
+    assert.ok(tipId, `Expected Shard Campaign tip for stage ${stage.stageId}`)
+    const spec = DISCOVERY_TIP_BY_ID[tipId]
+    assert.ok(spec, `Missing spec for ${tipId}`)
+    const steps = getTutorialSteps(spec)
+    assert.ok(steps.length >= 1, `Expected >= 1 step for ${tipId}`)
+    for (let i = 0; i < steps.length; i++) {
+      const step = steps[i]
+      assert.ok(
+        (step.spotlightIds && step.spotlightIds.length > 0) || Boolean(step.spotlightKind),
+        `Step ${i} of ${tipId} must specify spotlightIds or spotlightKind`
+      )
+      const touchBody = getGuidedStepBody(step, true)
+      assert.equal(/click/i.test(touchBody), false, `Step ${i} of ${tipId} touchBody must not mention Click`)
+      assert.equal(/\bpress\s/i.test(touchBody), false, `Step ${i} of ${tipId} touchBody must not mention Press`)
+      assert.equal(/\(space\)/i.test(touchBody), false, `Step ${i} of ${tipId} touchBody must not mention (Space)`)
+      const touchPrompt = getGuidedStepActionPrompt(step, true)
+      if (touchPrompt) {
+        assert.equal(/click/i.test(touchPrompt), false, `Step ${i} of ${tipId} touchActionPrompt must not mention Click`)
+        assert.equal(/\bpress\s/i.test(touchPrompt), false, `Step ${i} of ${tipId} touchActionPrompt must not mention Press`)
+      }
+    }
+  }
+
+  // Stage 1 progressively introduces the board, skills/move, beat timeline, and GO!/Undo in 4 steps
+  const stage1Steps = getTutorialSteps(DISCOVERY_TIP_BY_ID.arena_border_watch)
+  assert.equal(stage1Steps.length, 4)
+  assert.equal(stage1Steps[0].spotlightKind, 'board')
+  assert.ok(stage1Steps[1].spotlightIds?.includes('arena-skill-0'))
+  assert.ok(stage1Steps[2].spotlightIds?.includes('arena-timeline-strip'))
+  assert.ok(stage1Steps[3].spotlightIds?.includes('arena-end-turn'))
+
+  // Each stage triggers its own tip once and never repeats after dismissal
+  const state = createInitialState(777)
+  const tip4 = checkDiscoveryTipForArenaCampaign(state.campaign, 'briar_hollow')
+  assert.equal(tip4?.id, 'arena_briar_hollow')
+  dismissScreenDiscoveryTip(state.campaign, 'battle')
+  assert.equal(checkDiscoveryTipForArenaCampaign(state.campaign, 'briar_hollow'), null)
+  const tip5 = checkDiscoveryTipForArenaCampaign(state.campaign, 'lantern_crypt')
+  assert.equal(tip5?.id, 'arena_lantern_crypt')
+})
+
+test('Shard Campaign onboarding choice modal offers Play Tutorial vs Skip Tutorial and wires spotlight flow', () => {
+  const state = createInitialState(1337)
+  const arena = createArenaStateForCampaignStage('border_watch')
+  const ctrl = createArenaControllerStateFromArena(arena, 'campaign')
+  const vp = computeViewportProfile(1280, 720, { modality: 'keyboard_mouse' })
+  const host: ArenaControllerHost = {
+    isTouchPrimary: false,
+    onChanged() {},
+    onExitToTitle() {}
+  }
+
+  const session = Object.create(null) as CrownshardSession
+  Object.assign(session, {
+    screen: 'arena',
+    state,
+    arenaCtrl: ctrl,
+    arenaTutorialChoiceOpen: true,
+    tutorialTipId: null,
+    tutorialStepIndex: 0,
+    tutorialLayoutRetryKey: '',
+    uiDirty: false,
+    hudRev: 0,
+    audio: { unlock() {} },
+    page: { storage: memoryStorage() },
+    ui: { rects: new Map() },
+    scene: { project: () => null },
+    modalityTracker: { getModality: () => 'keyboard_mouse' },
+    liveSafeArea: { top: 0, right: 0, bottom: 0, left: 0 }
+  })
+
+  // While the choice modal is open, buildArenaTree renders the choice modal, hides the coach pill, and NOT the spotlight yet
+  const choiceTree = buildArenaTree(ctrl, host, vp, 1280, 720, session)
+  const choiceIds = collectNodeIds(choiceTree)
+  assert.equal(choiceIds.has('arena-tutorial-choice-modal'), true)
+  assert.equal(choiceIds.has('cs-tut-choice-play'), true)
+  assert.equal(choiceIds.has('cs-tut-choice-skip'), true)
+  assert.equal(choiceIds.has('guided-tutorial-overlay'), false)
+  assert.equal(choiceIds.has('arena-coach-pill'), false)
+  assert.equal(getVisibleTutorialScreen(session), null)
+  const choiceLayout = resolveLayout(choiceTree, { width: 1280, height: 720 })
+  assert.ok(choiceLayout.get('cs-tut-choice-play'))
+  assert.ok(choiceLayout.get('cs-tut-choice-skip'))
+
+  // Choosing Play Tutorial closes the choice modal and opens the Stage 1 step-by-step spotlight overlay
+  chooseArenaTutorialPlay(session)
+  assert.equal(session.arenaTutorialChoiceOpen, false)
+  assert.equal(getVisibleTutorialScreen(session), 'battle')
+  assert.equal(getActiveScreenDiscoveryTip(session.state.campaign, 'battle')?.id, 'arena_border_watch')
+  const spotlightTree = buildArenaTree(ctrl, host, vp, 1280, 720, session)
+  const spotlightIds = collectNodeIds(spotlightTree)
+  assert.equal(spotlightIds.has('arena-tutorial-choice-modal'), false)
+  assert.equal(spotlightIds.has('guided-tutorial-overlay'), true)
+  assert.equal(spotlightIds.has('arena-coach-pill'), false)
+  assert.equal(spotlightIds.has('cs-tip-dismiss'), true)
+  assert.equal(spotlightIds.has('cs-tip-skip-all'), true)
+
+  // Choosing Skip Tutorial disables all tutorials cleanly and removes both modals
+  session.arenaTutorialChoiceOpen = true
+  chooseArenaTutorialSkip(session)
+  assert.equal(session.arenaTutorialChoiceOpen, false)
+  assert.equal(areDiscoveryTipsEnabled(session.state.campaign), false)
+  assert.equal(getVisibleTutorialScreen(session), null)
+  const skippedTree = buildArenaTree(ctrl, host, vp, 1280, 720, session)
+  const skippedIds = collectNodeIds(skippedTree)
+  assert.equal(skippedIds.has('arena-tutorial-choice-modal'), false)
+  assert.equal(skippedIds.has('guided-tutorial-overlay'), false)
+  assert.equal(skippedIds.has('arena-coach-pill'), true)
+
+  // Regression: inspector card close button stays 36x36 in top-right (never stretched across the card)
+  ctrl.inspectedCell = { col: 4, row: 2 }
+  const inspectTree = buildArenaTree(ctrl, host, vp, 1280, 720, session)
+  const inspectLayout = resolveLayout(inspectTree, { width: 1280, height: 720 })
+  const cardRect = inspectLayout.get('arena-inspector-card')
+  const closeRect = inspectLayout.get('arena-inspector-close')
+  assert.ok(cardRect && closeRect, 'Expected inspector card and close button rects')
+  assert.equal(closeRect.width, 36)
+  assert.equal(closeRect.height, 36)
+  assert.ok(cardRect.width >= 300, `Expected full-width inspector card, got ${cardRect.width}`)
 })

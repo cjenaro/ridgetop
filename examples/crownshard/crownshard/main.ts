@@ -244,6 +244,7 @@ async function start() {
     tutorialStepIndex: 0,
     tutorialPulseTick: 0,
     tutorialLayoutRetryKey: '',
+    arenaTutorialChoiceOpen: false,
     resultAnimTime: 0,
     worldMapTime: 0,
     worldMap3DCam: createWorldMap3DCamera(),
@@ -542,6 +543,7 @@ async function start() {
           s.arenaCtrl.floatingCallouts.length > 0 ||
           s.arenaCtrl.enemyPlayback !== null ||
           s.arenaCtrl.outcomeDelayTimer > 0 ||
+          Boolean(s.scene.isArenaUnitMoving?.(s.arenaCtrl.arena)) ||
           (
             s.arenaCtrl.arena.phase === 'player' &&
             s.arenaCtrl.arena.turn === 1 &&
