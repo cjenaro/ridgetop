@@ -1,4 +1,4 @@
-import type { BatchMeta, BlendMode, Color, InstanceBatch, InstanceTag, Matrix, Mesh, Quaternion, Vec3 } from './types.ts'
+import type { BatchMeta, BlendMode, Color, InstanceBatch, InstanceTag, Matrix, Mesh, Quaternion, Texture, Vec3 } from './types.ts'
 import { captureSourceSite, getMeshMeta, isTestingActive } from './testing-runtime.ts'
 
 export const INSTANCE_SIZE = 16
@@ -8,13 +8,15 @@ const uniformScale: Vec3 = [1, 1, 1]
 
 export function instances(
   mesh: Mesh,
-  options: number | { capacity?: number; blend?: BlendMode; meta?: BatchMeta } = 16
+  options: number | BlendMode | { capacity?: number; blend?: BlendMode; meta?: BatchMeta; texture?: Texture } = 16,
+  textureArg?: Texture
 ): InstanceBatch {
-  const capacity = typeof options === 'number' ? options : (options.capacity ?? 16)
-  const blend: BlendMode = typeof options === 'number' ? 'opaque' : (options.blend ?? 'opaque')
+  const capacity = typeof options === 'number' ? options : typeof options === 'string' ? 16 : (options.capacity ?? 16)
+  const blend: BlendMode = typeof options === 'string' ? options : typeof options === 'number' ? 'opaque' : (options.blend ?? 'opaque')
+  const texture: Texture | undefined = typeof options === 'object' ? (options.texture ?? textureArg) : textureArg
   if (!Number.isSafeInteger(capacity) || capacity <= 0) throw new RangeError('Invalid batch capacity')
   if (blend !== 'opaque' && blend !== 'alpha' && blend !== 'additive') throw new RangeError('Unknown blend mode')
-  let meta: BatchMeta | undefined = typeof options === 'number' ? undefined : options.meta ? { ...options.meta } : undefined
+  let meta: BatchMeta | undefined = typeof options === 'object' && options.meta ? { ...options.meta } : undefined
   if (isTestingActive()) {
     meta ??= {}
     if (!meta.sourceSite) meta.sourceSite = captureSourceSite() ?? getMeshMeta(mesh)?.sourceSite
@@ -24,15 +26,27 @@ export function instances(
   let count = 0
   let revision = 0
   let castsShadows = false
+  let jointMatrices: Float32Array<ArrayBuffer> | null = null
+  let jointRevision = 0
   const min = [Infinity, Infinity, Infinity]
   const max = [-Infinity, -Infinity, -Infinity]
   return {
-    mesh, blend, min, max,
+    mesh, blend, ...(texture ? { texture } : {}), min, max,
     get meta() { return meta },
     get data() { return data },
     get count() { return count },
     get revision() { return revision },
     get castsShadows() { return castsShadows },
+    get jointMatrices() { return jointMatrices },
+    get jointRevision() { return jointRevision },
+    setJointMatrices(matrices: Float32Array<ArrayBuffer> | null) {
+      if (matrices !== null && (matrices.length < 16 || matrices.length % 16 !== 0)) {
+        throw new RangeError('jointMatrices must be a Float32Array with a positive multiple of 16 floats')
+      }
+      jointMatrices = matrices
+      jointRevision++
+      revision++
+    },
     clear() {
       count = 0
       revision++

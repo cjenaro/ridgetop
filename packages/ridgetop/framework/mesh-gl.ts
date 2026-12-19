@@ -8,7 +8,8 @@ import type { BatchUploadState } from './renderer.ts'
 import { applyGlShaderUniforms } from './shaders.ts'
 import type { ProceduralShader } from './shaders.ts'
 import { FULLSCREEN_GLSL_VERTEX } from './glsl-transpile.ts'
-import type { BlendMode, InstanceBatch, LightingInput, Matrix, Mesh, MeshBackend } from './types.ts'
+import { MAX_SKIN_BONES, packSkinVertices } from './skinning.ts'
+import type { BlendMode, InstanceBatch, LightingInput, Matrix, Mesh, MeshBackend, Texture } from './types.ts'
 
 const shadowVertexSource = `#version 300 es
 layout(location=0) in vec3 position;
@@ -37,10 +38,122 @@ const shadowFragmentSource = `#version 300 es
 precision highp float;
 void main() {}`
 
+const skinnedShadowVertexSource = `#version 300 es
+layout(location=0) in vec3 position;
+layout(location=1) in vec3 normal;
+layout(location=6) in vec3 vtxColor;
+layout(location=2) in vec4 origin;
+layout(location=3) in vec4 scale;
+layout(location=4) in vec4 tint;
+layout(location=5) in vec4 rotation;
+layout(location=8) in uvec4 aJoints;
+layout(location=9) in vec4 aWeights;
+layout(std140) uniform BonePalette {
+  mat4 uBones[${MAX_SKIN_BONES}];
+};
+uniform mat4 lightMatrix;
+vec3 rotate(vec4 q, vec3 v) {
+  vec3 t = 2.0 * cross(q.xyz, v);
+  return v + q.w * t + cross(q.xyz, t);
+}
+void main() {
+  if (tint.a > 0.65) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    return;
+  }
+  vec3 pos = position;
+  float wSum = aWeights.x + aWeights.y + aWeights.z + aWeights.w;
+  if (wSum > 1e-5) {
+    uint maxB = ${MAX_SKIN_BONES - 1}u;
+    mat4 skinMat =
+      uBones[min(aJoints.x, maxB)] * aWeights.x +
+      uBones[min(aJoints.y, maxB)] * aWeights.y +
+      uBones[min(aJoints.z, maxB)] * aWeights.z +
+      uBones[min(aJoints.w, maxB)] * aWeights.w;
+    pos = (skinMat * vec4(position, 1.0)).xyz;
+  }
+  vec3 world = origin.xyz + rotate(rotation, pos * scale.xyz);
+  vec4 clip = lightMatrix * vec4(world, 1.0);
+  gl_Position = vec4(clip.xy, clip.z * 2.0 - clip.w, clip.w);
+}`
+
+const skinnedVertexSource = `#version 300 es
+layout(location=0) in vec3 position;
+layout(location=1) in vec3 normal;
+layout(location=6) in vec3 vtxColor;
+layout(location=7) in vec2 uv;
+layout(location=2) in vec4 origin;
+layout(location=3) in vec4 scale;
+layout(location=4) in vec4 tint;
+layout(location=5) in vec4 rotation;
+layout(location=8) in uvec4 aJoints;
+layout(location=9) in vec4 aWeights;
+layout(std140) uniform BonePalette {
+  mat4 uBones[${MAX_SKIN_BONES}];
+};
+uniform mat4 camera;
+uniform vec4 sunDir;
+uniform mat4 lightMatrix;
+uniform vec4 shadowParams;
+uniform vec4 shadowColor;
+out vec3 vWorldPos;
+out vec3 vNormal;
+out vec3 vAlbedo;
+out vec3 vShadowCoord;
+out vec2 vUv;
+out float vClipW;
+flat out vec2 vUnlitAlpha;
+flat out vec3 vViewDir;
+vec3 rotate(vec4 q, vec3 v) {
+  vec3 t = 2.0 * cross(q.xyz, v);
+  return v + q.w * t + cross(q.xyz, t);
+}
+void main() {
+  vec3 pos = position;
+  vec3 norm = normal;
+  float wSum = aWeights.x + aWeights.y + aWeights.z + aWeights.w;
+  if (wSum > 1e-5) {
+    uint maxB = ${MAX_SKIN_BONES - 1}u;
+    mat4 skinMat =
+      uBones[min(aJoints.x, maxB)] * aWeights.x +
+      uBones[min(aJoints.y, maxB)] * aWeights.y +
+      uBones[min(aJoints.z, maxB)] * aWeights.z +
+      uBones[min(aJoints.w, maxB)] * aWeights.w;
+    pos = (skinMat * vec4(position, 1.0)).xyz;
+    vec3 nTmp = mat3(skinMat) * normal;
+    float nLen = length(nTmp);
+    if (nLen > 1e-5) norm = nTmp / nLen;
+  }
+  vec3 world = origin.xyz + rotate(rotation, pos * scale.xyz);
+  vec3 rotated = normalize(rotate(rotation, norm / scale.xyz));
+  float rawNdotL = dot(rotated, sunDir.xyz);
+  vec4 clip = camera * vec4(world, 1.0);
+  vWorldPos = world;
+  vNormal = rotated;
+  vAlbedo = tint.rgb * vtxColor;
+  vUv = uv;
+  vClipW = clip.w;
+  vUnlitAlpha = vec2(tint.a, origin.w);
+  vec3 rawView = -vec3(camera[0][2], camera[1][2], camera[2][2]);
+  float vLen = length(rawView);
+  vViewDir = vLen > 1e-5 ? rawView / vLen : vec3(0.0, 0.0, 1.0);
+  if (shadowParams.x > 0.5) {
+    float shadowRes = max(shadowParams.w, 64.0);
+    vec3 lightRow0 = vec3(lightMatrix[0][0], lightMatrix[1][0], lightMatrix[2][0]);
+    float texelWorldSize = 2.0 / (shadowRes * max(length(lightRow0), 1e-5));
+    float normalBias = shadowColor.w * texelWorldSize * (1.0 - clamp(rawNdotL, 0.0, 1.0));
+    vShadowCoord = (lightMatrix * vec4(world + rotated * normalBias, 1.0)).xyz;
+  } else {
+    vShadowCoord = vec3(0.0);
+  }
+  gl_Position = vec4(clip.xy, clip.z * 2.0 - clip.w, clip.w);
+}`
+
 const vertexSource = `#version 300 es
 layout(location=0) in vec3 position;
 layout(location=1) in vec3 normal;
 layout(location=6) in vec3 vtxColor;
+layout(location=7) in vec2 uv;
 layout(location=2) in vec4 origin;
 layout(location=3) in vec4 scale;
 layout(location=4) in vec4 tint;
@@ -54,6 +167,7 @@ out vec3 vWorldPos;
 out vec3 vNormal;
 out vec3 vAlbedo;
 out vec3 vShadowCoord;
+out vec2 vUv;
 out float vClipW;
 flat out vec2 vUnlitAlpha;
 flat out vec3 vViewDir;
@@ -69,6 +183,7 @@ void main() {
   vWorldPos = world;
   vNormal = rotated;
   vAlbedo = tint.rgb * vtxColor;
+  vUv = uv;
   vClipW = clip.w;
   vUnlitAlpha = vec2(tint.a, origin.w);
   vec3 rawView = -vec3(camera[0][2], camera[1][2], camera[2][2]);
@@ -102,10 +217,12 @@ uniform int blendMode;
 uniform vec4 shadowParams;
 uniform vec4 shadowColor;
 uniform sampler2DShadow shadowMap;
+uniform sampler2D albedoMap;
 in vec3 vWorldPos;
 in vec3 vNormal;
 in vec3 vAlbedo;
 in vec3 vShadowCoord;
+in vec2 vUv;
 in float vClipW;
 flat in vec2 vUnlitAlpha;
 flat in vec3 vViewDir;
@@ -118,8 +235,10 @@ vec3 filmicShoulder(vec3 col, float t) {
   return mix(col, compressed, step(vec3(t), col));
 }
 void main() {
+  vec4 texColor = texture(albedoMap, vUv);
+  vec3 albedo = vAlbedo * texColor.rgb;
   float unlit = vUnlitAlpha.x;
-  float alpha = vUnlitAlpha.y;
+  float alpha = vUnlitAlpha.y * texColor.a;
   float fogT = fogExtra.x > 0.0 ? clamp((vClipW - fog.w) * fogExtra.x, 0.0, 1.0) : 0.0;
   float nLenSq = dot(vNormal, vNormal);
   vec3 N = nLenSq > 1e-8 ? vNormal * inversesqrt(nLenSq) : vec3(0.0, 1.0, 0.0);
@@ -189,7 +308,7 @@ void main() {
       shadowFactor = 1.0 - occ;
     }
   }
-  vec3 litRgb = vAlbedo * lit;
+  vec3 litRgb = albedo * lit;
   if (sh > 0.0) {
     litRgb = mix(litRgb, litRgb * shadowColor.rgb, sh);
   }
@@ -202,7 +321,7 @@ void main() {
       litRgb += sunColor.rgb * spec;
     }
   }
-  vec3 baseRgb = mix(filmicShoulder(litRgb, fogExtra.w), min(vec3(1.0), vAlbedo), unlit);
+  vec3 baseRgb = mix(filmicShoulder(litRgb, fogExtra.w), min(vec3(1.0), albedo), unlit);
   if (blendMode == 2) {
     pixel = vec4(baseRgb * (1.0 - fogT * 0.65), alpha);
   } else {
@@ -291,6 +410,7 @@ export function glMeshes(
   let activeArrayBuffer: WebGLBuffer | null = null
   let activeTexUnit = -1
   let activeTex0: WebGLTexture | null = null
+  let activeTex1: WebGLTexture | null = null
   let depthTestEnabled = false
   let depthMaskEnabled = true
   let depthFuncMode: number = lessFunc
@@ -339,6 +459,17 @@ export function glMeshes(
     if (activeTex0 === tex) return
     gl.bindTexture(gl.TEXTURE_2D, tex)
     activeTex0 = tex
+  }
+  const hasTex1 = hasTex0 && typeof gl.createTexture === 'function' && typeof gl.texImage2D === 'function'
+  function bindTex1(tex: WebGLTexture | null) {
+    if (!hasTex1) return
+    if (activeTexUnit !== 1) {
+      gl.activeTexture(gl.TEXTURE1)
+      activeTexUnit = 1
+    }
+    if (activeTex1 === tex) return
+    gl.bindTexture(gl.TEXTURE_2D, tex)
+    activeTex1 = tex
   }
   function setDepthTest(on: boolean) {
     if (depthTestEnabled === on) return
@@ -421,9 +552,50 @@ export function glMeshes(
   const shadowColorLoc = gl.getUniformLocation(program, 'shadowColor')
   const lightMatrixLoc = gl.getUniformLocation(program, 'lightMatrix')
   const shadowMapLoc = gl.getUniformLocation(program, 'shadowMap')
+  const albedoMapLoc = gl.getUniformLocation(program, 'albedoMap')
   const blendModeLoc = gl.getUniformLocation(program, 'blendMode')
   const shadowPassLightLoc = shadowProgram ? gl.getUniformLocation(shadowProgram, 'lightMatrix') : null
+  if (albedoMapLoc && typeof gl.uniform1i === 'function') gl.uniform1i(albedoMapLoc, 1)
   setBlendModeUniform(0)
+
+  const glTextures = new Map<Texture, WebGLTexture>()
+  let defaultWhiteTex: WebGLTexture | null = null
+  if (hasTex1) {
+    defaultWhiteTex = gl.createTexture()
+    bindTex1(defaultWhiteTex)
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([255, 255, 255, 255]))
+    if (typeof gl.texParameteri === 'function') {
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT)
+    }
+  }
+
+  function resolveGlTexture(tex: Texture | undefined): WebGLTexture | null {
+    if (!hasTex1) return null
+    if (!tex) return defaultWhiteTex
+    let glTex = glTextures.get(tex)
+    if (!glTex) {
+      glTex = gl.createTexture()
+      bindTex1(glTex)
+      if (typeof gl.pixelStorei === 'function') {
+        gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1)
+        if (gl.UNPACK_FLIP_Y_WEBGL) gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0)
+      }
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, tex.width, tex.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, tex.data)
+      if (typeof gl.texParameteri === 'function') {
+        const filter = (tex.filter ?? 'linear') === 'nearest' ? gl.NEAREST : gl.LINEAR
+        const wrap = (tex.wrap ?? 'repeat') === 'clamp' ? gl.CLAMP_TO_EDGE : gl.REPEAT
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter)
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter)
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap)
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap)
+      }
+      glTextures.set(tex, glTex)
+    }
+    return glTex
+  }
 
   let shadowFbo: WebGLFramebuffer | null = null
   let shadowTex: WebGLTexture | null = null
@@ -467,6 +639,118 @@ export function glMeshes(
     if (shadowMapLoc) gl.uniform1i(shadowMapLoc, 0)
   }
 
+  let skinnedProgram: WebGLProgram | null = null
+  let skinnedShadowProgram: WebGLProgram | null = null
+  let skinnedInitAttempted = false
+  let skinnedCameraDirty = true
+  let skinnedBlendModeUniform = -1
+  let skinnedShadowLightLoc: WebGLUniformLocation | null = null
+  let skinnedLocs: {
+    camera: WebGLUniformLocation | null
+    sunDir: WebGLUniformLocation | null
+    sunColor: WebGLUniformLocation | null
+    fog: WebGLUniformLocation | null
+    fogExtra: WebGLUniformLocation | null
+    pointPos: WebGLUniformLocation | null
+    pointCol: WebGLUniformLocation | null
+    skyHemi: WebGLUniformLocation | null
+    groundToon: WebGLUniformLocation | null
+    rimLight: WebGLUniformLocation | null
+    shadowParams: WebGLUniformLocation | null
+    shadowColor: WebGLUniformLocation | null
+    lightMatrix: WebGLUniformLocation | null
+    shadowMap: WebGLUniformLocation | null
+    blendMode: WebGLUniformLocation | null
+  } | null = null
+
+  function uploadLightingToSkinned() {
+    if (!skinnedProgram || !skinnedLocs) return
+    const prev = activeProgram
+    useProgram(skinnedProgram)
+    const v = lighting.views
+    gl.uniform4fv(skinnedLocs.sunDir, v.sunDir)
+    gl.uniform4fv(skinnedLocs.sunColor, v.sunColor)
+    gl.uniform4fv(skinnedLocs.fog, v.fog)
+    gl.uniform4fv(skinnedLocs.fogExtra, v.fogExtra)
+    gl.uniform4fv(skinnedLocs.pointPos, v.pointPos)
+    gl.uniform4fv(skinnedLocs.pointCol, v.pointCol)
+    gl.uniform4fv(skinnedLocs.skyHemi, v.skyHemi)
+    gl.uniform4fv(skinnedLocs.groundToon, v.groundToon)
+    gl.uniform4fv(skinnedLocs.rimLight, v.rimLight)
+    const params = glShadowParams(lighting, hasShadowApi, shadowParamsScratch)
+    if (shadowsEnabled && shadowTexSize > 0 && params[3] !== shadowTexSize) {
+      shadowParamsScratch.set(params)
+      shadowParamsScratch[3] = shadowTexSize
+      gl.uniform4fv(skinnedLocs.shadowParams, shadowParamsScratch)
+    } else {
+      gl.uniform4fv(skinnedLocs.shadowParams, params)
+    }
+    gl.uniform4fv(skinnedLocs.shadowColor, v.shadowColor)
+    gl.uniformMatrix4fv(skinnedLocs.lightMatrix, false, lighting.lightMatrix)
+    if (skinnedLocs.shadowMap) gl.uniform1i(skinnedLocs.shadowMap, 0)
+    if (prev && prev !== skinnedProgram) useProgram(prev)
+  }
+
+  function ensureSkinnedPrograms(): boolean {
+    if (skinnedProgram) return true
+    if (skinnedInitAttempted || typeof gl.uniformBlockBinding !== 'function' || typeof gl.bindBufferBase !== 'function') {
+      return false
+    }
+    skinnedInitAttempted = true
+    const prog = compileProgram(gl, skinnedVertexSource, fragmentSource)
+    if (!prog) return false
+    const blockIdx = gl.getUniformBlockIndex(prog, 'BonePalette')
+    if (blockIdx !== gl.INVALID_INDEX) {
+      gl.uniformBlockBinding(prog, blockIdx, 0)
+    }
+    skinnedProgram = prog
+    skinnedLocs = {
+      camera: gl.getUniformLocation(prog, 'camera'),
+      sunDir: gl.getUniformLocation(prog, 'sunDir'),
+      sunColor: gl.getUniformLocation(prog, 'sunColor'),
+      fog: gl.getUniformLocation(prog, 'fog'),
+      fogExtra: gl.getUniformLocation(prog, 'fogExtra'),
+      pointPos: gl.getUniformLocation(prog, 'pointPos'),
+      pointCol: gl.getUniformLocation(prog, 'pointCol'),
+      skyHemi: gl.getUniformLocation(prog, 'skyHemi'),
+      groundToon: gl.getUniformLocation(prog, 'groundToon'),
+      rimLight: gl.getUniformLocation(prog, 'rimLight'),
+      shadowParams: gl.getUniformLocation(prog, 'shadowParams'),
+      shadowColor: gl.getUniformLocation(prog, 'shadowColor'),
+      lightMatrix: gl.getUniformLocation(prog, 'lightMatrix'),
+      shadowMap: gl.getUniformLocation(prog, 'shadowMap'),
+      blendMode: gl.getUniformLocation(prog, 'blendMode')
+    }
+    const skinnedAlbedoLoc = gl.getUniformLocation(prog, 'albedoMap')
+    if (skinnedAlbedoLoc && typeof gl.uniform1i === 'function') {
+      const prev = activeProgram
+      useProgram(prog)
+      gl.uniform1i(skinnedAlbedoLoc, 1)
+      if (prev && prev !== prog) useProgram(prev)
+    }
+    if (hasShadowApi) {
+      const sp = compileProgram(gl, skinnedShadowVertexSource, shadowFragmentSource)
+      if (sp) {
+        const sBlockIdx = gl.getUniformBlockIndex(sp, 'BonePalette')
+        if (sBlockIdx !== gl.INVALID_INDEX) {
+          gl.uniformBlockBinding(sp, sBlockIdx, 0)
+        }
+        skinnedShadowProgram = sp
+        skinnedShadowLightLoc = gl.getUniformLocation(sp, 'lightMatrix')
+      }
+    }
+    skinnedCameraDirty = true
+    skinnedBlendModeUniform = -1
+    uploadLightingToSkinned()
+    return true
+  }
+
+  function setSkinnedBlendModeUniform(val: number) {
+    if (!skinnedLocs || skinnedBlendModeUniform === val) return
+    gl.uniform1i(skinnedLocs.blendMode, val)
+    skinnedBlendModeUniform = val
+  }
+
   function uploadLighting(next: LightingInput) {
     lighting = normalizeLighting(next)
     shadowsEnabled = hasShadowApi && lighting.shadowsEnabled
@@ -498,15 +782,20 @@ export function glMeshes(
     }
     gl.uniform4fv(shadowColorLoc, v.shadowColor)
     gl.uniformMatrix4fv(lightMatrixLoc, false, lighting.lightMatrix)
+    uploadLightingToSkinned()
   }
   uploadLighting(lighting)
 
   const meshes = new Map<Mesh, WebGLBuffer>()
+  const skinBuffers = new Map<Mesh, WebGLBuffer>()
   const batches = new Map<InstanceBatch, BatchUploadState & {
     vao: WebGLVertexArrayObject
     buffer: WebGLBuffer
     capacity: number
     uploads: number
+    hasSkinAttrib: boolean
+    boneUbo?: WebGLBuffer
+    boneRevision?: number
   }>()
   let batchSorter: ReturnType<typeof createAlphaSorter> | undefined
   const getBatchSorter = () => (batchSorter ??= createAlphaSorter(16))
@@ -550,13 +839,45 @@ export function glMeshes(
     gl.deleteVertexArray(entry.vao)
     if (activeArrayBuffer === entry.buffer) activeArrayBuffer = null
     gl.deleteBuffer(entry.buffer)
+    if (entry.boneUbo) gl.deleteBuffer(entry.boneUbo)
     batches.delete(batch)
+  }
+
+  function ensureBoneUbo(
+    batch: InstanceBatch,
+    entry: { boneUbo?: WebGLBuffer; boneRevision?: number },
+    stats: { uploadBytes: number }
+  ): WebGLBuffer | null {
+    const jm = batch.jointMatrices
+    if (!jm || jm.length < 16) return null
+    if (!entry.boneUbo) {
+      entry.boneUbo = gl.createBuffer()
+      gl.bindBuffer(gl.UNIFORM_BUFFER, entry.boneUbo)
+      gl.bufferData(gl.UNIFORM_BUFFER, MAX_SKIN_BONES * 64, gl.DYNAMIC_DRAW)
+      entry.boneRevision = -1
+    }
+    const rev = batch.jointRevision ?? -2
+    if (entry.boneRevision !== rev || rev === -2) {
+      const floatCount = Math.min(jm.length, MAX_SKIN_BONES * 16)
+      gl.bindBuffer(gl.UNIFORM_BUFFER, entry.boneUbo)
+      gl.bufferSubData(gl.UNIFORM_BUFFER, 0, jm, 0, floatCount)
+      entry.boneRevision = rev
+      stats.uploadBytes += floatCount * 4
+    }
+    return entry.boneUbo
   }
 
   function prepareBatch(batch: InstanceBatch, matrix: Matrix, blend: BlendMode, stats: { uploadBytes: number }) {
     let entry = batches.get(batch)
     if (!entry) {
-      entry = { vao: gl.createVertexArray(), buffer: gl.createBuffer(), revision: -1, capacity: 0, uploads: 0 }
+      entry = {
+        vao: gl.createVertexArray(),
+        buffer: gl.createBuffer(),
+        revision: -1,
+        capacity: 0,
+        uploads: 0,
+        hasSkinAttrib: false
+      }
       bindVao(entry.vao)
       let vertices = meshes.get(batch.mesh)
       if (!vertices) {
@@ -566,11 +887,27 @@ export function glMeshes(
         meshes.set(batch.mesh, vertices)
       } else bindArrayBuffer(vertices)
       gl.enableVertexAttribArray(0)
-      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 36, 0)
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 44, 0)
       gl.enableVertexAttribArray(1)
-      gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 36, 12)
+      gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 44, 12)
       gl.enableVertexAttribArray(6)
-      gl.vertexAttribPointer(6, 3, gl.FLOAT, false, 36, 24)
+      gl.vertexAttribPointer(6, 3, gl.FLOAT, false, 44, 24)
+      gl.enableVertexAttribArray(7)
+      gl.vertexAttribPointer(7, 2, gl.FLOAT, false, 44, 36)
+      if (batch.mesh.skin) {
+        let skinBuf = skinBuffers.get(batch.mesh)
+        if (!skinBuf) {
+          skinBuf = gl.createBuffer()
+          bindArrayBuffer(skinBuf)
+          gl.bufferData(gl.ARRAY_BUFFER, packSkinVertices(batch.mesh.skin, batch.mesh.vertexCount), gl.STATIC_DRAW)
+          skinBuffers.set(batch.mesh, skinBuf)
+        } else bindArrayBuffer(skinBuf)
+        gl.enableVertexAttribArray(8)
+        gl.vertexAttribIPointer(8, 4, gl.UNSIGNED_BYTE, 20, 0)
+        gl.enableVertexAttribArray(9)
+        gl.vertexAttribPointer(9, 4, gl.FLOAT, false, 20, 4)
+        entry.hasSkinAttrib = true
+      }
       bindArrayBuffer(entry.buffer)
       for (let i = 0; i < 4; i++) {
         gl.enableVertexAttribArray(i + 2)
@@ -815,32 +1152,53 @@ void main() { pixel = texture(uScene, vUv); }`
   let frameMatrix: Matrix = lighting.lightMatrix
   let frameStats: { uploadBytes: number } = { uploadBytes: 0 }
   let frameBlend: BlendMode = 'opaque'
+  let frameSkinned = false
 
   function drawBatch(batch: InstanceBatch) {
     if (batch.count === 0) return
     const blend: BlendMode = batch.blend ?? 'opaque'
+    const wantsSkin = Boolean(batch.mesh.skin && batch.jointMatrices && batch.jointMatrices.length >= 16)
+    const isSkinned = wantsSkin && ensureSkinnedPrograms()
+    const blendModeInt = blend === 'opaque' ? 0 : blend === 'alpha' ? 1 : 2
+    if (isSkinned !== frameSkinned) {
+      frameSkinned = isSkinned
+      useProgram(isSkinned && skinnedProgram ? skinnedProgram : program)
+      if (isSkinned && skinnedLocs) {
+        if (skinnedCameraDirty) {
+          gl.uniformMatrix4fv(skinnedLocs.camera, false, frameMatrix)
+          skinnedCameraDirty = false
+        }
+        setSkinnedBlendModeUniform(blendModeInt)
+      } else {
+        setBlendModeUniform(blendModeInt)
+      }
+    }
     if (blend !== frameBlend) {
       frameBlend = blend
       if (blend === 'opaque') {
         setBlend(false)
         setPolygonOffset(false)
         setDepthMask(true)
-        setBlendModeUniform(0)
       } else if (blend === 'alpha') {
         setBlend(true)
         setPolygonOffset(true, -1, -1)
         setDepthMask(false)
         setBlendFunc(1)
-        setBlendModeUniform(1)
       } else {
         setBlend(true)
         setPolygonOffset(false)
         setDepthMask(false)
         setBlendFunc(2)
-        setBlendModeUniform(2)
       }
+      if (frameSkinned) setSkinnedBlendModeUniform(blendModeInt)
+      else setBlendModeUniform(blendModeInt)
     }
-    prepareBatch(batch, frameMatrix, blend, frameStats)
+    const entry = prepareBatch(batch, frameMatrix, blend, frameStats)
+    if (isSkinned) {
+      const boneUbo = ensureBoneUbo(batch, entry, frameStats)
+      if (boneUbo) gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, boneUbo)
+    }
+    bindTex1(resolveGlTexture(batch.texture))
     gl.drawArraysInstanced(gl.TRIANGLES, 0, batch.mesh.vertexCount, batch.count)
   }
 
@@ -897,10 +1255,26 @@ void main() { pixel = texture(uScene, vUv); }`
           gl.clear(gl.DEPTH_BUFFER_BIT)
           useProgram(shadowProgram)
           gl.uniformMatrix4fv(shadowPassLightLoc, false, lighting.lightMatrix)
+          let shadowSkinned = false
+          let skinnedShadowLightUploaded = false
           for (let i = 0; i < casters.length; i++) {
             const batch = casters[i]
             if ((batch.blend ?? 'opaque') !== 'opaque' || batch.castsShadows === false || !batch.count) continue
-            prepareBatch(batch, matrix, 'opaque', stats)
+            const wantsSkin = Boolean(batch.mesh.skin && batch.jointMatrices && batch.jointMatrices.length >= 16)
+            const isSkinned = wantsSkin && ensureSkinnedPrograms() && skinnedShadowProgram !== null
+            if (isSkinned !== shadowSkinned) {
+              shadowSkinned = isSkinned
+              useProgram(isSkinned && skinnedShadowProgram ? skinnedShadowProgram : shadowProgram)
+              if (isSkinned && !skinnedShadowLightUploaded && skinnedShadowLightLoc) {
+                gl.uniformMatrix4fv(skinnedShadowLightLoc, false, lighting.lightMatrix)
+                skinnedShadowLightUploaded = true
+              }
+            }
+            const entry = prepareBatch(batch, matrix, 'opaque', stats)
+            if (isSkinned) {
+              const boneUbo = ensureBoneUbo(batch, entry, stats)
+              if (boneUbo) gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, boneUbo)
+            }
             gl.drawArraysInstanced(gl.TRIANGLES, 0, batch.mesh.vertexCount, batch.count)
           }
           bindFramebuffer(null)
@@ -1034,16 +1408,19 @@ void main() { pixel = texture(uScene, vUv); }`
       bindTex0(shadowTex)
       if (cameraChanged) {
         gl.uniformMatrix4fv(camera, false, matrix)
+        skinnedCameraDirty = true
       }
       frameMatrix = matrix
       frameStats = stats
       frameBlend = 'opaque'
+      frameSkinned = false
       setBlendModeUniform(0)
 
       if (backdropReady && canSkyLast) {
         for (let i = 0; i < opaqueSplit; i++) drawBatch(visible[i])
         drawMainBackdrop(true)
         frameBlend = 'opaque'
+        frameSkinned = false
         setBlendModeUniform(0)
         if (opaqueSplit < visible.length) {
           if (alphaBatchesSorted === true) {
@@ -1133,6 +1510,12 @@ void main() { pixel = texture(uScene, vUv); }`
         gl.deleteBuffer(buffer)
       }
       meshes.delete(mesh)
+      const skinBuf = skinBuffers.get(mesh)
+      if (skinBuf) {
+        if (activeArrayBuffer === skinBuf) activeArrayBuffer = null
+        gl.deleteBuffer(skinBuf)
+      }
+      skinBuffers.delete(mesh)
     },
     dispose() {
       if (lostHandler) canvas.removeEventListener('webglcontextlost', lostHandler)
@@ -1141,6 +1524,10 @@ void main() { pixel = texture(uScene, vUv); }`
       if (alreadyLost) {
         batches.clear()
         meshes.clear()
+        glTextures.clear()
+        defaultWhiteTex = null
+        activeTex1 = null
+        skinBuffers.clear()
         shaderPrograms.clear()
         backdropShader = null
         postShaders = []
@@ -1156,6 +1543,31 @@ void main() { pixel = texture(uScene, vUv); }`
         gl.deleteBuffer(buffer)
       }
       meshes.clear()
+      for (const glTex of glTextures.values()) {
+        if (activeTex1 === glTex) activeTex1 = null
+        gl.deleteTexture(glTex)
+      }
+      glTextures.clear()
+      if (defaultWhiteTex) {
+        if (activeTex1 === defaultWhiteTex) activeTex1 = null
+        gl.deleteTexture(defaultWhiteTex)
+        defaultWhiteTex = null
+      }
+      for (const buffer of skinBuffers.values()) {
+        if (activeArrayBuffer === buffer) activeArrayBuffer = null
+        gl.deleteBuffer(buffer)
+      }
+      skinBuffers.clear()
+      if (skinnedProgram) {
+        if (activeProgram === skinnedProgram) activeProgram = null
+        gl.deleteProgram(skinnedProgram)
+        skinnedProgram = null
+      }
+      if (skinnedShadowProgram) {
+        if (activeProgram === skinnedShadowProgram) activeProgram = null
+        gl.deleteProgram(skinnedShadowProgram)
+        skinnedShadowProgram = null
+      }
       for (const entry of shaderPrograms.values()) {
         if (entry.program) {
           if (activeProgram === entry.program) activeProgram = null

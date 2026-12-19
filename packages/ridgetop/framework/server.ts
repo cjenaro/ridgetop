@@ -31,6 +31,7 @@ export type { BundleStandaloneHtmlOptions, EmbeddedAssetEntry, ShakeModuleGraphO
 export { bakeIconPng, formatPackageSummary, packageGame, parsePackageArgs } from './packager.ts'
 export type { PackageGameOptions, PackageOrientation, PackageResult, PackageTarget, PackagedOutput, ResolvedGameAssets, RidgetopProjectConfig } from './packager.ts'
 export { bakeMotifWav, encodeGlb, encodeWav } from './binary-encoders.ts'
+export type { EncodeGlbOptions } from './binary-encoders.ts'
 export {
   MISSING_TYPESCRIPT_COMPILER_MESSAGE,
   exportGodotProject,

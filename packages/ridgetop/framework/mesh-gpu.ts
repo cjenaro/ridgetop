@@ -6,9 +6,10 @@ import {
 } from './renderer.ts'
 import type { BatchUploadState } from './renderer.ts'
 import type { ProceduralShader } from './shaders.ts'
-import type { BlendMode, InstanceBatch, LightingInput, Matrix, Mesh, MeshBackend, RenderStats } from './types.ts'
+import { MAX_SKIN_BONES, packSkinVertices } from './skinning.ts'
+import type { BlendMode, InstanceBatch, LightingInput, Matrix, Mesh, MeshBackend, RenderStats, Texture } from './types.ts'
 
-const shader = `
+const shaderHeader = `
 struct Camera {
   matrix: mat4x4f,
   sunDir: vec4f,
@@ -28,6 +29,8 @@ struct Camera {
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(0) @binding(1) var shadowMap: texture_depth_2d;
 @group(0) @binding(2) var shadowSampler: sampler_comparison;
+@group(1) @binding(0) var albedoTex: texture_2d<f32>;
+@group(1) @binding(1) var albedoSampler: sampler;
 
 struct Output {
   @builtin(position) position: vec4f,
@@ -36,14 +39,17 @@ struct Output {
   @location(2) worldPos: vec3f,
   @location(3) fogT: f32,
   @location(4) @interpolate(flat) unlit: f32,
-  @location(5) shadowCoord: vec3f
+  @location(5) shadowCoord: vec3f,
+  @location(6) uv: vec2f
 }
 
 fn rotate(q: vec4f, v: vec3f) -> vec3f {
   let t = 2.0 * cross(q.xyz, v);
   return v + q.w * t + cross(q.xyz, t);
 }
+`
 
+const unskinnedVertexWgsl = `
 @vertex fn shadowVertex(@location(0) position: vec3f, @location(1) normal: vec3f, @location(6) vtxColor: vec3f,
                         @location(2) origin: vec4f, @location(3) scale: vec4f,
                         @location(4) tint: vec4f, @location(5) rotation: vec4f) -> @builtin(position) vec4f {
@@ -55,6 +61,7 @@ fn rotate(q: vec4f, v: vec3f) -> vec3f {
 }
 
 @vertex fn vertex(@location(0) position: vec3f, @location(1) normal: vec3f, @location(6) vtxColor: vec3f,
+                  @location(7) uv: vec2f,
                   @location(2) origin: vec4f, @location(3) scale: vec4f,
                   @location(4) tint: vec4f, @location(5) rotation: vec4f) -> Output {
   let world = origin.xyz + rotate(rotation, position * scale.xyz);
@@ -72,8 +79,73 @@ fn rotate(q: vec4f, v: vec3f) -> vec3f {
     let sc = camera.lightMatrix * vec4f(world + rotated * (camera.shadowColor.w * texelWorldSize * slope), 1.0);
     shadowCoord = vec3f(sc.x * 0.5 + 0.5, 0.5 - sc.y * 0.5, sc.z);
   }
-  return Output(clip, vec4f(albedo, origin.w), rotated, world, fogT, tint.a, shadowCoord);
+  return Output(clip, vec4f(albedo, origin.w), rotated, world, fogT, tint.a, shadowCoord, uv);
 }
+`
+
+const skinnedVertexWgsl = `
+@group(2) @binding(0) var<uniform> bones: array<mat4x4f, ${MAX_SKIN_BONES}>;
+
+struct SkinnedVert {
+  pos: vec3f,
+  norm: vec3f,
+}
+
+fn applySkin(position: vec3f, normal: vec3f, joints: vec4u, weights: vec4f) -> SkinnedVert {
+  let wSum = weights.x + weights.y + weights.z + weights.w;
+  if (wSum <= 1e-5) {
+    return SkinnedVert(position, normal);
+  }
+  let maxBone = ${MAX_SKIN_BONES - 1}u;
+  let j0 = min(joints.x, maxBone);
+  let j1 = min(joints.y, maxBone);
+  let j2 = min(joints.z, maxBone);
+  let j3 = min(joints.w, maxBone);
+  let skinMat = bones[j0] * weights.x + bones[j1] * weights.y + bones[j2] * weights.z + bones[j3] * weights.w;
+  let pos = (skinMat * vec4f(position, 1.0)).xyz;
+  let nMat = mat3x3f(skinMat[0].xyz, skinMat[1].xyz, skinMat[2].xyz);
+  let nTmp = nMat * normal;
+  let nLen = length(nTmp);
+  let norm = select(normal, nTmp / nLen, nLen > 1e-5);
+  return SkinnedVert(pos, norm);
+}
+
+@vertex fn shadowVertex(@location(0) position: vec3f, @location(1) normal: vec3f, @location(6) vtxColor: vec3f,
+                        @location(2) origin: vec4f, @location(3) scale: vec4f,
+                        @location(4) tint: vec4f, @location(5) rotation: vec4f,
+                        @location(8) joints: vec4u, @location(9) weights: vec4f) -> @builtin(position) vec4f {
+  if (tint.a > 0.65) {
+    return vec4f(2.0, 2.0, 2.0, 1.0);
+  }
+  let sv = applySkin(position, normal, joints, weights);
+  let world = origin.xyz + rotate(rotation, sv.pos * scale.xyz);
+  return camera.lightMatrix * vec4f(world, 1.0);
+}
+
+@vertex fn vertex(@location(0) position: vec3f, @location(1) normal: vec3f, @location(6) vtxColor: vec3f,
+                  @location(7) uv: vec2f,
+                  @location(2) origin: vec4f, @location(3) scale: vec4f,
+                  @location(4) tint: vec4f, @location(5) rotation: vec4f,
+                  @location(8) joints: vec4u, @location(9) weights: vec4f) -> Output {
+  let sv = applySkin(position, normal, joints, weights);
+  let world = origin.xyz + rotate(rotation, sv.pos * scale.xyz);
+  let rotated = normalize(rotate(rotation, sv.norm / scale.xyz));
+  let albedo = tint.rgb * vtxColor;
+  let clip = camera.matrix * vec4f(world, 1.0);
+  let fogT = select(0.0, clamp((clip.w - camera.fog.w) * camera.fogExtra.x, 0.0, 1.0), camera.fogExtra.x > 0.0);
+  var shadowCoord = vec3f(0.0);
+  if (camera.shadowParams.x > 0.5) {
+    let safeExtent = select(24.0, camera.shadowCenter.w, camera.shadowCenter.w > 1.0);
+    let texelWorldSize = (2.0 * safeExtent) / max(64.0, camera.shadowParams.w);
+    let slope = 1.0 - clamp(dot(rotated, camera.sunDir.xyz), 0.0, 1.0);
+    let sc = camera.lightMatrix * vec4f(world + rotated * (camera.shadowColor.w * texelWorldSize * slope), 1.0);
+    shadowCoord = vec3f(sc.x * 0.5 + 0.5, 0.5 - sc.y * 0.5, sc.z);
+  }
+  return Output(clip, vec4f(albedo, origin.w), rotated, world, fogT, tint.a, shadowCoord, uv);
+}
+`
+
+const shaderFragment = `
 
 fn softShoulderChannel(c: f32, t: f32) -> f32 {
   if (c <= t) { return c; }
@@ -177,6 +249,8 @@ fn shadeSurface(albedo: vec3f, n: vec3f, rawNdotL: f32, worldPos: vec3f, unlit: 
 }
 
 @fragment fn fragmentOpaque(input: Output) -> @location(0) vec4f {
+  let texColor = textureSample(albedoTex, albedoSampler, input.uv);
+  let albedo = input.albedoAlpha.rgb * texColor.rgb;
   let nLenSq = dot(input.worldNormal, input.worldNormal);
   let n = select(vec3f(0.0, 1.0, 0.0), input.worldNormal * inverseSqrt(nLenSq), nLenSq > 1e-12);
   let rawNdotL = dot(n, camera.sunDir.xyz);
@@ -187,28 +261,35 @@ fn shadeSurface(albedo: vec3f, n: vec3f, rawNdotL: f32, worldPos: vec3f, unlit: 
   }
   let sh = shadowOcc * shadowRecv * camera.shadowParams.z;
   let shadowFactor = 1.0 - shadowOcc * shadowRecv;
-  let shaded = shadeSurface(input.albedoAlpha.rgb, n, rawNdotL, input.worldPos, input.unlit, shadowFactor);
+  let shaded = shadeSurface(albedo, n, rawNdotL, input.worldPos, input.unlit, shadowFactor);
   let baseRgb = mix(shaded, shaded * camera.shadowColor.rgb, sh);
   let rgb = clamp(mix(baseRgb, camera.fog.rgb, input.fogT) + dither(input.position.xy), vec3f(0.0), vec3f(1.0));
   return vec4f(rgb, 1.0);
 }
 @fragment fn fragmentAlpha(input: Output) -> @location(0) vec4f {
+  let texColor = textureSample(albedoTex, albedoSampler, input.uv);
+  let albedo = input.albedoAlpha.rgb * texColor.rgb;
   let nLenSq = dot(input.worldNormal, input.worldNormal);
   let n = select(vec3f(0.0, 1.0, 0.0), input.worldNormal * inverseSqrt(nLenSq), nLenSq > 1e-12);
   let rawNdotL = dot(n, camera.sunDir.xyz);
-  let shaded = shadeSurface(input.albedoAlpha.rgb, n, rawNdotL, input.worldPos, input.unlit, 1.0);
+  let shaded = shadeSurface(albedo, n, rawNdotL, input.worldPos, input.unlit, 1.0);
   let rgb = clamp(mix(shaded, camera.fog.rgb, input.fogT) + dither(input.position.xy), vec3f(0.0), vec3f(1.0));
-  return vec4f(rgb, input.albedoAlpha.a);
+  return vec4f(rgb, input.albedoAlpha.a * texColor.a);
 }
 @fragment fn fragmentAdditive(input: Output) -> @location(0) vec4f {
+  let texColor = textureSample(albedoTex, albedoSampler, input.uv);
+  let albedo = input.albedoAlpha.rgb * texColor.rgb;
   let nLenSq = dot(input.worldNormal, input.worldNormal);
   let n = select(vec3f(0.0, 1.0, 0.0), input.worldNormal * inverseSqrt(nLenSq), nLenSq > 1e-12);
   let rawNdotL = dot(n, camera.sunDir.xyz);
-  let shaded = shadeSurface(input.albedoAlpha.rgb, n, rawNdotL, input.worldPos, input.unlit, 1.0);
+  let shaded = shadeSurface(albedo, n, rawNdotL, input.worldPos, input.unlit, 1.0);
   let rgb = shaded * (1.0 - input.fogT * 0.65);
-  return vec4f(rgb, input.albedoAlpha.a);
+  return vec4f(rgb, input.albedoAlpha.a * texColor.a);
 }
 `
+
+const shader = shaderHeader + unskinnedVertexWgsl + shaderFragment
+const skinnedShader = shaderHeader + skinnedVertexWgsl + shaderFragment
 
 const SOFTWARE_GPU_RE = /swiftshader|llvmpipe|lavapipe|software|basic render|warp|cpu/i
 
@@ -242,10 +323,11 @@ export async function gpuMeshes(
     const sampleCount = isSoftware || options.antialias === false ? 1 : 4
     const module = device.createShaderModule({ code: shader })
     const vertexBuffers: GPUVertexBufferLayout[] = [
-      { arrayStride: 36, attributes: [
+      { arrayStride: 44, attributes: [
         { shaderLocation: 0, offset: 0, format: 'float32x3' },
         { shaderLocation: 1, offset: 12, format: 'float32x3' },
-        { shaderLocation: 6, offset: 24, format: 'float32x3' }
+        { shaderLocation: 6, offset: 24, format: 'float32x3' },
+        { shaderLocation: 7, offset: 36, format: 'float32x2' }
       ] },
       { arrayStride: INSTANCE_SIZE * 4, stepMode: 'instance', attributes: [
         { shaderLocation: 2, offset: 0, format: 'float32x4' },
@@ -266,13 +348,21 @@ export async function gpuMeshes(
           ]
         })
       : undefined
+    const texBindLayout = hasExplicitLayout
+      ? device.createBindGroupLayout({
+          entries: [
+            { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+            { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } }
+          ]
+        })
+      : undefined
     const shadowBindLayout = hasExplicitLayout
       ? device.createBindGroupLayout({
           entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } }]
         })
       : undefined
-    const layout: GPUPipelineLayout | 'auto' = bindLayout
-      ? device.createPipelineLayout({ bindGroupLayouts: [bindLayout] })
+    const layout: GPUPipelineLayout | 'auto' = bindLayout && texBindLayout
+      ? device.createPipelineLayout({ bindGroupLayouts: [bindLayout, texBindLayout] })
       : 'auto'
     const shadowLayout: GPUPipelineLayout | 'auto' = shadowBindLayout
       ? device.createPipelineLayout({ bindGroupLayouts: [shadowBindLayout] })
@@ -403,7 +493,209 @@ export async function gpuMeshes(
     const context: GPUCanvasContext = rawContext
     context.configure({ device, format, alphaMode: 'opaque' })
     const meshes = new Map<Mesh, GPUBuffer>()
-    const buffers = new Map<InstanceBatch, BatchUploadState & { buffer: GPUBuffer }>()
+    const skinBuffers = new Map<Mesh, GPUBuffer>()
+    type GpuBatchEntry = BatchUploadState & {
+      buffer: GPUBuffer
+      boneBuffer?: GPUBuffer
+      boneBindGroup?: GPUBindGroup
+      boneRevision?: number
+    }
+    const buffers = new Map<InstanceBatch, GpuBatchEntry>()
+    const hasTextureSupport = hasShadowSupport && typeof device.queue.writeTexture === 'function'
+    const gpuTextures = new Map<Texture, { texture: GPUTexture; bindGroup: GPUBindGroup }>()
+    const gpuSamplers = new Map<string, GPUSampler>()
+    let defaultWhiteTex: GPUTexture | undefined
+    let defaultTexBg: GPUBindGroup | null = null
+
+    function getGpuSampler(filter: 'linear' | 'nearest', wrap: 'repeat' | 'clamp'): GPUSampler {
+      const key = `${filter}:${wrap}`
+      let s = gpuSamplers.get(key)
+      if (!s) {
+        const addr: GPUAddressMode = wrap === 'clamp' ? 'clamp-to-edge' : 'repeat'
+        s = device.createSampler({
+          magFilter: filter,
+          minFilter: filter,
+          addressModeU: addr,
+          addressModeV: addr
+        })
+        gpuSamplers.set(key, s)
+      }
+      return s
+    }
+
+    if (hasTextureSupport) {
+      defaultWhiteTex = device.createTexture({
+        size: [1, 1],
+        format: 'rgba8unorm',
+        usage: (GPUTextureUsage.TEXTURE_BINDING ?? 4) | (GPUTextureUsage.COPY_DST ?? 2)
+      })
+      device.queue.writeTexture(
+        { texture: defaultWhiteTex },
+        new Uint8Array([255, 255, 255, 255]),
+        { bytesPerRow: 4, rowsPerImage: 1 },
+        [1, 1]
+      )
+      defaultTexBg = device.createBindGroup({
+        layout: texBindLayout ?? opaquePipe.getBindGroupLayout(1),
+        entries: [
+          { binding: 0, resource: defaultWhiteTex.createView() },
+          { binding: 1, resource: getGpuSampler('linear', 'repeat') }
+        ]
+      })
+    }
+
+    function getTextureBindGroup(tex: Texture | undefined): GPUBindGroup | null {
+      if (!hasTextureSupport) return null
+      if (!tex) return defaultTexBg
+      let entry = gpuTextures.get(tex)
+      if (!entry) {
+        const gpuTex = device.createTexture({
+          size: [tex.width, tex.height],
+          format: 'rgba8unorm',
+          usage: (GPUTextureUsage.TEXTURE_BINDING ?? 4) | (GPUTextureUsage.COPY_DST ?? 2)
+        })
+        device.queue.writeTexture(
+          { texture: gpuTex },
+          tex.data,
+          { bytesPerRow: tex.width * 4, rowsPerImage: tex.height },
+          [tex.width, tex.height]
+        )
+        const bg = device.createBindGroup({
+          layout: texBindLayout ?? opaquePipe.getBindGroupLayout(1),
+          entries: [
+            { binding: 0, resource: gpuTex.createView() },
+            { binding: 1, resource: getGpuSampler(tex.filter ?? 'linear', tex.wrap ?? 'repeat') }
+          ]
+        })
+        entry = { texture: gpuTex, bindGroup: bg }
+        gpuTextures.set(tex, entry)
+      }
+      return entry.bindGroup
+    }
+
+    const skinnedVertexBuffers: GPUVertexBufferLayout[] = [
+      ...vertexBuffers,
+      {
+        arrayStride: 20,
+        attributes: [
+          { shaderLocation: 8, offset: 0, format: 'uint8x4' },
+          { shaderLocation: 9, offset: 4, format: 'float32x4' }
+        ]
+      }
+    ]
+    let boneBindLayout: GPUBindGroupLayout | null = null
+    let skinnedPipelines: Record<BlendMode, GPURenderPipeline> | null = null
+    let skinnedShadowPipe: GPURenderPipeline | null = null
+    let skinnedInitAttempted = false
+
+    function ensureSkinnedPipelines(): boolean {
+      if (skinnedPipelines) return true
+      if (skinnedInitAttempted || typeof device.createRenderPipeline !== 'function') return false
+      skinnedInitAttempted = true
+      const skinModule = device.createShaderModule({ code: skinnedShader })
+      boneBindLayout = hasExplicitLayout
+        ? device.createBindGroupLayout({
+            entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } }]
+          })
+        : null
+      const skinnedLayout: GPUPipelineLayout | 'auto' = bindLayout && texBindLayout && boneBindLayout
+        ? device.createPipelineLayout({ bindGroupLayouts: [bindLayout, texBindLayout, boneBindLayout] })
+        : 'auto'
+      const skinnedShadowLayout: GPUPipelineLayout | 'auto' = shadowBindLayout && texBindLayout && boneBindLayout
+        ? device.createPipelineLayout({ bindGroupLayouts: [shadowBindLayout, texBindLayout, boneBindLayout] })
+        : 'auto'
+      const makeSkinnedPipe = (
+        entryPoint: string,
+        blend?: GPUBlendState,
+        depthWriteEnabled = true,
+        depthBias = 0,
+        depthBiasSlopeScale = 0
+      ) =>
+        device.createRenderPipeline({
+          layout: skinnedLayout,
+          vertex: { module: skinModule, entryPoint: 'vertex', buffers: skinnedVertexBuffers },
+          fragment: { module: skinModule, entryPoint, targets: [{ format, ...(blend ? { blend } : {}) }] },
+          primitive: { topology: 'triangle-list', cullMode: 'back' },
+          ...(sampleCount > 1 ? { multisample: { count: sampleCount } } : {}),
+          depthStencil: {
+            format: 'depth24plus',
+            depthWriteEnabled,
+            depthCompare: 'less',
+            ...(depthBias || depthBiasSlopeScale ? { depthBias, depthBiasSlopeScale } : {})
+          }
+        })
+      skinnedPipelines = {
+        opaque: makeSkinnedPipe('fragmentOpaque', undefined, true),
+        alpha: makeSkinnedPipe('fragmentAlpha', {
+          color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+          alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' }
+        }, false, -1, -1),
+        additive: makeSkinnedPipe('fragmentAdditive', {
+          color: { srcFactor: 'src-alpha', dstFactor: 'one', operation: 'add' },
+          alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' }
+        }, false)
+      }
+      if (!boneBindLayout) {
+        boneBindLayout = skinnedPipelines.opaque.getBindGroupLayout(2)
+      }
+      if (hasShadowSupport) {
+        skinnedShadowPipe = device.createRenderPipeline({
+          layout: skinnedShadowLayout,
+          vertex: { module: skinModule, entryPoint: 'shadowVertex', buffers: skinnedVertexBuffers },
+          primitive: { topology: 'triangle-list', cullMode: 'back' },
+          depthStencil: {
+            format: 'depth16unorm',
+            depthWriteEnabled: true,
+            depthCompare: 'less',
+            depthBias: 2,
+            depthBiasSlopeScale: 2
+          }
+        })
+      }
+      return true
+    }
+
+    function skinVertexBuffer(mesh: Mesh): GPUBuffer {
+      let buffer = skinBuffers.get(mesh)
+      if (!buffer) {
+        if (!mesh.skin) throw new RangeError('Mesh has no skin data')
+        const packed = packSkinVertices(mesh.skin, mesh.vertexCount)
+        const byteSize = Math.max(4, Math.ceil(packed.byteLength / 4) * 4)
+        buffer = device.createBuffer({
+          size: byteSize, usage: GPUBufferUsage.VERTEX, mappedAtCreation: true
+        })
+        if (packed.byteLength > 0) {
+          new Uint8Array(buffer.getMappedRange(), 0, packed.byteLength).set(new Uint8Array(packed))
+        }
+        buffer.unmap()
+        skinBuffers.set(mesh, buffer)
+      }
+      return buffer
+    }
+
+    function ensureBoneBindGroup(batch: InstanceBatch, entry: GpuBatchEntry, stats: RenderStats): GPUBindGroup | null {
+      const jm = batch.jointMatrices
+      if (!jm || jm.length < 16 || !boneBindLayout) return null
+      if (!entry.boneBuffer || !entry.boneBindGroup) {
+        entry.boneBuffer = device.createBuffer({
+          size: MAX_SKIN_BONES * 64,
+          usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+        })
+        entry.boneBindGroup = device.createBindGroup({
+          layout: boneBindLayout,
+          entries: [{ binding: 0, resource: { buffer: entry.boneBuffer } }]
+        })
+        entry.boneRevision = -1
+      }
+      const rev = batch.jointRevision ?? -2
+      if (entry.boneRevision !== rev || rev === -2) {
+        const floatCount = Math.min(jm.length, MAX_SKIN_BONES * 16)
+        device.queue.writeBuffer(entry.boneBuffer, 0, jm, 0, floatCount)
+        entry.boneRevision = rev
+        stats.uploadBytes += floatCount * 4
+      }
+      return entry.boneBindGroup
+    }
     let batchSorter: ReturnType<typeof createAlphaSorter> | undefined
     const getBatchSorter = () => (batchSorter ??= createAlphaSorter(16))
     const instanceSorter = createAlphaSorter(32)
@@ -436,7 +728,7 @@ export async function gpuMeshes(
       blend: BlendMode,
       matrix: Matrix,
       stats: RenderStats
-    ): (BatchUploadState & { buffer: GPUBuffer }) | null {
+    ): GpuBatchEntry | null {
       const size = batch.count * INSTANCE_SIZE * 4
       if (size === 0) return null
       if (size > device.limits.maxBufferSize) {
@@ -449,9 +741,15 @@ export async function gpuMeshes(
         const maxBuf = Math.floor(device.limits.maxBufferSize / 4) * 4
         const target = Math.max(batch.data.byteLength, size, prevSize * 2)
         const capacity = Math.min(maxBuf, Math.max(4, Math.ceil(target / 4) * 4))
+        const prevBoneBuffer = entry?.boneBuffer
+        const prevBoneBindGroup = entry?.boneBindGroup
+        const prevBoneRevision = entry?.boneRevision
         entry = {
           buffer: device.createBuffer({ size: capacity, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST }),
-          revision: -1
+          revision: -1,
+          boneBuffer: prevBoneBuffer,
+          boneBindGroup: prevBoneBindGroup,
+          boneRevision: prevBoneRevision
         }
         buffers.set(batch, entry)
       }
@@ -468,18 +766,41 @@ export async function gpuMeshes(
     let activeMatrix: Matrix | null = null
     let activeStats: RenderStats | null = null
     let lastMesh: Mesh | undefined
+    let lastSkinMesh: Mesh | undefined
     let lastBlend: BlendMode | undefined
+    let lastSkinned: boolean | undefined
     let lastInstanceBuf: GPUBuffer | undefined
+    let lastTexBg: GPUBindGroup | null | undefined
+    let lastBoneBg: GPUBindGroup | undefined
 
     function drawBatch(batch: InstanceBatch): void {
       if (!activePass || !activeMatrix || !activeStats || !batch.count || !batch.mesh.vertexCount) return
       const blend: BlendMode = batch.blend ?? 'opaque'
-      if (blend !== lastBlend) {
-        activePass.setPipeline(pipelines[blend])
+      const wantsSkin = Boolean(batch.mesh.skin && batch.jointMatrices && batch.jointMatrices.length >= 16)
+      const isSkinned = wantsSkin && ensureSkinnedPipelines()
+      if (blend !== lastBlend || isSkinned !== lastSkinned) {
+        activePass.setPipeline(isSkinned && skinnedPipelines ? skinnedPipelines[blend] : pipelines[blend])
         lastBlend = blend
+        lastSkinned = isSkinned
+      }
+      const texBg = getTextureBindGroup(batch.texture)
+      if (texBg && texBg !== lastTexBg) {
+        activePass.setBindGroup(1, texBg)
+        lastTexBg = texBg
       }
       const entry = ensureInstanceBuffer(batch, blend, activeMatrix, activeStats)
       if (!entry) return
+      if (isSkinned) {
+        const boneBg = ensureBoneBindGroup(batch, entry, activeStats)
+        if (boneBg && boneBg !== lastBoneBg) {
+          activePass.setBindGroup(2, boneBg)
+          lastBoneBg = boneBg
+        }
+        if (lastSkinMesh !== batch.mesh) {
+          activePass.setVertexBuffer(2, skinVertexBuffer(batch.mesh))
+          lastSkinMesh = batch.mesh
+        }
+      }
       if (lastMesh !== batch.mesh) {
         activePass.setVertexBuffer(0, vertexBuffer(batch.mesh))
         lastMesh = batch.mesh
@@ -608,12 +929,33 @@ export async function gpuMeshes(
       spass.setPipeline(shadowPipe)
       spass.setBindGroup(0, shadowBindGroup)
       let sLastMesh: Mesh | undefined
+      let sLastSkinMesh: Mesh | undefined
       let sLastInstanceBuf: GPUBuffer | undefined
+      let sLastSkinned = false
+      let sLastBoneBg: GPUBindGroup | undefined
       for (let i = 0; i < casters.length; i++) {
         const batch = casters[i]
         if ((batch.blend ?? 'opaque') !== 'opaque' || batch.castsShadows === false || !batch.count || !batch.mesh.vertexCount) continue
         const entry = ensureInstanceBuffer(batch, 'opaque', matrix, stats)
         if (!entry) continue
+        const wantsSkin = Boolean(batch.mesh.skin && batch.jointMatrices && batch.jointMatrices.length >= 16)
+        const isSkinned = wantsSkin && ensureSkinnedPipelines() && skinnedShadowPipe !== null
+        if (isSkinned !== sLastSkinned) {
+          spass.setPipeline(isSkinned && skinnedShadowPipe ? skinnedShadowPipe : shadowPipe)
+          sLastSkinned = isSkinned
+        }
+        if (isSkinned) {
+          if (defaultTexBg) spass.setBindGroup(1, defaultTexBg)
+          const boneBg = ensureBoneBindGroup(batch, entry, stats)
+          if (boneBg && boneBg !== sLastBoneBg) {
+            spass.setBindGroup(2, boneBg)
+            sLastBoneBg = boneBg
+          }
+          if (sLastSkinMesh !== batch.mesh) {
+            spass.setVertexBuffer(2, skinVertexBuffer(batch.mesh))
+            sLastSkinMesh = batch.mesh
+          }
+        }
         if (sLastMesh !== batch.mesh) {
           spass.setVertexBuffer(0, vertexBuffer(batch.mesh))
           sLastMesh = batch.mesh
@@ -1123,16 +1465,24 @@ struct BlitOut {
         activeMatrix = matrix
         activeStats = stats
         lastMesh = undefined
+        lastSkinMesh = undefined
         lastBlend = undefined
+        lastSkinned = undefined
         lastInstanceBuf = undefined
+        lastTexBg = undefined
+        lastBoneBg = undefined
         if (hasBackdrop && canSkyLast) {
           for (let i = 0; i < opaqueSplit; i++) drawBatch(visible[i])
           drawMainBackdrop('sky')
           if (opaqueSplit < visible.length) {
             pass.setBindGroup(0, bindGroup)
             lastMesh = undefined
+            lastSkinMesh = undefined
             lastBlend = undefined
+            lastSkinned = undefined
             lastInstanceBuf = undefined
+            lastTexBg = undefined
+            lastBoneBg = undefined
             if (alphaBatchesSorted === true) {
               for (let i = opaqueSplit; i < visible.length; i++) drawBatch(visible[i])
             } else {
@@ -1146,8 +1496,12 @@ struct BlitOut {
         activeMatrix = null
         activeStats = null
         lastMesh = undefined
+        lastSkinMesh = undefined
         lastBlend = undefined
+        lastSkinned = undefined
         lastInstanceBuf = undefined
+        lastTexBg = undefined
+        lastBoneBg = undefined
         pass.end()
 
         // Post-processing passes
@@ -1220,28 +1574,46 @@ struct BlitOut {
         writeLightingUniforms()
       },
       release(batch) {
-        buffers.get(batch)?.buffer.destroy()
-        buffers.delete(batch)
+        const entry = buffers.get(batch)
+        if (entry) {
+          entry.buffer.destroy()
+          entry.boneBuffer?.destroy()
+          buffers.delete(batch)
+        }
       },
       releaseMesh(mesh) {
         for (const [batch, entry] of buffers) {
           if (batch.mesh === mesh) {
             entry.buffer.destroy()
+            entry.boneBuffer?.destroy()
             buffers.delete(batch)
           }
         }
         meshes.get(mesh)?.destroy()
         meshes.delete(mesh)
+        skinBuffers.get(mesh)?.destroy()
+        skinBuffers.delete(mesh)
       },
       dispose() {
         gpuDisposed = true
-        for (const entry of buffers.values()) entry.buffer.destroy()
+        for (const entry of buffers.values()) {
+          entry.buffer.destroy()
+          entry.boneBuffer?.destroy()
+        }
         for (const buf of meshes.values()) buf.destroy()
+        for (const entry of gpuTextures.values()) entry.texture.destroy()
+        for (const buf of skinBuffers.values()) buf.destroy()
         for (const entry of shaderEntries.values()) entry.uniformBuffer?.destroy()
         invalidatePostBindGroups()
         shaderEntries.clear()
         buffers.clear()
         meshes.clear()
+        gpuTextures.clear()
+        gpuSamplers.clear()
+        defaultWhiteTex?.destroy()
+        defaultWhiteTex = undefined
+        defaultTexBg = null
+        skinBuffers.clear()
         camera.destroy()
         depth?.destroy()
         msaaTex?.destroy()

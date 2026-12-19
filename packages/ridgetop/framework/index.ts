@@ -50,8 +50,10 @@ export type {
   AudioPlayHandle, AudioPlayOptions, AudioSampleSource, BiquadFilterNodeLike, GainNodeLike, OscillatorNodeLike,
   ParsedWav
 } from './audio-assets.ts'
-export { loadMesh, parseGlb, parseObj } from './import-mesh.ts'
-export type { ImportedMeshPart } from './import-mesh.ts'
+export { createTexture, decodeImage, decodePng, isPngBytes, sampleTexture } from './texture.ts'
+export type { TextureOptions } from './texture.ts'
+export { loadMesh, parseGlb, parseGlbScene, parseObj } from './import-mesh.ts'
+export type { ImportedMeshPart, ParsedGlbScene } from './import-mesh.ts'
 export { createSpriteAtlas, spriteColumn } from './sprites.ts'
 export type { SpriteAtlasSource, SpriteClip, SpriteSheetImage } from './sprites.ts'
 export { auditSpriteSheet, createSpriteSheet, hueShiftRamp, outlinePixelRegion, parseHexRgba } from './sprite-sheet.ts'
@@ -76,6 +78,14 @@ export type {
   AnimationClip, Easing, JointPose, Keyframe, MeshPool, ResolvedSpringConfig,
   Rig, RigJoint, RigPart, Spring, SpringConfig, SpringPresetName, SpringState, WorldJoint
 } from './animation.ts'
+export {
+  attachSkin, createSkeletalAnimator, createSkeleton, getBoneWorldMatrix,
+  mat4FromTrsInto, mat4MulInto, MAX_SKIN_BONES, packSkinVertices, skinMeshCpu, slerpQuatInto
+} from './skinning.ts'
+export type {
+  CreateSkeletonInput, SkeletalAnimator, SkeletalClip, SkeletalInterpolation,
+  SkeletalPoseOptions, SkeletalTrack, SkeletalTrackPath, Skeleton, SkeletonJoint
+} from './skinning.ts'
 export {
   CHARACTER_JOINT_PIVOTS, CHARACTER_SOCKETS, createCharacterBuilder, createCharacterPalette,
   DEFAULT_CHARACTER_PALETTE, mixColor, renderCharacterTurntablePixels, shadeColor

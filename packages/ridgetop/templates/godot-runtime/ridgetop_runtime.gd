@@ -1923,7 +1923,13 @@ func _recover_glb_surface_props(mat: Material) -> Dictionary:
 		if bm.has_meta("__rt_orig_srgb") and bm.has_meta("__rt_orig_unlit"):
 			return {
 				"srgb": bm.get_meta("__rt_orig_srgb") as Color,
-				"unlit": float(bm.get_meta("__rt_orig_unlit"))
+				"unlit": float(bm.get_meta("__rt_orig_unlit")),
+				"texture": bm.albedo_texture,
+				"texture_filter": bm.texture_filter,
+				"texture_repeat": bm.texture_repeat,
+				"transparency": bm.transparency,
+				"blend_mode": bm.blend_mode,
+				"alpha_scissor_threshold": bm.alpha_scissor_threshold
 			}
 		var alb := bm.albedo_color
 		var alb_lin := alb.srgb_to_linear()
@@ -1937,19 +1943,43 @@ func _recover_glb_surface_props(mat: Material) -> Dictionary:
 		var u := clampf(max_em / maxf(0.0001, max_rgb), 0.0, 1.0) if bm.emission_enabled else 0.0
 		var srgb := rgb_lin.linear_to_srgb()
 		srgb.a = alb.a
-		return { "srgb": srgb, "unlit": u }
-	return { "srgb": Color.WHITE, "unlit": 0.0 }
+		return {
+			"srgb": srgb,
+			"unlit": u,
+			"texture": bm.albedo_texture,
+			"texture_filter": bm.texture_filter,
+			"texture_repeat": bm.texture_repeat,
+			"transparency": bm.transparency,
+			"blend_mode": bm.blend_mode,
+			"alpha_scissor_threshold": bm.alpha_scissor_threshold
+		}
+	return { "srgb": Color.WHITE, "unlit": 0.0, "texture": null }
 
 func _build_surface_material_from_glb(orig_mat: Material, has_vc: bool) -> Material:
 	var props := _recover_glb_surface_props(orig_mat)
 	var srgb: Color = props["srgb"] as Color
 	var unlit := float(props["unlit"])
-	if ridgetop_shader_enabled:
+	var albedo_tex: Texture2D = props.get("texture", null) as Texture2D
+	if ridgetop_shader_enabled and albedo_tex == null:
 		return _get_or_create_shared_rt_material(srgb, unlit, "opaque")
 	var sm := StandardMaterial3D.new()
 	sm.roughness = 0.92
 	sm.metallic = 0.0
 	sm.vertex_color_use_as_albedo = has_vc
+	if albedo_tex != null:
+		sm.albedo_texture = albedo_tex
+		if props.has("texture_filter"):
+			sm.texture_filter = int(props["texture_filter"]) as BaseMaterial3D.TextureFilter
+		if props.has("texture_repeat"):
+			sm.texture_repeat = bool(props["texture_repeat"])
+	if props.has("transparency"):
+		sm.transparency = int(props["transparency"]) as BaseMaterial3D.Transparency
+	elif srgb.a < 0.999:
+		sm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	if props.has("blend_mode"):
+		sm.blend_mode = int(props["blend_mode"]) as BaseMaterial3D.BlendMode
+	if props.has("alpha_scissor_threshold"):
+		sm.alpha_scissor_threshold = float(props["alpha_scissor_threshold"])
 	sm.set_meta("__rt_orig_srgb", srgb)
 	sm.set_meta("__rt_orig_unlit", unlit)
 	sm.set_meta("__rt_base_albedo", srgb)
@@ -1964,6 +1994,8 @@ func _build_surface_material_from_glb(orig_mat: Material, has_vc: bool) -> Mater
 		sm.emission_enabled = true
 		sm.emission = Color(srgb.r, srgb.g, srgb.b, 1.0)
 		sm.emission_energy_multiplier = unlit
+		if albedo_tex != null:
+			sm.emission_texture = albedo_tex
 	else:
 		sm.albedo_color = srgb
 		sm.emission_enabled = false
@@ -1971,21 +2003,24 @@ func _build_surface_material_from_glb(orig_mat: Material, has_vc: bool) -> Mater
 
 func _enable_vertex_colors(node: Node) -> void:
 	var is_gl_compat := RenderingServer.get_current_rendering_method() == "gl_compatibility"
-	_enable_vertex_colors_inner(node, is_gl_compat or ridgetop_shader_enabled)
+	_enable_vertex_colors_inner(node, is_gl_compat)
 
-func _enable_vertex_colors_inner(node: Node, convert_srgb: bool) -> void:
+func _enable_vertex_colors_inner(node: Node, is_gl_compat: bool) -> void:
 	if node is MeshInstance3D:
 		var mi := node as MeshInstance3D
 		if mi.mesh is ArrayMesh:
 			var orig := mi.mesh as ArrayMesh
 			var surf_count := orig.get_surface_count()
-			var has_any_vc := false
+			var needs_any_srgb := false
 			for s in range(surf_count):
 				if (orig.surface_get_format(s) & Mesh.ARRAY_FORMAT_COLOR) != 0:
-					has_any_vc = true
-					break
+					var orig_mat_check := mi.get_active_material(s)
+					var has_tex_check := orig_mat_check is BaseMaterial3D and (orig_mat_check as BaseMaterial3D).albedo_texture != null
+					if is_gl_compat or (ridgetop_shader_enabled and not has_tex_check):
+						needs_any_srgb = true
+						break
 			var work_mesh: ArrayMesh = orig
-			if has_any_vc and convert_srgb:
+			if needs_any_srgb:
 				var key := orig.get_instance_id()
 				if _srgb_mesh_cache.has(key):
 					work_mesh = _srgb_mesh_cache[key] as ArrayMesh
@@ -1994,8 +2029,9 @@ func _enable_vertex_colors_inner(node: Node, convert_srgb: bool) -> void:
 					for s in range(surf_count):
 						var has_vc := (orig.surface_get_format(s) & Mesh.ARRAY_FORMAT_COLOR) != 0
 						var orig_mat := mi.get_active_material(s)
+						var has_tex := orig_mat is BaseMaterial3D and (orig_mat as BaseMaterial3D).albedo_texture != null
 						var arrs := orig.surface_get_arrays(s)
-						if has_vc:
+						if has_vc and (is_gl_compat or (ridgetop_shader_enabled and not has_tex)):
 							var cols: PackedColorArray = arrs[Mesh.ARRAY_COLOR]
 							for ci in range(cols.size()):
 								cols[ci] = cols[ci].linear_to_srgb()
@@ -2020,7 +2056,7 @@ func _enable_vertex_colors_inner(node: Node, convert_srgb: bool) -> void:
 			if all_unlit_heavy:
 				mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	for child in node.get_children():
-		_enable_vertex_colors_inner(child, convert_srgb)
+		_enable_vertex_colors_inner(child, is_gl_compat)
 
 func load_model_template(model_name: String) -> Variant:
 	var safe := sanitize_asset_name(model_name)

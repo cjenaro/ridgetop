@@ -135,7 +135,12 @@ export function perspective(fieldOfView: number, aspect: number, near: number, f
   return out
 }
 
-export function mesh(positions: ArrayLike<number>, indices?: ArrayLike<number>, colors?: ArrayLike<number>): Mesh {
+export function mesh(
+  positions: ArrayLike<number>,
+  indices?: ArrayLike<number>,
+  colors?: ArrayLike<number>,
+  uvs?: ArrayLike<number>
+): Mesh {
   const posLen = positions.length
   if (!posLen || posLen % 3) {
     throw new RangeError('Mesh positions must contain finite XYZ triples')
@@ -159,6 +164,18 @@ export function mesh(positions: ArrayLike<number>, indices?: ArrayLike<number>, 
       if (!Number.isFinite(colors[i])) throw new RangeError('Mesh colors must contain finite RGB triples')
     }
     expandedColors = new Float32Array(count * 3)
+  }
+  let expandedUvs: Float32Array<ArrayBuffer> | undefined
+  let uvMode: 'none' | 'perPos' | 'perVert' = 'none'
+  if (uvs) {
+    if (indices && uvs.length === vertMax * 2) uvMode = 'perPos'
+    else if (uvs.length === count * 2) uvMode = 'perVert'
+    else if (uvs.length === vertMax * 2) uvMode = 'perPos'
+    else throw new RangeError('Mesh UVs must supply 2 UV floats per position or per triangle vertex')
+    for (let i = 0; i < uvs.length; i++) {
+      if (!Number.isFinite(uvs[i])) throw new RangeError('Mesh UVs must contain finite UV pairs')
+    }
+    expandedUvs = new Float32Array(count * 2)
   }
   const data = new Float32Array(count * 6)
   let radiusSq = 0
@@ -211,10 +228,23 @@ export function mesh(positions: ArrayLike<number>, indices?: ArrayLike<number>, 
       expandedColors[cOff + 3] = colors[s1]; expandedColors[cOff + 4] = colors[s1 + 1]; expandedColors[cOff + 5] = colors[s1 + 2]
       expandedColors[cOff + 6] = colors[s2]; expandedColors[cOff + 7] = colors[s2 + 1]; expandedColors[cOff + 8] = colors[s2 + 2]
     }
+    if (expandedUvs && uvs) {
+      const uOff = i * 2
+      const s0 = uvMode === 'perPos' ? i0 * 2 : uOff
+      const s1 = uvMode === 'perPos' ? i1 * 2 : uOff + 2
+      const s2 = uvMode === 'perPos' ? i2 * 2 : uOff + 4
+      expandedUvs[uOff] = uvs[s0]; expandedUvs[uOff + 1] = uvs[s0 + 1]
+      expandedUvs[uOff + 2] = uvs[s1]; expandedUvs[uOff + 3] = uvs[s1 + 1]
+      expandedUvs[uOff + 4] = uvs[s2]; expandedUvs[uOff + 5] = uvs[s2 + 1]
+    }
   }
-  const created: Mesh = expandedColors
-    ? { data, colors: expandedColors, vertexCount: count, radius: Math.sqrt(radiusSq) }
-    : { data, vertexCount: count, radius: Math.sqrt(radiusSq) }
+  const created: Mesh = {
+    data,
+    ...(expandedColors ? { colors: expandedColors } : {}),
+    ...(expandedUvs ? { uvs: expandedUvs } : {}),
+    vertexCount: count,
+    radius: Math.sqrt(radiusSq)
+  }
   if (isTestingActive()) recordMeshMeta(created)
   return created
 }
@@ -270,7 +300,13 @@ export function bakeVertexAO(
     out[c + 1] = Math.max(0, Math.min(1, (base ? base[c + 1] : 1) * mul))
     out[c + 2] = Math.max(0, Math.min(1, (base ? base[c + 2] : 1) * mul))
   }
-  return { data: source.data, colors: out, vertexCount: source.vertexCount, radius: source.radius }
+  return {
+    data: source.data,
+    colors: out,
+    ...(source.uvs ? { uvs: source.uvs } : {}),
+    vertexCount: source.vertexCount,
+    radius: source.radius
+  }
 }
 
 /**
@@ -341,9 +377,13 @@ export function smoothMesh(source: Mesh, creaseAngleDeg = 52): Mesh {
       out[vo + 5] = sz * invLen
     }
   }
-  return source.colors
-    ? { data: out, colors: source.colors, vertexCount: n, radius: source.radius }
-    : { data: out, vertexCount: n, radius: source.radius }
+  return {
+    data: out,
+    ...(source.colors ? { colors: source.colors } : {}),
+    ...(source.uvs ? { uvs: source.uvs } : {}),
+    vertexCount: n,
+    radius: source.radius
+  }
 }
 
 /**
@@ -1674,7 +1714,13 @@ export function bakeZoneColors(
       out[ci + 2] = existing ? existing[ci + 2] * b : b
     }
   }
-  return { data: source.data, colors: out, vertexCount: n, radius: source.radius }
+  return {
+    data: source.data,
+    colors: out,
+    ...(source.uvs ? { uvs: source.uvs } : {}),
+    vertexCount: n,
+    radius: source.radius
+  }
 }
 
 export interface MergeMeshInput {
@@ -1700,12 +1746,15 @@ export function mergeMeshes(inputs: readonly MergeMeshInput[]): Mesh {
   }
   let totalVerts = 0
   let hasColors = false
+  let hasUvs = false
   for (let i = 0; i < inputs.length; i++) {
     totalVerts += inputs[i].mesh.vertexCount
     if (inputs[i].color !== undefined || inputs[i].mesh.colors !== undefined) hasColors = true
+    if (inputs[i].mesh.uvs !== undefined) hasUvs = true
   }
   const data = new Float32Array(totalVerts * 6)
   const colors = hasColors ? new Float32Array(totalVerts * 3) : undefined
+  const uvs = hasUvs ? new Float32Array(totalVerts * 2) : undefined
   let radiusSq = 0
   let vCursor = 0
 
@@ -1713,6 +1762,7 @@ export function mergeMeshes(inputs: readonly MergeMeshInput[]): Mesh {
     const p = inputs[i]
     const src = p.mesh.data
     const srcCol = p.mesh.colors
+    const srcUv = p.mesh.uvs
     const n = p.mesh.vertexCount
     const px = p.position ? p.position[0] : 0
     const py = p.position ? p.position[1] : 0
@@ -1770,12 +1820,24 @@ export function mergeMeshes(inputs: readonly MergeMeshInput[]): Mesh {
           colors[cOff + 1] = (srcCol ? srcCol[scOff + 1] : 1) * cg
           colors[cOff + 2] = (srcCol ? srcCol[scOff + 2] : 1) * cb
         }
+        if (uvs) {
+          const uOff = vCursor * 2
+          if (srcUv) {
+            const suOff = vi * 2
+            uvs[uOff] = srcUv[suOff]
+            uvs[uOff + 1] = srcUv[suOff + 1]
+          }
+        }
         vCursor++
       }
     }
   }
 
-  return colors
-    ? { data, colors, vertexCount: totalVerts, radius: Math.sqrt(radiusSq) }
-    : { data, vertexCount: totalVerts, radius: Math.sqrt(radiusSq) }
+  return {
+    data,
+    ...(colors ? { colors } : {}),
+    ...(uvs ? { uvs } : {}),
+    vertexCount: totalVerts,
+    radius: Math.sqrt(radiusSq)
+  }
 }

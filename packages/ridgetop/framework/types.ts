@@ -13,6 +13,20 @@ export type RendererName = 'WebGPU' | 'WebGL 2' | 'Canvas 2D'
 
 export type BlendMode = 'opaque' | 'alpha' | 'additive'
 
+export type TextureFilter = 'linear' | 'nearest'
+
+export type TextureWrap = 'repeat' | 'clamp'
+
+export interface Texture {
+  readonly width: number
+  readonly height: number
+  /** Row-major RGBA8 pixel data (`width * height * 4` bytes, top-to-bottom where row 0 is UV `v = 0`). */
+  readonly data: Uint8Array<ArrayBuffer>
+  readonly filter?: TextureFilter
+  readonly wrap?: TextureWrap
+  readonly id?: number
+}
+
 export interface PointLight {
   readonly position: Vec3
   readonly color: Vec3 | Color
@@ -67,11 +81,22 @@ export interface LightingOptions {
   readonly shadows?: ShadowMapOptions
 }
 
+export interface SkinData {
+  /** 4 joint indices per vertex (`vertexCount * 4`), values in `0..127`. */
+  readonly joints: Uint8Array<ArrayBuffer>
+  /** 4 normalized weights per vertex (`vertexCount * 4`), summing to `1`. */
+  readonly weights: Float32Array<ArrayBuffer>
+}
+
 export interface Mesh {
   /** Interleaved XYZ position and flat normal. Treat this array as read-only. */
   readonly data: Float32Array<ArrayBuffer>
   /** Optional per-vertex RGB color / baked AO (`vertexCount * 3`, values in 0–1). */
   readonly colors?: Float32Array<ArrayBuffer>
+  /** Optional per-vertex UV texture coordinates (`vertexCount * 2`, `[u, v]` with `(0, 0)` at top-left). */
+  readonly uvs?: Float32Array<ArrayBuffer>
+  /** Optional per-vertex skeletal skinning influences (4 joints + 4 normalized weights per vertex). */
+  readonly skin?: SkinData
   readonly vertexCount: number
   readonly radius: number
 }
@@ -99,6 +124,8 @@ export interface BatchMeta {
 export interface InstanceBatch {
   readonly mesh: Mesh
   readonly blend: BlendMode
+  /** Optional RGBA texture sampled using `mesh.uvs` and multiplied with albedo color. */
+  readonly texture?: Texture
   readonly data: Float32Array<ArrayBuffer>
   readonly min: readonly number[]
   readonly max: readonly number[]
@@ -106,9 +133,15 @@ export interface InstanceBatch {
   readonly revision: number
   /** False when every instance in the batch is unlit (`unlit > 0.65`) and casts no directional shadow. */
   readonly castsShadows?: boolean
+  /** Optional column-major bone matrix palette (`boneCount * 16` floats, up to 128 bones) for skinned meshes. */
+  readonly jointMatrices?: Float32Array<ArrayBuffer> | null
+  /** Monotonically increasing revision for `jointMatrices` updates. */
+  readonly jointRevision?: number
   readonly meta?: BatchMeta
   /** Reset the batch while retaining allocated capacity. */
   clear(): void
+  /** Attach or update the bone matrix palette for a skinned mesh batch. Pass `null` to clear. */
+  setJointMatrices?(matrices: Float32Array<ArrayBuffer> | null): void
   /** Scale components must be positive. Yaw is in radians around the Y axis. Fourth color component sets opacity for alpha/additive batches. `material` reserves per-instance slot `data[at + 7]` (default `0`). */
   add(position?: Vec3, scale?: Vec3, rotation?: number | Quaternion, color?: Vec3 | Color, unlit?: number, tag?: InstanceTag, material?: number): void
 }

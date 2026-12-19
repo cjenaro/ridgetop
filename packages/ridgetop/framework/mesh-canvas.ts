@@ -4,6 +4,11 @@ import { applyGlShaderUniforms, isWebGL2Context } from './shaders.ts'
 import { FULLSCREEN_GLSL_VERTEX } from './glsl-transpile.ts'
 import { INSTANCE_SIZE } from './instances.ts'
 import { createCameraTracker, normalizeLighting } from './renderer.ts'
+import { sampleTexture } from './texture.ts'
+import { skinMeshCpu } from './skinning.ts'
+
+const _texSample: [number, number, number, number] = [1, 1, 1, 1]
+let skinScratch = new Float32Array(0)
 
 const BLEND_OPAQUE = 0
 const BLEND_ALPHA = 1
@@ -333,10 +338,26 @@ function transformBatch(
   const isOpaque = blend === 'opaque'
   const blendRank = isOpaque ? BLEND_OPAQUE : blend === 'alpha' ? BLEND_ALPHA : BLEND_ADDITIVE
 
-  const vertices = batch.mesh.data
+  let vertices = batch.mesh.data
   const vLen = vertices.length
-  const meshRadius = batch.mesh.radius
+  let meshRadius = batch.mesh.radius
+  if (batch.mesh.skin && batch.jointMatrices && batch.jointMatrices.length >= 16) {
+    if (skinScratch.length < vLen) {
+      skinScratch = new Float32Array(vLen)
+    }
+    skinMeshCpu(batch.mesh, batch.jointMatrices, skinScratch)
+    vertices = skinScratch
+    let maxR2 = meshRadius * meshRadius
+    for (let k = 0; k < vLen; k += 6) {
+      const vx = vertices[k], vy = vertices[k + 1], vz = vertices[k + 2]
+      const r2 = vx * vx + vy * vy + vz * vz
+      if (r2 > maxR2) maxR2 = r2
+    }
+    meshRadius = Math.sqrt(maxR2)
+  }
   const vColors = batch.mesh.colors && batch.mesh.colors.length >= batch.mesh.vertexCount * 3 ? batch.mesh.colors : undefined
+  const batchTex = batch.texture
+  const vUvs = batchTex && batch.mesh.uvs && batch.mesh.uvs.length >= batch.mesh.vertexCount * 2 ? batch.mesh.uvs : undefined
   const data = batch.data
   const end = batch.count * INSTANCE_SIZE
   const m0 = matrix[0], m1 = matrix[1], m2 = matrix[2], m3 = matrix[3]
@@ -580,6 +601,18 @@ function transformBatch(
         baseG *= (vc0g + vc1g + vc2g) / 3
         baseB *= (vc0b + vc1b + vc2b) / 3
       }
+      let texR = 1, texG = 1, texB = 1, texA = 1
+      let uv0u = 0, uv0v = 0, uv1u = 0, uv1v = 0, uv2u = 0, uv2v = 0
+      if (vUvs && batchTex) {
+        const ui = (face / 6) * 2
+        uv0u = vUvs[ui]; uv0v = vUvs[ui + 1]
+        uv1u = vUvs[ui + 2]; uv1v = vUvs[ui + 3]
+        uv2u = vUvs[ui + 4]; uv2v = vUvs[ui + 5]
+        if (subMode === 0) {
+          sampleTexture(batchTex, (uv0u + uv1u + uv2u) * (1 / 3), (uv0v + uv1v + uv2v) * (1 / 3), _texSample)
+          texR = _texSample[0]; texG = _texSample[1]; texB = _texSample[2]; texA = _texSample[3]
+        }
+      }
 
       for (let subR = 0; subR < subN; subR++) {
         const maxCol = subMode === 1 ? 1 : subN - subR
@@ -746,27 +779,25 @@ function transformBatch(
             }
 
             let subBaseR = baseR, subBaseG = baseG, subBaseB = baseB
-            if (vColors && subMode === 2) {
+            let subAlpha = alpha
+            if (subMode === 2 && (vColors || (vUvs && batchTex))) {
               const frac = tri === 0 ? 1 / 3 : 2 / 3
               const bu = (subR + frac) * invSub
               const bv = (subC + frac) * invSub
               const bw = 1 - bu - bv
-              subBaseR = r0 * (bw * vc0r + bu * vc1r + bv * vc2r)
-              subBaseG = g0c * (bw * vc0g + bu * vc1g + bv * vc2g)
-              subBaseB = b0c * (bw * vc0b + bu * vc1b + bv * vc2b)
-            } else if (vColors && subMode === 1) {
-              let pvcr = vc0r, pvcg = vc0g, pvcb = vc0b
-              let vacr = vc1r, vacg = vc1g, vacb = vc1b
-              let vbcr = vc2r, vbcg = vc2g, vbcb = vc2b
-              if (stripPivotIdx === 1) {
-                pvcr = vc1r; pvcg = vc1g; pvcb = vc1b
-                vacr = vc2r; vacg = vc2g; vacb = vc2b
-                vbcr = vc0r; vbcg = vc0g; vbcb = vc0b
-              } else if (stripPivotIdx === 2) {
-                pvcr = vc2r; pvcg = vc2g; pvcb = vc2b
-                vacr = vc0r; vacg = vc0g; vacb = vc0b
-                vbcr = vc1r; vbcg = vc1g; vbcb = vc1b
+              if (vColors) {
+                subBaseR = r0 * (bw * vc0r + bu * vc1r + bv * vc2r)
+                subBaseG = g0c * (bw * vc0g + bu * vc1g + bv * vc2g)
+                subBaseB = b0c * (bw * vc0b + bu * vc1b + bv * vc2b)
               }
+              if (vUvs && batchTex) {
+                sampleTexture(batchTex, bw * uv0u + bu * uv1u + bv * uv2u, bw * uv0v + bu * uv1v + bv * uv2v, _texSample)
+                subBaseR *= _texSample[0]
+                subBaseG *= _texSample[1]
+                subBaseB *= _texSample[2]
+                if (!isOpaque) subAlpha = alpha * _texSample[3]
+              }
+            } else if (subMode === 1 && (vColors || (vUvs && batchTex))) {
               const bu = subR === 0
                 ? invSub / 3
                 : tri === 0 ? ((2 * subR + 1) * invSub) / 3 : (subR * invSub) / 3
@@ -774,9 +805,41 @@ function transformBatch(
                 ? invSub / 3
                 : tri === 0 ? ((subR + 1) * invSub) / 3 : ((2 * subR + 1) * invSub) / 3
               const bw = 1 - bu - bv
-              subBaseR = r0 * (bw * pvcr + bu * vacr + bv * vbcr)
-              subBaseG = g0c * (bw * pvcg + bu * vacg + bv * vbcg)
-              subBaseB = b0c * (bw * pvcb + bu * vacb + bv * vbcb)
+              if (vColors) {
+                let pvcr = vc0r, pvcg = vc0g, pvcb = vc0b
+                let vacr = vc1r, vacg = vc1g, vacb = vc1b
+                let vbcr = vc2r, vbcg = vc2g, vbcb = vc2b
+                if (stripPivotIdx === 1) {
+                  pvcr = vc1r; pvcg = vc1g; pvcb = vc1b
+                  vacr = vc2r; vacg = vc2g; vacb = vc2b
+                  vbcr = vc0r; vbcg = vc0g; vbcb = vc0b
+                } else if (stripPivotIdx === 2) {
+                  pvcr = vc2r; pvcg = vc2g; pvcb = vc2b
+                  vacr = vc0r; vacg = vc0g; vacb = vc0b
+                  vbcr = vc1r; vbcg = vc1g; vbcb = vc1b
+                }
+                subBaseR = r0 * (bw * pvcr + bu * vacr + bv * vbcr)
+                subBaseG = g0c * (bw * pvcg + bu * vacg + bv * vbcg)
+                subBaseB = b0c * (bw * pvcb + bu * vacb + bv * vbcb)
+              }
+              if (vUvs && batchTex) {
+                let pvu = uv0u, pvv = uv0v, vau = uv1u, vav = uv1v, vbu = uv2u, vbv = uv2v
+                if (stripPivotIdx === 1) {
+                  pvu = uv1u; pvv = uv1v; vau = uv2u; vav = uv2v; vbu = uv0u; vbv = uv0v
+                } else if (stripPivotIdx === 2) {
+                  pvu = uv2u; pvv = uv2v; vau = uv0u; vav = uv0v; vbu = uv1u; vbv = uv1v
+                }
+                sampleTexture(batchTex, bw * pvu + bu * vau + bv * vbu, bw * pvv + bu * vav + bv * vbv, _texSample)
+                subBaseR *= _texSample[0]
+                subBaseG *= _texSample[1]
+                subBaseB *= _texSample[2]
+                if (!isOpaque) subAlpha = alpha * _texSample[3]
+              }
+            } else if (vUvs && batchTex) {
+              subBaseR *= texR
+              subBaseG *= texG
+              subBaseB *= texB
+              if (!isOpaque) subAlpha = alpha * texA
             }
 
             let sr = subBaseR * litR + sunR * spec
@@ -823,7 +886,7 @@ function transformBatch(
             out.sortKey[idx] = computeSortKey(depth, blendRank)
             out.rgb24[idx] = rgb24
             out.blend[idx] = blendRank
-            out.alpha[idx] = alpha
+            out.alpha[idx] = subAlpha
             out.coordLen = startCoord + vertCount * 3
           }
         }

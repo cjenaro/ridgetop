@@ -498,14 +498,15 @@ export function glShadowParams(
   return scratch
 }
 
-/** Pack mesh positions, normals, and optional vertex RGB colors into a 9-float (36-byte) interleaved vertex buffer. */
+/** Pack mesh positions, normals, optional vertex RGB colors, and optional UVs into an 11-float (44-byte) interleaved vertex buffer. */
 export function packMeshVertices(mesh: Mesh): Float32Array<ArrayBuffer> {
   const count = mesh.vertexCount
-  const out = new Float32Array(count * 9)
+  const out = new Float32Array(count * 11)
   const src = mesh.data
   const cols = mesh.colors && mesh.colors.length >= count * 3 ? mesh.colors : undefined
+  const uvs = mesh.uvs && mesh.uvs.length >= count * 2 ? mesh.uvs : undefined
   for (let i = 0; i < count; i++) {
-    const s = i * 6, d = i * 9
+    const s = i * 6, d = i * 11
     out[d] = src[s]; out[d + 1] = src[s + 1]; out[d + 2] = src[s + 2]
     out[d + 3] = src[s + 3]; out[d + 4] = src[s + 4]; out[d + 5] = src[s + 5]
     if (cols) {
@@ -513,6 +514,10 @@ export function packMeshVertices(mesh: Mesh): Float32Array<ArrayBuffer> {
       out[d + 6] = cols[c]; out[d + 7] = cols[c + 1]; out[d + 8] = cols[c + 2]
     } else {
       out[d + 6] = 1; out[d + 7] = 1; out[d + 8] = 1
+    }
+    if (uvs) {
+      const u = i * 2
+      out[d + 9] = uvs[u]; out[d + 10] = uvs[u + 1]
     }
   }
   return out
